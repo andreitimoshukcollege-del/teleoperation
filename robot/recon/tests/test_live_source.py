@@ -405,6 +405,13 @@ def test_a_missed_picture_makes_no_later_pair_late(world, tmp_path):
     assert len(late) > 5 and np.median(late) < 0.08e9           # 30 ms to the service and the unpacking; not until the next round, 90 ms and more
 
 
+def test_too_far_apart_for_pairs_both_cameras_count(world):
+    w = world(period=0.24, apart=0.12)                          # half a period: no picture has a partner
+    w.start()
+    w.more(12, cams=1)
+    assert min(sum(x[0].cam == c for x in w.got[-10:]) for c in w.femto) >= 3
+
+
 def test_the_service_goes_and_comes_back(world):
     w = world()
     for f in w.femto.values():                                  # it isn't there yet

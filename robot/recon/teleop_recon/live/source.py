@@ -528,9 +528,16 @@ class Live:
                 wait = lists.pop()
         with self.more:
             for x in lists:
-                if self.lists_ and not self.every:
-                    self.drop("not taken", n=len(self.lists_.pop()))
                 self.lists_.append(x)
+            if not self.every:                                  # only the newest of each camera is worth a step; two single pictures both are
+                newer, kept = set(), deque()
+                for x in reversed(self.lists_):
+                    if {p.cam for p in x} <= newer:
+                        self.drop("not taken", n=len(x))
+                    else:
+                        kept.appendleft(x)
+                        newer |= {p.cam for p in x}
+                self.lists_ = kept
             self.more.notify_all()
         return wait
 

@@ -81,8 +81,8 @@ namespace Teleop.XR.Editor
 
             // Together: from the same joints on; then the simulated arm goes ahead, so that the two can be told apart.
             Row("1 together");
-            run.Frame();
-            RobotAlone(); // before the copy is there, today's view of the robot
+            Until(() => run.RobotPredicted, 5, "the robot's own arm drawn");
+            RobotAlone(); // the copy is held back half a second longer: until then today's view of the robot
             Until(() => run.Beside.DrawCopy, 5, "together");
             run.CopyHost.Joints = copys;
             run.Run(0.2);
@@ -135,15 +135,13 @@ namespace Teleop.XR.Editor
             Row("4 the copy silent");
             run.RememberThings();
             run.CopyHost.Silent = true;
-            feed.Place(part, aside);
             Until(() => !run.Beside.DrawCopy, WithinSeconds, "back at today's view");
-            run.RememberIfDrawnTogether(part, aside); // until then its place was the simulation's
+            feed.Place(part, aside);
             run.Run(0.5);
             RobotAlone();
             Says(BesideRobot.LostText, red);
-            feed.Place(part, stood);
-            run.Run(0.3);
             run.CheckStill(Bad);
+            feed.Place(part, stood);
             run.CheckCommands(false, Bad);
             if (run.Label != null)
             {
@@ -272,6 +270,9 @@ namespace Teleop.XR.Editor
                 /// <summary>A thing that is really somewhere else.</summary>
                 public (Renderer Part, CoreVec At)? Mark { get; set; }
 
+                /// <summary>The robot's link knows its clock and predicts, as today.</summary>
+                public bool RobotPredicted => _robot.TryGetPredicted(_feed._clock.NowTicks, out _);
+
                 public bool FaintGripperShown => _faintGripper.GetComponentsInChildren<Renderer>().Any(r => r.enabled);
 
                 /// <summary>One frame as the bridge, the twins and the panel have it, then one turn of both hosts.</summary>
@@ -389,12 +390,6 @@ namespace Teleop.XR.Editor
                 public void RememberThings()
                 {
                     foreach (var t in _feed._things) _where[t.Part] = (t.Part.transform.localPosition, t.Part.transform.localRotation);
-                }
-
-                /// <summary>A thing that the frames moved while both were still together is remembered there, if it was drawn there.</summary>
-                public void RememberIfDrawnTogether(Renderer part, CoreVec at)
-                {
-                    if (_feed.OffFrom(part, part, at) < 1e-4f) _where[part] = (part.transform.localPosition, part.transform.localRotation);
                 }
 
                 /// <summary>Every thing is drawn and stands where it was remembered.</summary>

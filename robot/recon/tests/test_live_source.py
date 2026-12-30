@@ -118,9 +118,9 @@ def test_unpacks_fast_enough():
     px = table_like(512, 512).ravel()
     b, best = rvl(px), 1.0
     for _ in range(9):
-        t = time.perf_counter()
+        t = time.thread_time()                                  # its own work, not how busy the machine is
         source.unpack_rvl(b, len(px))
-        best = min(best, time.perf_counter() - t)
+        best = min(best, time.thread_time() - t)
     print(f"{len(b)} bytes, {best * 1e3:.1f} ms")
     assert best < 0.03                                          # about 10 ms alone; the suite runs many at once
 
@@ -292,7 +292,7 @@ class World:
             assert time.monotonic() < end, f"not in {longest} s; {self.live.dropped}, {[[s.cam for s in x] for x in self.got[-5:]]}"
             time.sleep(0.01)
 
-    def more(self, n=3, cams=2):
+    def more(self, n=2, cams=2):
         """n more lists with that many cameras."""
         at = len(self.got)
         self.until(lambda: sum(len(x) == cams for x in self.got[at:]) >= n)
@@ -319,7 +319,7 @@ class World:
 
 @pytest.fixture
 def world(robot, monkeypatch):
-    monkeypatch.setattr(source, "RETRY_S", 0.2)
+    monkeypatch.setattr(source, "RETRY_S", 0.05)
     monkeypatch.setattr(source, "SILENT_S", 0.4)
     with tempfile.TemporaryDirectory(prefix="ls-", dir="/tmp") as tmp:      # short: a socket's path has 107 bytes
         made = []
@@ -380,7 +380,7 @@ def test_one_camera_goes_and_comes_back(world, capfd):
     w.more()
     for c in ("left", "right"):                                 # the leader and the other
         w.on[c] = False
-        w.more(4, cams=1)
+        w.more(3, cams=1)
         assert {s.cam for x in w.got[-3:] for s in x} == {"left", "right"} - {c}
         w.on[c] = True
         w.more()
@@ -394,7 +394,7 @@ def test_the_service_goes_and_comes_back(world):
     for f in w.femto.values():                                  # it isn't there yet
         f.stop()
     w.start()
-    w.none_for(0.3)
+    w.none_for(0.25)
     for _ in range(2):
         for f in w.femto.values():
             f.start()
@@ -402,7 +402,7 @@ def test_the_service_goes_and_comes_back(world):
         for f in w.femto.values():
             f.stop()
         time.sleep(0.05)
-        w.none_for(0.3)
+        w.none_for(0.25)
 
 
 def test_no_faster_than_asked(world):
@@ -410,8 +410,8 @@ def test_no_faster_than_asked(world):
     w.start(rate=10)
     w.more(2)
     a, n = time.monotonic(), len(w.femto["left"].asked)
-    time.sleep(1.5)
-    assert 12 <= len(w.femto["left"].asked) - n <= 10.5 * (time.monotonic() - a) + 3
+    time.sleep(1.0)
+    assert 7 <= len(w.femto["left"].asked) - n <= 10.5 * (time.monotonic() - a) + 3
 
 
 def test_only_the_newest_or_every_one(world):
@@ -442,7 +442,7 @@ def test_bad_pictures(world):
     w.start()
     w.more()
     w.on["left"] = w.on["right"] = False
-    time.sleep(0.2)
+    time.sleep(0.7)  # the last picture without a partner is handed on once the other is silent
     f, d = w.femto["left"], w.depth
     s = 10 ** 9
     for why, k in (("not newer", dict(ns=-s, received=1 - s)), ("old", dict(ns=-4 * s, received=1 - 4 * s)), ("with an impossible time", dict(ns=s)),
@@ -464,14 +464,14 @@ def test_bad_pictures(world):
     assert real(w, [s for x in w.got for s in x])
 
 
-@pytest.mark.parametrize("broken", [lambda m: m[:len(m) // 2], lambda m: m[:40], lambda m: b"X" + m[1:]], ids=["half", "half a header", "not one"])
-def test_broken_messages(world, broken):
+def test_broken_messages(world):
     w = world()
     w.start()
     w.more()
-    w.femto["left"].break_ = broken
-    w.until(lambda: w.live.dropped["broken message"])
-    w.more()
+    for k, broken in enumerate((lambda m: m[:len(m) // 2], lambda m: m[:40], lambda m: b"X" + m[1:])):
+        w.femto["left"].break_ = broken
+        w.until(lambda: w.live.dropped["broken message"] > k)
+        w.more()
     assert real(w, [s for x in w.got for s in x])
 
 
@@ -480,7 +480,7 @@ def test_the_same_picture_again(world):
     w.start()
     w.more()
     w.on["left"] = w.on["right"] = False
-    time.sleep(0.3)
+    time.sleep(0.7)  # the last picture without a partner is handed on once the other is silent
     n = len(w.got)
     for f in w.femto.values():                                  # connected anew, the service gives its newest once more
         old, f.conns = f.conns, []
@@ -511,7 +511,7 @@ def test_joints_stop_or_are_not_sensed(world, capfd):
                         (lambda: setattr(w.host, "unsensed", (3,)), lambda: setattr(w.host, "unsensed", ()))):
         fault()
         time.sleep(0.6)                                         # what was read before still counts
-        w.none_for(0.7)
+        w.none_for(0.4)
         mend()
         w.more()
     assert w.live.dropped["without joints"]

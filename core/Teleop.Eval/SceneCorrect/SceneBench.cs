@@ -152,7 +152,7 @@ namespace Teleop.Eval.SceneCorrect
             public readonly List<string> Decided = new List<string>();
         }
 
-        public static TableResult Run(BenchTable table, Func<SceneCorrectorConfig, ISceneCorrector> factory, bool still)
+        public static TableResult Run(BenchTable table, Func<SceneCorrectorConfig, ISceneCorrector> factory, bool still, RecordedCopy? recorded = null)
         {
             var reader = new LiveReportReader(table.Parts);
             var reports = new List<LiveReport>();
@@ -281,6 +281,8 @@ namespace Teleop.Eval.SceneCorrect
                     }
                 }
 
+                if (recorded != null) StandAsRecorded(copy, recorded.At(now));
+
                 bool all = true;
                 foreach (KeyValuePair<byte, ThingResult> pair in results)
                 {
@@ -312,7 +314,7 @@ namespace Teleop.Eval.SceneCorrect
                 bool right = StandsRight(c, row.Thing, final, heard);
                 row.Outcome = row.Truth == "taken_away" ? (right ? "gone" : "there")
                     : right ? "right"
-                    : row.Truth == "moved" && c.Present && Same(c.Pose, c.Home, Vector3.Zero, 0.1, 0.1) ? "old" : "wrong";
+                    : row.Truth == "moved" && c.Present && Same(c.Pose, c.Home, Vector3.Zero, recorded == null ? 0.1 : 2.0, recorded == null ? 0.1 : 2.0) ? "old" : "wrong";
                 if (t.Present && c.Present)
                 {
                     (row.PositionErrorMm, row.RotationErrorDeg, Pose equal) = Error(c.Pose, t, heard.GetValueOrDefault(c.Id));
@@ -332,6 +334,7 @@ namespace Teleop.Eval.SceneCorrect
                 long changedAt = changed.GetValueOrDefault(row.Thing, start);
                 if (!right) row.Why = Why(heard.GetValueOrDefault(c.Id), c, row.Thing, t, changedAt);
                 if (row.Outcome == "old") row.Why = $"{LeftBecause(heard.GetValueOrDefault(c.Id), c.Home, changedAt)}. {row.Why}";
+                if (!right && recorded?.Refusals(pair.Key) is { Length: > 0 } refusals) row.Why = $"{refusals}. {row.Why}";
                 if (row.HeightErrorMm is double high && row.TiltErrorDeg is double tilt)
                 {
                     string off = FormattableString.Invariant($"height {high:+0.0;-0.0;0.0} mm, tilt {tilt:F1} deg");
@@ -385,6 +388,21 @@ namespace Teleop.Eval.SceneCorrect
             }
 
             return new TableResult(rows, steps == 0 ? 0 : (double)agreed / steps, unmatchedCorrections, next, notLater);
+        }
+
+        // In a recorded simulation things stand where it says, not where the corrector put them: they fall, slide and are pushed.
+        private static void StandAsRecorded(SortedDictionary<byte, Copy> copy, Dictionary<byte, Pose> stood)
+        {
+            foreach (Copy c in copy.Values)
+            {
+                c.Present = stood.TryGetValue(c.Id, out Pose pose);
+                if (c.Present) c.Pose = pose;
+            }
+
+            foreach (KeyValuePair<byte, Pose> pair in stood)
+            {
+                if (pair.Key >= LiveReportReader.FirstNewNumber && !copy.ContainsKey(pair.Key)) copy[pair.Key] = new Copy(pair.Key, pair.Value, true);
+            }
         }
 
         // --still: the reports before the change, again and again, numbers and times running on, until ten minutes are full.

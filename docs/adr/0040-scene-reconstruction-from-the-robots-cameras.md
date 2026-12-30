@@ -3865,3 +3865,84 @@ them is what holds it back.
 - Round tins in a stack.
 - Stacks that are still one block, in whole or in part: on three of the six tables of item 8, and on the lab's day kept aside.
 - Boxes and books that are 3 to 7 mm too large.
+
+## Amendment 20 (2026-12-29): the scan goes on while it is used, and a re-scan keeps what hasn't changed
+
+A scan was made once, and after that the table had to stay as it was. Somebody who works in a simulation of the scan has to
+hear what has changed on the real table. So the two fixed cameras now go on looking after the scan (`teleop_recon/live/`),
+and a re-scan keeps everything that hasn't changed (`keep.py`). Simulated tables and recordings only; nothing ran on the
+robot. Spike numbers, not in `results/`, so not citable. `docs/metrics.md` section 12, "The live scan", defines the figures.
+
+The tables: the six open ones of amendment 19 (65, 66, 67, 69, 74, 75) were recorded again twice each after a change. In
+these twelve recordings 21 things moved or turned, 4 were taken away and 5 came. Everything was built on them, so
+all figures here come from the tables it was built on. The fair test on the six closed tables is still to come.
+
+**1. The live scan.** `python -m teleop_recon live` takes a finished scan and writes a report for every pair of pictures,
+about five a second.
+- Each object of the scan is `there`, `moved`, `gone`, `hidden` or `unsure`. It has left its place only when that place is
+  measured empty twice in a row. What stands in front of it only hides it.
+- `moved` comes with the new place and the error it may have. What can't be decided is `unsure` or `gone`, without a place.
+- What the scan doesn't have is `new`: at once as a rough hull, later as a finished part.
+- Only objects are followed, not the table, walls or cables. The arm's camera is not used.
+
+**2. What stands still stays.** In 17 recordings in which nothing was moved (4444 pairs of pictures, with the arm passing in part of them), no thing was called
+`moved` or `gone`. In the twelve recordings with changes it happened to none of the things that stood still, and all 4 that were
+taken away are `gone`. The two unchanged recordings of table 75 broke off and are not in this count.
+
+**3. Where a moved thing is now (`place.py`).** Nothing tells the live scan where to look: it is as if a hand had moved the
+thing. The known shape is fitted to one picture of each fixed camera.
+- **Asked about each of the 21 things, the finder puts 13 right, and 16 with `other_poses`.** 4 are refused. 1 is wrong: a
+  mug in its place, but turned by 33 degrees. The right ones are off by 1.9 mm (median).
+- The live loop asks it as soon as a place is empty. **Of the 21 it puts 6 right, and 9 with `other_poses`; with them none is
+  wrong.** 8 stay `unsure`, and 4 are the turned ones below. Two loops that asked more often found no more and made false moves.
+- **The error it claims is honest.** The truth lies within two claimed errors in all cases for the place and in at least 94 % for the
+  turn, and no place is more than 10 mm off while it claims less than half of that.
+- **A thing that is turned by 180 degrees on the spot and looks alike from both ends stays `there`.** That is so for 4 of the
+  21. The depth is the same, and the print alone was not safe enough: turns told by colours brought false moves.
+
+**4. Which end is which, and a start from the simulation.** Many boxes fit from both ends. Then the report lists every pose
+that fits as well (`other_poses`), and the reader takes the one nearest to its own. The finder also takes a start, the pose
+that a simulation has for the thing. The same 21 things, asked with made-up starts (fixed seeds):
+
+| Start | right | right with `other_poses` | wrong with them | refused |
+|---|---|---|---|---|
+| none | 13 | 16 | 1 | 4 |
+| right (up to 7 mm and a few degrees off) | 17 | 17 | 0 | 4 |
+| poor (as after a fall) | 7 | 16 | 0 | 5 |
+| wrong: the other end | 8 | 17 | 1 | 3 |
+| wrong: a neighbour's place | 16 | 16 | 0 | 5 |
+| wrong: the old place | 14 | 17 | 1 | 3 |
+
+- **A wrong start brings no wrong place that isn't there without one.** The one wrong place is the same mug each time.
+- `pose` alone follows the start: it is the end nearest to it. So a reader has to look at `other_poses` too.
+- The live loop hands on such starts (`--starts`), only for a thing that has left its place: a start is never a reason to look.
+  Only the finder was measured with starts, not yet the whole loop.
+
+**5. New things (`new.py`, `finish.py`).** All 5 get a rough hull, and nothing new is missed.
+- 3 of the 5 also get a finished part, after 34, 37 and 65 seconds. **None of the three is right:** a board comes in two
+  halves, a bottle is 3.9 mm too low, a cloth 10.5 mm too short. A build of the whole recording has the same faults, so they
+  are the scan's, not the live scan's.
+- A thing that could be a known one that is missing says so (`could_be`), and gets no finished part while it does. Of 13
+  false `new`, 11 said so. The other two came from a known thing that an
+  earlier version of the loop had given a wrong place.
+- The reports go on while a part is built: every 0.20 s (median), at most 0.38 s apart.
+
+**6. A re-scan keeps what hasn't changed (`keep.py`).** A re-scan has only a still of the two fixed cameras, so what it
+builds itself is poorer than what the full scan built. Now what still stands keeps its shape and paint, what moved takes them
+along to its new place, and only the rest is built.
+- **After a change 31 of 87 things are right; before it were 17.** The 4 things taken away are gone. Of the 5 new
+  things none is right.
+- **Where nothing changed 19 of 45 are right, as many as in the full scan.** Before it were 8.
+- A re-scan took 24 s on a machine that others used as well; before it were 52 s, and a full scan took 90 s.
+- These figures come from an earlier version of the finder and have not been repeated with the present one.
+
+**7. A full scan is as it was.** Built with the code before and after, every array of every part is the same to the last bit,
+on five recordings of the lab and two of the simulated tables.
+
+**8. What is open.**
+- The fair test on the six closed tables, for the live scan and for the re-scan.
+- The whole loop with starts from a simulation, above all with wrong ones.
+- The unchanged recordings of table 75, the re-scans with the present finder, a re-scan timed alone, and twenty things on the
+  table while places are searched.
+- Boards, bottles and cloths are not built right enough, in a full scan either.
+- The first run at the robot.

@@ -168,6 +168,7 @@ namespace Teleop.Core.Registry
             {
                 ["none"] = config => new NoneSceneCorrector(config),
                 ["snap"] = config => new SnapSceneCorrector(config),
+                ["at-rest"] = config => new AtRestSceneCorrector(config),
             };
     }
 }

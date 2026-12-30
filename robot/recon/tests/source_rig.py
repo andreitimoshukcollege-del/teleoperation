@@ -654,7 +654,12 @@ def judge(calm, faulty):
             fails.append((k, "not reported right after the fault"))
     if run["relay"]["twice"] < 3 or run["relay"]["cut"] != 3:
         fails.append(f"the relay's faults didn't happen: {run['relay']}")
-    print(len(fails), "failures", fails[:12])
+    groups = {}
+    for n, *why in fails:
+        groups.setdefault(" ".join(map(str, why)), []).append(n)
+    print(len(fails), "failures")
+    for why, n in groups.items():
+        print(f"    {why}: {len(n)}, the first in report {n[0]}, the last in {n[-1]}")
     return report_result("when it goes wrong", not fails)
 
 

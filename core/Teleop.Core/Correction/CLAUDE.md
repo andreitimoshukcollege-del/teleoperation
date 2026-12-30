@@ -29,8 +29,9 @@ in `results/`.
   zone. With two, the reports' own noise moved it every few seconds (a test holds this).
 - **How a placed thing settles is not corrected.** While it lies within 4 mm and 4 degrees of the pose a report gave it, and
   nobody has touched it since, reports are compared with that pose and not with where it came to rest.
-- **A new thing is added only when for one second no report said it could be a known one that is still shown.** The live
-  scan's `could_be` can be empty for a single report.
+- **A new thing is added only when for three seconds no report said it could be a known one that is missing,** and at least
+  half of the reports of that time showed it. Missing means without a place in the report, whether the copy still shows the
+  thing or not. So a new thing that looks like one taken away for good is never added: wanted, a false one is worse.
 - **What a correction added and the reports no longer name is taken away,** after three reports over one second without a
   person. The live scan keeps a new thing on its list while the arm hides it (`live/new.py`, `_taken` counts only pixels
   that are not the robot's), so absence means it was withdrawn. If that changes there, this rule must go.

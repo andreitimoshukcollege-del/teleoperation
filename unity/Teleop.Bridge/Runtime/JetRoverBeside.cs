@@ -72,6 +72,7 @@ namespace Teleop.Bridge
             };
             _rules.Update(now, JetRoverJointStateLink.ToWire(mode), _robot.ForBeside(now), Copy.ForBeside(now), table);
             Tell();
+            TakeMarks(now);
         }
 
         /// <summary>One encoded command: the robot first, then, while both are together, the copy. The caller tells the robot's link of it, then this one.</summary>
@@ -112,6 +113,15 @@ namespace Teleop.Bridge
             if (_loggedAt != long.MinValue && now - _loggedAt < LogEverySeconds * _tps) return;
             _loggedAt = now;
             Debug.LogError($"[beside] the simulated copy: {what}: {e.Message}");
+        }
+
+        /// <summary>
+        /// The things to be outlined at their real places this frame. The copy's host names them in its last look, which this branch's
+        /// <see cref="Teleop.RobotArm.World.LastLookNotice"/> does not read yet: here each of its marks goes to <c>_controls.AddRealPlace</c>.
+        /// </summary>
+        private void TakeMarks(long now)
+        {
+            _controls.ClearRealPlaces();
         }
 
         private void Tell()

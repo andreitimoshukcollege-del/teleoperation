@@ -60,10 +60,10 @@ namespace Teleop.Bridge
         private string _refusal = "";
         private string _besideText;
         private bool _besideLost, _still;
-        private readonly ScanRealPlaces _real = new ScanRealPlaces();
+        private ScanRealPlaces _real; // made with the first outline
 
         /// <summary>The outline of a thing at its real place, else null (for the editor preview's checks).</summary>
-        public GameObject RealPlaceOf(byte id) => _real.ObjectOf(id);
+        public GameObject RealPlaceOf(byte id) => _real?.ObjectOf(id);
 
         private bool _placed; // some part may stand elsewhere than scanned
         private bool[] _moved = new bool[0], _hidden = new bool[0], _faint = new bool[0], _grey = new bool[0];
@@ -133,7 +133,7 @@ namespace Teleop.Bridge
         {
             DropAdded();
             _reach.Forget();
-            _real.Free();
+            _real?.Free();
             if (_copy != null) ReconSceneMeshes.Free(_copy);
             if (_copyMaterial != null) ReconSceneMeshes.Free(_copyMaterial);
         }
@@ -159,7 +159,7 @@ namespace Teleop.Bridge
                 _reach.Forget();
                 _placed = false;
                 HideCopy(); // its mesh and picture went with the old scan
-                _real.Hide();
+                _real?.Hide();
                 DropAdded();
                 side.ExtraShapes?.Clear();
             }
@@ -177,7 +177,7 @@ namespace Teleop.Bridge
                 if (_still) return;
                 _still = true;
                 HideCopy();
-                _real.Hide();
+                _real?.Hide();
                 for (int i = 0; i < parts.Count; i++) if (parts[i].FileIndex >= 0) _scan.SetPulsing(parts[i].FileIndex, false);
                 return;
             }
@@ -185,7 +185,8 @@ namespace Teleop.Bridge
             _still = false;
             StepAdded(side, was);
             StepCopy(side, parts);
-            _real.Step(side, this, parts);
+            if (_real == null && side.RealPlaces.Length > 0) _real = new ScanRealPlaces();
+            _real?.Step(side, this, parts);
             _reach.Step(side, _scan);
             if (Mode == ScanWorldMode.None && !_placed) return;
             _placed = Mode != ScanWorldMode.None;

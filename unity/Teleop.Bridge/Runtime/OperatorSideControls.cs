@@ -62,7 +62,7 @@ namespace Teleop.Bridge
         /// <summary>Things that are really far from where the simulation has them, each at its real pose in the arm's base frame, for <see cref="ScanRealPlaces"/>.</summary>
         public ReadOnlySpan<ObjectPose> RealPlaces => new ReadOnlySpan<ObjectPose>(_realPlaces, 0, _realPlaceCount);
 
-        private readonly ObjectPose[] _realPlaces = new ObjectPose[LastLookCodec.MaxThings];
+        private ObjectPose[] _realPlaces; // made with the first one
         private int _realPlaceCount;
 
         /// <summary>Takes every outline away; whoever knows the marks calls it and adds those of this moment.</summary>
@@ -71,8 +71,13 @@ namespace Teleop.Bridge
         /// <summary>One mark: the thing <paramref name="id"/> is really at <paramref name="real"/>, in the frame of the world's poses.</summary>
         public void AddRealPlace(byte id, in RigidTransform real)
         {
+            if (_realPlaces == null) _realPlaces = new ObjectPose[LastLookCodec.MaxThings];
             if (_realPlaceCount < _realPlaces.Length) _realPlaces[_realPlaceCount++] = ObjectPose.Of(id, 0, real);
         }
+
+        /// <summary>The same for a pose as <see cref="LastLookNotice"/> has it.</summary>
+        public void AddRealPlace(byte id, in Teleop.Core.Types.Pose real) => AddRealPlace(id, new RigidTransform(
+            real.Position.X, real.Position.Y, real.Position.Z, real.Rotation.W, real.Rotation.X, real.Rotation.Y, real.Rotation.Z));
 
         // --- the world ------------------------------------------------------------------------------------------------
 

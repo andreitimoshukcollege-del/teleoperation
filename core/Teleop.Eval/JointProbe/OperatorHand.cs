@@ -62,9 +62,24 @@ namespace Teleop.Eval.JointProbe
         /// <summary>The pose the arm was asked for last.</summary>
         public ArmPose Last => _solver.LastPose;
 
-        /// <summary>What the pose that the hand asked for last would run into.</summary>
-        private string Why(in ArmSolution at)
+        /// <summary>How far the arm may be asked to stay from the hand's own pose and still count as following it: m, rad.</summary>
+        public const double FollowsMeters = 0.001, FollowsRadians = 0.02;
+
+        /// <summary>How far the wrist that the arm is asked for lies from where the hand wants it, m. The clutch's own limits count too: a target it holds back is solved exactly.</summary>
+        public double Aside(ReadOnlySpan<double> want)
         {
+            Vector3 at = ArmKinematics.Forward(_profile, Last.BaseYaw, Last.Proximal, Last.Distal);
+            return Math.Sqrt((at.X - want[0]) * (at.X - want[0]) + (at.Y - want[1]) * (at.Y - want[1]) + (at.Z - want[2]) * (at.Z - want[2]));
+        }
+
+        private bool Follows(ReadOnlySpan<double> want) => Aside(want) <= FollowsMeters
+            && Math.Abs(Last.Proximal + Last.Distal + Last.Wrist - want[3]) <= FollowsRadians && Math.Abs(Last.Roll - want[4]) <= FollowsRadians;
+
+        /// <summary>What keeps the arm from the pose <paramref name="want"/> that the hand asked for last.</summary>
+        private string Why(in ArmSolution at, ReadOnlySpan<double> want)
+        {
+            if (want[2] < MinHeightMeters - FollowsMeters) return "height";
+            if (Vector3.Distance(_clutch.Target, new Vector3((float)want[0], (float)want[1], (float)want[2])) > FollowsMeters) return "range";
             Span<float> wrist = stackalloc float[1];
             Vector3 to = _clutch.Target;
             ArmKinematics.TryInverse(_profile, to, _clutch.Pitch, out float yaw, out float proximal, out float distal, wrist, out bool clamped);
@@ -117,12 +132,26 @@ namespace Teleop.Eval.JointProbe
             /// <summary>For each command: seconds, then base, shoulder, elbow, wrist, roll (rad).</summary>
             public List<double[]> rows { get; set; } = new List<double[]>();
 
-            /// <summary>The last frame whose answer was not the hand's pose exactly (its status and time); null and -1 when there is none.</summary>
+            /// <summary>The last frame whose answer was not the hand's pose exactly (the IK's status, which is Exact where the clutch held it back, and the time); null and -1 when there is none.</summary>
             public string? off { get; set; }
             public double off_s { get; set; } = -1;
 
-            /// <summary>What stands in the way of the hand's own pose there: "range", "body", "floor", or "path" (that pose is free, the way to it not).</summary>
+            /// <summary>What stands in the way of the hand's own pose there: "range", "body", "floor", "height" (under the clutch's lowest
+            /// wrist), or "path" (that pose is free, the way to it not).</summary>
             public string? off_why { get; set; }
+
+            /// <summary>Every time during which the arm is not asked for the hand's pose, whatever the reason.</summary>
+            public List<Span> aside { get; set; } = new List<Span>();
+
+            public sealed class Span
+            {
+                public double from { get; set; }
+                public double to { get; set; }
+
+                /// <summary>The furthest the wrist is asked to stay away from the hand's, mm, and what keeps it at the first frame.</summary>
+                public double mm { get; set; }
+                public string why { get; set; } = "";
+            }
 
             /// <summary>The first command RobotHost's own check would refuse; null when it lets all through.</summary>
             public string? refused { get; set; }
@@ -135,13 +164,25 @@ namespace Teleop.Eval.JointProbe
             var hand = new OperatorHand(profile, start);
             var track = new Track();
             var poses = new List<ArmPose>();
+            Track.Span? open = null;
             for (int frame = 0; frame / FramesPerSecond <= knots[^1][0] + 0.2; frame++)
             {
                 double s = frame / FramesPerSecond;
-                ArmSolution at = hand.Frame(At(knots, s));
-                if (at.Status != ArmSolveStatus.Exact || at.ReachClamped)
+                double[] want = At(knots, s);
+                ArmSolution at = hand.Frame(want);
+                if (!hand.Follows(want))
                 {
-                    (track.off, track.off_s, track.off_why) = (at.Status.ToString(), s, hand.Why(at));
+                    if (open == null) track.aside.Add(open = new Track.Span { from = s, why = hand.Why(at, want) });
+                    (open.to, open.mm) = (s, Math.Max(open.mm, 1000 * hand.Aside(want)));
+                }
+                else
+                {
+                    open = null;
+                }
+
+                if (open != null || at.Status != ArmSolveStatus.Exact || at.ReachClamped)
+                {
+                    (track.off, track.off_s, track.off_why) = (at.Status.ToString(), s, hand.Why(at, want));
                     if (strict) return track;
                 }
 

@@ -865,7 +865,7 @@ at all, then clear of everything there, then on the whole way), and most of thos
 
 - **out of reach**: no pose of the arm puts the closed fingers beside the thing and 30 mm on, or only one outside a joint's range.
 - **own chassis in the way**: the arm would touch the robot's own body there or on the way.
-- **too near the floor**: the thing is so low or flat that the arm beside it comes under the floor of the robot's own collision model, which the app and RobotHost keep it off.
+- **too near the floor**: the thing is so low or flat that the arm beside it comes under the floor of the robot's own collision model, which the app and RobotHost keep it off, or its wrist under the lowest height the app lets a hand ask for (`ClutchMinHeightMeters`).
 - **neighbour in the way**: something else on the table is in the way of the arm, or right behind the thing.
 - **slides under 30 mm** and **falls instead**: tried in Isaac. The first also when the arm was stopped on its way (the probe's line says so). Fallen is tilted over 30 degrees while the middle rose or sank over 5 mm,
   or the middle sunk over 20 mm. A ball that rolls has not fallen.

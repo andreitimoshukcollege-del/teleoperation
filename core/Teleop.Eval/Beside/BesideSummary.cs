@@ -92,7 +92,7 @@ namespace Teleop.Eval.Beside
 
             b.Append("\n## Corrections\n\n");
             List<BesideCorrectionRow> done = corrections.Where(c => c.Correction.Applied).ToList();
-            b.Append(CultureInfo.InvariantCulture, $"{corrections.Count} asked, {done.Count} applied, {done.Count(c => c.Known)} of them of things that are on the second table: {done.Count(c => c.Worse)} made the gap larger by more than 3 mm or 3 degrees ({done.Count(c => c.Worse && c.Correction.Kind == SceneCorrectionKind.TakeAway)} of these took a thing away that still stood somewhere on the second table), {done.Count(c => c.NobodyMoved)} were of things nobody had moved.\n");
+            b.Append(CultureInfo.InvariantCulture, $"{corrections.Count} asked, {done.Count} applied, {done.Count(c => c.Known)} of them of things that are on the second table: {done.Count(c => c.Worse)} made the gap larger by more than 3 mm or 3 degrees{Kinds(done)}, {done.Count(c => c.NobodyMoved)} were of things nobody had moved.\n");
             b.Append(CultureInfo.InvariantCulture, $"{corrections.Count(c => c.Touched)} of a thing the copy's arm had touched less than 0.3 s before, {corrections.Count(c => c.TouchedAfter)} of one it touched less than 0.3 s later.\n");
             List<double> arm = done.Select(c => c.ArmChangeDeg).Where(double.IsFinite).ToList();
             b.Append(CultureInfo.InvariantCulture, $"The copy's arm, farthest joint from its command, half a second after a correction less half a second before: {Three(arm)} degrees ({arm.Count} corrections).\n\n");
@@ -118,6 +118,15 @@ namespace Teleop.Eval.Beside
         private static string Hands(BesideRun r) =>
             string.Join("; ", r.HandMoves.Select(m => $"{r.Parts.FirstOrDefault(p => p.Id == m.Target).Name ?? m.Target.ToString(CultureInfo.InvariantCulture)}: {m.Outcome}").Concat(r.PassedOver)) is { Length: > 0 } all ? all : "nothing";
 
+        // Worse is read by millimetres and by degrees: which it was, and whether the thing came nearer all the same.
+        private static string Kinds(List<BesideCorrectionRow> of)
+        {
+            List<BesideCorrectionRow> worse = of.Where(c => c.Worse).ToList();
+            if (worse.Count == 0) return "";
+            int away = worse.Count(c => c.Correction.Kind == SceneCorrectionKind.TakeAway), nearer = worse.Count(c => c.After is { } a && c.Before is { } b && a.Mm < b.Mm - BesideScore.MovedMm);
+            return string.Create(CultureInfo.InvariantCulture, $" ({away} taken away though it stood elsewhere on the second table, {nearer} put nearer but turned more, {worse.Count - away - nearer} farther off or only turned)");
+        }
+
         private static string Name(BesideRun r) => $"{r.Table}/{r.Name}";
 
         private static string One((double Mm, double Deg) g) => double.IsInfinity(g.Mm) ? "in one world only" : $"{N(g.Mm)} mm {N(g.Deg)} deg";
@@ -134,7 +143,7 @@ namespace Teleop.Eval.Beside
                     List<BesideCorrectionRow> set = corrections.Where(c => own.Contains(c.Run) && c.Event?.Kind == kind).ToList();
                     b.Append(CultureInfo.InvariantCulture, $"| {g.Key.Live} | {g.Key.Network} | {own.Count} | {of.Count} | {Gap(of.Select(r => r.Before))} | {Gap(of.Select(r => r.Rest))} | {Gap(of.Select(r => r.After))} | ")
                         .Append(CultureInfo.InvariantCulture, $"{of.Count(r => r.RightSeconds == 0)} / {of.Count(r => r.RightSeconds is > 0 and <= 5)} / {of.Count(r => r.RightSeconds is > 5 and <= 10)} / {of.Count(r => r.RightSeconds > 10)} / {of.Count(r => r.RightSeconds == null)} | ")
-                        .Append(CultureInfo.InvariantCulture, $"{set.Count(c => c.Worse)} of {set.Count(c => c.Correction.Applied)} | {set.Count(c => c.NobodyMoved && c.Correction.Applied)} | {set.Count(c => c.Touched)} | {Three(own.Select(r => 100 * r.TogetherShare))} % |\n");
+                        .Append(CultureInfo.InvariantCulture, $"{set.Count(c => c.Worse)} of {set.Count(c => c.Correction.Applied)}{Kinds(set)} | {set.Count(c => c.NobodyMoved && c.Correction.Applied)} | {set.Count(c => c.Touched)} | {Three(own.Select(r => 100 * r.TogetherShare))} % |\n");
                 }
 
                 b.Append('\n');

@@ -1005,7 +1005,8 @@ rest for its own.
 `corrections.csv` has one row per correction that places, takes away, brings back or adds a thing:
 
 - **`worse`:** the gap is more than 3 mm or 3 degrees larger than just before. It is read when the copy first writes its things down 0.2 s or more after the
-  answer, or just before the thing's next correction. Only things that are on the second table can be judged.
+  answer, or just before the thing's next correction. Only things that are on the second table can be judged. The summary says how many of them were taken
+  away, how many came nearer but were turned more, and how many are farther off or only turned.
 - **`nobody_moved_it`:** the thing had not moved in either world since the run began.
 - **`touched`:** a contact with the copy's arm or gripper less than 0.3 s before. Must be 0. `touched_after`: one that began less than 0.3 s after.
 - **`arm_off_before_deg`, `arm_off_after_deg`:** the farthest of the copy's arm joints from its last command, in the half second before the correction and

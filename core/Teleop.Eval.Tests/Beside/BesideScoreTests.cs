@@ -179,6 +179,14 @@ namespace Teleop.Eval.Tests.Beside
         }
 
         [Fact]
+        public void WorseIsToldByItsKind()
+        {
+            static string Page(BesideRun run) => BesideSummary.Text(new List<BesideRun> { run }, new List<BesideScoreCommand.Ended>(), 1, BesideScore.Rows(run), BesideScore.Corrections(run, Joints));
+            Assert.Contains("1 of 1 (0 taken away though it stood elsewhere on the second table, 0 put nearer but turned more, 1 farther off or only turned)", Page(Run(0.42, new[] { new Fix(6, 0.45) })), StringComparison.Ordinal);
+            Assert.Contains("| 0 of 1 |", Page(Run(0.42, new[] { new Fix(6, 0.40) })), StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void ATurnAboutTheMiddleOfTheRealThingIsNoShift()
         {
             BesideRow row = Assert.Single(BesideScore.Rows(Run(0.40, realTurnDeg: 40)));

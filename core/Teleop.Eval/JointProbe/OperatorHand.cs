@@ -59,6 +59,9 @@ namespace Teleop.Eval.JointProbe
             return _solver.Solve(_profile, _clutch.Target, _clutch.Pitch, roll);
         }
 
+        /// <summary>The pose the arm was asked for last.</summary>
+        public ArmPose Last => _solver.LastPose;
+
         /// <summary>What the pose that the hand asked for last would run into.</summary>
         private string Why(in ArmSolution at)
         {

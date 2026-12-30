@@ -428,8 +428,10 @@ namespace Teleop.Eval.JointProbe
 
             void Hold(double seconds) => Follow(new[] { at.Prepend(0).ToArray() }, seconds);
 
+            string Degrees(IEnumerable<double> q) => string.Join(" ", q.Select(v => f(v * 180 / Math.PI, "0.0")));
+
             var done = new List<(int Id, Push What)>();
-            bool examined = false, between = true;
+            bool examined = false;
             foreach (Pushing p in plan.pushes)
             {
                 if (done.Any(d => d.Id == p.target && d.What.Pushed)) continue;
@@ -439,10 +441,13 @@ namespace Teleop.Eval.JointProbe
                 Follow(p.way, p.way[^1][0]);
                 Follow(p.push, p.push[^1][0]);
                 Hold(0.8); // the arm comes to a stop there
+                ArmPose last = hand.Last;
+                double[] asks = { last.BaseYaw, last.Proximal, last.Distal, last.Wrist, last.Roll };
                 Push what = Judge(link.Frames.Skip(began).Select(x => x.Poses[p.target]).ToList(), plan.normal);
                 done.Add((p.target, what));
                 Console.WriteLine($"[scan-probe] '{home[p.target].name}' (id {p.target}): {what.Why}, {f(what.Mm, "0.0")} mm, tilt {f(what.Tilt, "0")} deg, height {f(what.Height, "0")} mm"
-                    + (stopped == null ? "" : $"; the IK: {stopped}"));
+                    + (stopped == null ? "" : $"; the IK: {stopped}")
+                    + $"; joints asked {Degrees(asks)}, measured {Degrees(arm.Select(m => link.Joints[m]))}");
                 if (what.Pushed && !examined)
                 {
                     examined = true;
@@ -462,7 +467,6 @@ namespace Teleop.Eval.JointProbe
 
                     if (link.Outcome == 0 && home.Keys.All(id => Off(link.Frames[^1], id) <= 2)) continue;
                     row("RESET between two pushes", link.Outcome == 0 ? "not all back" : "outcome " + link.Outcome, "all back within 2 mm", false);
-                    between = false;
                     break;
                 }
             }
@@ -473,7 +477,7 @@ namespace Teleop.Eval.JointProbe
                 row("the arm pushes a thing", $"best of {done.Count}: '{home[id].name}' {f(best.Mm, "0.0")} mm, {best.Why}", "30 mm or more, not fallen", false);
             }
 
-            if (between) Report(everyThing, plan, done);
+            Report(everyThing, plan, done);
             row("frames that came incomplete", link.Broken.ToString(CultureInfo.InvariantCulture), "0", link.Broken == 0);
             link.MotionOn = false;
 

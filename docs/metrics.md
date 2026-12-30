@@ -834,3 +834,35 @@ scan hide is not drawn (that camera's own tripod is left out). "Not judged" are 
   repeatability do.
 - **Traces have an error of their own:** the same cable traced twice differed by 1.0 px at the median in a fixed camera's
   picture, and by 0.2 to 0.4 px in an arm-camera picture.
+
+## 13. Correcting the simulated copy by the live scan
+
+Written by `Teleop.Eval scene-correct` (docs/adr/0041 sections 9 to 11): recorded reports of the live scan, whose truth is
+known, are played to one corrector at a time. The copy starts as the scan, time runs in steps of 20 ms, a report is heard
+at its `report_time` (never before the line above it), a decision is carried out at once with the outcome `Applied` (no
+simulation: nothing is refused and nothing falls), and the run ends 10 s after the last report. `metrics.csv` has one row
+per table, corrector and thing. Things the truth marks `unmatched` are left out.
+
+**Right:** the thing's middle within 10 mm and its turn within 10 degrees of the truth of the same moment; present where the
+truth has it, absent where the truth has it taken away. A thing for which a report has given a free axis is judged by the
+direction of that axis alone. Where a report listed several poses that nobody can tell apart (`other_poses`) and one of them
+is right, the others are right too. The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
+turn: it is right when the copy has a thing within 10 mm of the middle (x, y) and lowest point of the true one.
+
+- **`truth`, `outcome`:** what the hand did (`still`, `moved`, `taken_away`, `new`, or `extra` for a thing only the
+  corrector made) and how the copy ends: `right` or `wrong`; `old` for a moved thing still where the scan has it; `gone` or
+  `there` for one taken away; `missing` for a new one the copy lacks.
+- **`thing_position_error_mm`, `thing_rotation_error_deg`:** of each thing **at the end**, present in both. (Nothing is
+  commanded here, so ADR 0041's "at the same command" is the same moment.)
+- **`thing_height_error_mm`, `thing_tilt_error_deg`:** of a moved thing that ends `right` or `wrong`: copy minus truth
+  along up, signed; and the angle between the up directions of the two poses. Against the same pose the two figures above
+  are judged by. The simulation can bridge only 3 mm of height when it sets a thing down.
+- **`false_correction_count`:** corrections (place, take away, bring back) of a thing that stood right in the copy just before.
+  Must be 0. A corrector that follows every report's jitter counts each step. (ADR 0041's wording, "made the error larger by
+  more than 3 mm", is not what is counted.)
+- **`corrections`:** all such corrections and additions of the thing; a mark or a let-go is none.
+- **`change_notice_s`:** from the first picture that shows the hand's change to the correction after which the thing is right
+  and stays right to the end. Empty for a thing that did not change, is not right at the end, or needed no correction.
+- **`scene_agreement_share`:** per table, share of the time from the first changed picture to the end in which every thing is
+  right and no thing is missing or extra. It includes the 10 s after the last report. With `--still`, of the whole run.
+- **`--still`:** only the reports from before the change, repeated until ten minutes are full. Any correction is a fault.

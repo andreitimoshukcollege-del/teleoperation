@@ -551,7 +551,7 @@ install-galaxy app="robot":
     just _adb devices -l
     just _adb install -r "$(wslpath -m "$apk")"
 
-# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. `app=sim` refuses it.
+# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. `app=sim` refuses it. The host may have a port base too, for a second simulated table that plays the robot (`just isaac-scan-host ... beside=twin`): `just push-galaxy-config <GPU machine>:6100 true false robot copy=<GPU machine>`.
 [group('headset (Galaxy XR)')]
 push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot" copy="":
     #!/usr/bin/env bash
@@ -566,7 +566,12 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
         case "{{host}}" in auto|"") echo "error: app=sim needs the Isaac host's address (the GPU machine): just push-galaxy-config <address> true false sim" >&2; exit 1 ;; esac
         [ "{{discover}}" = false ] || { echo "error: app=sim never discovers (it would find the real robot): pass discover=false" >&2; exit 1; }
     fi
-    host=$(just _robot-host "{{host}}")
+    given="{{host}}"; base=""
+    case "$given" in *:*)
+        base="${given##*:}"; base="${base:-none}"; given="${given%:*}"
+        [ "{{app}}" = robot ] && [ "{{discover}}" = false ] || { echo "error: <address>:<port base> is for a simulated table that plays the robot: app=robot with discover=false, so the real robot is never found instead" >&2; exit 1; } ;;
+    esac
+    host=$(just _robot-host "$given")
     # The headset has no Tailscale. When this PC can only reach the robot through it (it is on
     # another network), ask the robot for its own lab-network address and give the headset that.
     case "$host" in 100.*)
@@ -580,13 +585,17 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
     esac
     tmp=$(mktemp --suffix=.json)
     trap 'rm -f "$tmp"' EXIT
-    python3 - "$tmp" "$host" "{{motion}}" "{{discover}}" "$copy" <<'PY'
+    python3 - "$tmp" "$host" "{{motion}}" "{{discover}}" "$copy" "$base" <<'PY'
     import ipaddress, json, sys
     cfg = json.load(open("unity/Teleop.Bridge/Runtime/Resources/jetrover_connection.json", encoding="utf-8"))
     cfg["RemoteHost"] = sys.argv[2]
     cfg["ConfirmHardwareMotion"] = sys.argv[3] == "true"
     # false: the address given is the only one (the Isaac JetRover, docs/adr/0034): a real robot nearby is never found instead.
     cfg["DiscoverRobot"] = sys.argv[4] == "true"
+    if sys.argv[6]:
+        base = int(sys.argv[6]) if sys.argv[6].isdecimal() else 0
+        if not 1 <= base <= 65530: sys.exit(f"error: the port base must be a number from 1 to 65530, got '{sys.argv[6]}'")
+        for key, offset in (("RemotePort", 0), ("JointRemotePort", 2), ("DiscoveryPort", 5)): cfg[key] = base + offset
     # The app reads it the same way (JetRoverBeside.TryReadHost) and refuses the robot's own; here it is said before the push.
     copy = sys.argv[5].strip()
     if copy:
@@ -605,7 +614,7 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
     dest=/sdcard/Android/data/$(just _galaxy-app-id "{{app}}")/files
     just _adb shell mkdir -p "$dest"
     just _adb push "$(wslpath -m "$tmp")" "$dest/jetrover_connection.json"
-    echo "Galaxy XR app ({{app}}) now targets $host, hardware motion {{ if motion == "true" { "ON" } else { "OFF (virtual arm only)" } }}, discovery {{ if discover == "true" { "on" } else { "OFF (this address only)" } }}${copy:+, a simulated copy at $copy}; restart the app to pick it up."
+    echo "Galaxy XR app ({{app}}) now targets $host${base:+ from port $base}, hardware motion {{ if motion == "true" { "ON" } else { "OFF (virtual arm only)" } }}, discovery {{ if discover == "true" { "on" } else { "OFF (this address only)" } }}${copy:+, a simulated copy at $copy}; restart the app to pick it up."
 
 # Put a scene scan on the Galaxy XR without a rebuild (docs/adr/0040 amendment 3): pushes file, a headset scan file (docs/recon-scan-format.md, TSCN), to the app's files/recon/current.tscan. The running app notices the new file within about a second and swaps it in (the old one stays drawn if the new one is refused); SCAN on the bench shows and hides it, with its age and any joint-offset warning. app=robot (the default) or app=sim. Pushed to a temporary name and renamed, so the app never reads half a file
 [group('headset (Galaxy XR)')]

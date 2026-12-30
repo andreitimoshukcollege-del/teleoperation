@@ -117,6 +117,10 @@ One command starts, in this order:
 The last line begins with "ready after" and names what the headset needs: two hosts, one as its robot and one as the copy. Here both are the lab's
 machine; the second table's ports are 100 higher. If a part doesn't come up, everything started before it is stopped again.
 
+**The headset for this:** the robot's app, with the second table in the robot's place. `false` keeps it from looking for the real robot:
+
+    just push-galaxy-config <GPU machine>:6100 true false robot copy=<GPU machine>
+
 **What the copy does then:**
 
 - **Its arm goes where the robot's arm is** as long as no headset commands it: at first, and again half a second after the last command. It goes
@@ -126,7 +130,7 @@ machine; the second table's ports are 100 higher. If a part doesn't come up, eve
   the same as after a headset's command to the same place.
 - **What you change in the copy alone is put back** to where the real thing is (`--own-changes set-back-to-real`).
 - **A thing that is touched or moving in the copy is not put right.** If it is more than 2 cm from the real one for 2 seconds, the headset is told
-  where the real one is. The app of today doesn't draw that yet.
+  where the real one is, and the app draws an outline there.
 
 **While it runs:** `just isaac-status` has the second table's lines too; they begin with "beside:". If the second table or the live scan stops, the
 copy goes on and the status says what is gone. To have it back, stop everything and start again. `just isaac-scan-stop` ends both worlds.

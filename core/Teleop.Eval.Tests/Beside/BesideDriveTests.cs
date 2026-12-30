@@ -27,6 +27,13 @@ namespace Teleop.Eval.Tests.Beside
         public void WhatMakesNoSenseIsRefused(string text) => Assert.Throws<ArgumentException>(() => Parse(text));
 
         [Fact]
+        public void TheQuietAfterAPushIsRead()
+        {
+            Assert.Equal(18, Parse("--robot 127.0.0.1:6502 --copy none --plan p --out o --quiet 18").Quiet);
+            Assert.Equal(0, Parse("--robot 127.0.0.1:6502 --copy none --plan p --out o").Quiet);
+        }
+
+        [Fact]
         public void ANetworkNobodyKnowsIsBadUsage()
         {
             string plan = Path.GetTempFileName();
@@ -34,6 +41,23 @@ namespace Teleop.Eval.Tests.Beside
             try
             {
                 Assert.Equal(BesideDriveCommand.BadUsage, BesideDriveCommand.Run(new[] { "beside-drive", "--robot", "127.0.0.1:6502", "--copy", "none", "--plan", plan, "--out", "o", "--robot-network", "nobody" }));
+            }
+            finally
+            {
+                File.Delete(plan);
+            }
+        }
+
+        [Fact]
+        public void WhatSomebodyMovesAtTheRealTableIsReadFromThePlan()
+        {
+            string plan = Path.GetTempFileName();
+            File.WriteAllText(plan, "{\"pushes\":[{\"target\":1,\"way\":[[0,0,0,0,0,0]],\"push\":[[0,0,0,0,0,0]],\"back\":[[0,0,0,0,0,0]]}],"
+                + "\"by_hand\":[{\"target\":4,\"real_id\":7,\"x\":0.3,\"y\":-0.1,\"turn_deg\":30,\"seconds\":1.5,\"quiet\":25}]}");
+            try
+            {
+                BesideDriveCommand.DrivePlan.HandMove move = Assert.Single(BesideDriveCommand.DrivePlan.Load(plan).by_hand);
+                Assert.Equal((4, 7, 0.3, -0.1, 30.0, 1.5, 25.0), (move.target, move.real_id, move.x, move.y, move.turn_deg, move.seconds, move.quiet));
             }
             finally
             {

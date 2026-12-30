@@ -964,3 +964,53 @@ changed one). In `table.txt`, per table, next to the figures above:
   picture those poses were, in ms (median).
 - **`untouched_travel_mm`:** the farthest any thing stood from its first place, of the things nobody corrected and nothing touched.
   More than 0.1 mm is a fault (stricter than `--sessions`' 1 mm).
+
+## 14. The simulated copy beside the real table
+
+Written by `Teleop.Eval beside-score` from the runs of `robot/isaac/beside_measure.py`: one scripted hand (`beside-drive`) sends the same
+commands to two simulated worlds. The **copy** is the scan's simulation, what the headset shows. The **second table** plays the robot and
+the real table: another simulation of the same things, standing where they truly stood, with other masses and friction, whose pictures the
+live scan looks at. All times are ticks of the one machine's monotonic clock. A thing is matched by its name in the scan; a part the scan
+made up has nothing on the second table, is named in the summary, and has no gap.
+
+**Gap** (mm and degrees): the copy's pose of a thing against the second table's, both as the thing's middle and its turn since the scan, with
+the error of section 13, symmetries and a free axis included. **Right** is section 13's: 10 mm and 10 degrees. A thing that stands in one
+world only has no finite gap; the files say `one-world`. Between two records at most 0.2 s apart a pose lies on the line between them.
+
+Two kinds of event are counted apart and never put together (`kind`). **`pushed by the arm`**: the same commands go to both worlds, so the gap
+is what physics, network and the scan's error made different. **`moved by somebody at the real table`**: a script moves one thing on the second
+table only, and the copy is not told, so the gap is the whole move until the live scan puts it right. No hand is in the live scan's
+pictures, and the commands pause for about 2 s, because RobotHost takes no such move while motion is on. Runs with the live scan off are the comparison for both kinds.
+
+`metrics.csv` has one row per event and thing: the thing it was aimed at, and every other that moved or was corrected before the next event.
+**Moved** is more than 3 mm or 3 degrees from where it stood when the event began, by anything but a correction. **At rest** is from when a thing stays within
+1 mm and 1 degree of where it ends (in the copy: of where it stood just before the first correction). A thing that did not move on the second table has the copy's
+rest for its own.
+
+- **`before_gap`:** when the event began. It holds the scan's own error, and what earlier events left.
+- **`moving_gap_median`, `moving_gap_p95`:** over the commands from the event's start to the rest: the copy when it got a command, the second table when it got the same one.
+- **`rest_gap`:** when both are at rest, before any correction. Was one corrected before both were at rest, it is the gap just before that, and `corrected_before_rest` is 1.
+- **`after_gap`:** 15 s after the second table's thing came to rest, or at the next event if that is sooner.
+- **`right_after_s`:** from the second table's thing's rest until the copy's is right and stays so to the end of the watching (the next event, or the run's end).
+  0 is a thing that was right all along. `never` is counted, never left out.
+- **`picture_s`, `moved_s`, `decided_s`, `applied_s`:** from the same rest until RobotHost had the first report whose picture is later, the first such
+  report that calls the thing moved, the first correction of it, and the answer to the first one that was carried out. Empty: it did not come.
+- **`sure_mm`, `sure_deg`:** the smallest gap the corrector acts on: three times the error that the reports state for the thing (median after the
+  rest), with the error of its last correction added in squares, and at least 3 mm and 2 degrees. Only for a gap of more than 3 mm or 3 degrees.
+- **`left_alone`:** for such a gap at `after_gap`, what the reports show: smaller than `sure`, corrected and still off, refused, never
+  placed after the rest, or larger than `sure` and left.
+
+`corrections.csv` has one row per correction that places, takes away, brings back or adds a thing:
+
+- **`worse`:** the gap is more than 3 mm or 3 degrees larger than just before. It is read when the copy first writes its things down 0.2 s or more after the
+  answer, or just before the thing's next correction. Only things that are on the second table can be judged.
+- **`nobody_moved_it`:** the thing had not moved in either world since the run began.
+- **`touched`:** a contact with the copy's arm or gripper less than 0.3 s before. Must be 0. `touched_after`: one that began less than 0.3 s after.
+- **`arm_off_before_deg`, `arm_off_after_deg`:** the farthest of the copy's arm joints from its last command, in the half second before the correction and
+  in the one after the answer. The gripper is not in it.
+
+`runs.csv` has one row per run, and one per start that failed (it is tried once more; the summary says how many of how many starts failed): **`together_share`**, the share of the time since the first command in which the copy counted as together with the
+robot; every falling out with the text the headset shows; the commands of each world by how its RobotHost took them. The **pace** of each world is simulated seconds per real second between two lines of its log about 5 s apart, while both worlds ran: median, 5th
+percentile, and the slowest 10 s; with it the machine's load. A run whose
+simulation kept less than 0.99 of real time in either world is `slow`: it is kept and repeated once, and the summary has the figures
+with and without such runs. Both worlds run on one machine here, which nobody does at the robot. Percentiles are by nearest rank. A run that did not come to its end is listed as such.

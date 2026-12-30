@@ -35,6 +35,7 @@ namespace Teleop.XR.Editor
             try
             {
                 run = new WorldFeed.BesideRun(feed, recon, both);
+                MakeFaint(run.Faint);
             }
             catch (Exception e)
             {
@@ -96,6 +97,8 @@ namespace Teleop.XR.Editor
             Debug.Log($"{Tag} beside: {row}: the faint robot changes {faint} pixels of the picture, the solid copy {solid}");
             if (faint < 500) Bad($"the faint robot is hardly seen: it changes {faint} pixels");
             if (solid < 2000) Bad($"the solid copy is hardly seen: it changes {solid} pixels");
+            foreach (ArmAppearance look in Object.FindObjectsByType<ArmAppearance>(FindObjectsInactive.Exclude))
+                CheckSeeThrough(cam, look.gameObject, Png(look.gameObject == run.Faint.gameObject ? "1-see-through" : "1-see-through-target"), Bad);
             run.CheckCommands(true, Bad);
             Done();
 
@@ -187,6 +190,73 @@ namespace Teleop.XR.Editor
             run.Run(0.2);
             run.CheckThings(Bad);
             run.End();
+        }
+
+        /// <summary>
+        /// What is behind the faint arm shows through it: a plain wall put up right behind it must change most of the pixels the arm is
+        /// drawn in. An arm drawn solid hides the wall, so none of them change.
+        /// </summary>
+        private static void CheckSeeThrough(Camera cam, GameObject faint, string png, Action<string> bad)
+        {
+            const float MostOfIt = 0.8f;
+            const int Alone = 31; // a layer nothing is on: the arm and the wall are the whole picture
+            const int Changed = 12; // of 255, the sum over the three colours: over the renderer's own rounding
+            Vector3 eye = Views[0].From, middle = Middle(faint), ahead = (middle - eye).normalized;
+            Bounds all = faint.GetComponentsInChildren<Renderer>().Select(r => r.bounds).Aggregate((a, b) => { a.Encapsulate(b); return a; });
+            float far = 0f;
+            for (int i = 0; i < 8; i++)
+                far = Mathf.Max(far, Vector3.Dot(all.center + Vector3.Scale(all.extents, new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1)) - eye, ahead));
+            GameObject wall = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            var paint = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
+            paint.SetColor("_BaseColor", Color.magenta);
+            var drawn = wall.GetComponent<MeshRenderer>();
+            drawn.sharedMaterial = paint;
+            drawn.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            wall.transform.SetPositionAndRotation(eye + ahead * (far + 0.02f), Quaternion.LookRotation(ahead, Vector3.up));
+            wall.transform.localScale = new Vector3(4f, 4f, 1f);
+            cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(ahead, Vector3.up));
+            cam.fieldOfView = 50f;
+            Color32[] Take(bool arm, bool behind, string save = null)
+            {
+                faint.SetActive(arm);
+                wall.SetActive(behind);
+                Texture2D image = LabCapture.Render(cam, 1600, 1200);
+                Color32[] pixels = image.GetPixels32();
+                if (save != null) Save(image, save);
+                else Object.DestroyImmediate(image);
+                return pixels;
+            }
+
+            bool Other(Color32 a, Color32 b) => Math.Abs(a.r - b.r) + Math.Abs(a.g - b.g) + Math.Abs(a.b - b.b) > Changed;
+            Dictionary<GameObject, int> layers = faint.GetComponentsInChildren<Transform>(true).ToDictionary(t => t.gameObject, t => t.gameObject.layer);
+            int mask = cam.cullingMask;
+            cam.cullingMask = 1 << Alone;
+            wall.layer = Alone;
+            foreach (GameObject part in layers.Keys) part.layer = Alone;
+            Color32[] arm = Take(true, false), without = Take(false, false), walled = Take(true, true, png);
+            foreach (KeyValuePair<GameObject, int> was in layers) was.Key.layer = was.Value;
+            cam.cullingMask = mask;
+            faint.SetActive(true);
+            Object.DestroyImmediate(wall);
+            Object.DestroyImmediate(paint);
+            int of = 0, through = 0;
+            for (int i = 0; i < arm.Length; i++)
+            {
+                if (!Other(arm[i], without[i])) continue;
+                of++;
+                if (Other(arm[i], walled[i])) through++;
+            }
+
+            float share = of == 0 ? 0f : through / (float)of;
+            Debug.Log($"{Tag} beside: 1 together: behind '{faint.name}' a wall shows through {through} of its {of} pixels, {share * 100f:F0} %");
+            if (share < MostOfIt) bad($"'{faint.name}' is not see-through: what is behind it shows in {share * 100f:F0} % of its pixels, expected {MostOfIt * 100f:F0}");
+        }
+
+        /// <summary>The see-through look that the robot's arm and the operator's target arm take at the app's start, which edit mode does not run. The scene is never saved with it.</summary>
+        private static void MakeFaint(JetRoverArmRig arm)
+        {
+            if (arm.GetComponent<ArmAppearance>() == null) throw new InvalidOperationException($"'{arm.name}' has no {nameof(ArmAppearance)}");
+            foreach (ArmAppearance look in Object.FindObjectsByType<ArmAppearance>(FindObjectsInactive.Include)) look.Apply();
         }
 
         private static Vector3 Middle(GameObject arm)

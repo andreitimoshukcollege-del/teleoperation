@@ -230,17 +230,20 @@ unity-preview-recon-xr file out="" old="" moved="":
     if [ -n "$out" ]; then mkdir -p "$out"; cp -r "$tmp"/. "$out"/; echo "previews: $out"; else echo "previews: $tmp"; fi
     exit "$code"
 
-# Play a recorded session of the scan as a simulation (its robothost.jlog and corrections.jsonl) through the headset's own classes and draw it from the operator's eye: one 1280x720 picture every 1/fps s, <out>/00000.jpg on; from/to are seconds of the session
+# Play a recorded session of the scan as a simulation (its robothost.jlog and corrections.jsonl) through the headset's own classes and draw it from the operator's eye: one 1280x720 picture every 1/fps s, <out>/00000.jpg on; from/to are seconds of the session. robot=<session folder>: the session is the simulated copy's beside that robot (docs/adr/0041 section 8), whose arm is drawn faintly; robot_scan=<scan>: the robot's own table is drawn too, <out>/robot/00000.jpg on
 [group('headset (Galaxy XR)')]
-unity-film-recon-xr scan session out fps="15" from="0" to="100000":
+unity-film-recon-xr scan session out fps="15" from="0" to="100000" robot="" robot_scan="":
     #!/usr/bin/env bash
     set -euo pipefail
     tmp=$(wslpath -u "$(cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r\n')")/teleop-recon/film-$(date +%Y%m%d-%H%M%S)
     mkdir -p "$tmp" "{{out}}"
     cp "{{scan}}" "$tmp/scan.tscan"
-    python3 robot/isaac/scan_film_input.py "{{session}}" "$tmp/film.json" "{{from}}" "{{to}}"
-    code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Film "-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopFilmFile $(wslpath -m "$tmp/film.json") -teleopPreviewDir $(wslpath -m "$tmp/pictures") -teleopFilmFps {{fps}}" true || code=$?
+    python3 robot/isaac/scan_film_input.py "{{session}}" "$tmp/film.json" "{{from}}" "{{to}}" {{ if robot == "" { "" } else { quote(robot) } }}
+    args=""
+    if [ -n "{{robot_scan}}" ]; then cp "{{robot_scan}}" "$tmp/robot.tscan"; args="-teleopFilmRobotScan $(wslpath -m "$tmp/robot.tscan")"; fi
+    code=0; just _unity-batch TeleopXR Teleop.XR.Editor.XrReconSceneSetup.Film "-teleopReconFile $(wslpath -m "$tmp/scan.tscan") -teleopFilmFile $(wslpath -m "$tmp/film.json") -teleopPreviewDir $(wslpath -m "$tmp/pictures") -teleopFilmFps {{fps}} $args" true || code=$?
     [ ! -d "$tmp/pictures" ] || cp "$tmp"/pictures/*.jpg "$tmp"/pictures/*.jsonl "{{out}}"/
+    [ ! -d "$tmp/pictures/robot" ] || { mkdir -p "{{out}}/robot"; cp "$tmp"/pictures/robot/*.jpg "$tmp"/pictures/robot/*.jsonl "{{out}}/robot"/; }
     find "$tmp" -delete
     exit "$code"
 

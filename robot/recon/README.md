@@ -192,7 +192,8 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --source
 | `--starts` | where a simulation has the things, as a first guess of the search; not needed |
 
 **Where the pictures come from.** From `femto_record` recordings, as for `build` (`just femto-record`, `just femto-pull`), or
-with `--source` from the robot's two Femtos. It runs on the GPU machine, in the build's environment.
+with `--source` from the robot's two Femtos. It runs on the GPU machine, in the build's environment. `just recon-live
+scan=scan.tscan calib=FILE before=DIR out=live.jsonl` looks the robot up and runs it from the cameras.
 
 **From the cameras.** Tested against a played robot only (`tests/test_live_source.py`): not yet run at the robot, nor against
 the real `femtod`. It needs:

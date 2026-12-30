@@ -5509,6 +5509,41 @@ recon-watch *args:
     exec env PYTHONPATH="$PWD/robot/recon" "$py" -m teleop_recon watch live "${args[@]}" \
         --auto "$auto" --rescan-cmd "$rescan" --seconds "$seconds"
 
+# NOT YET RUN AGAINST THE ROBOT. The live scan from the robot's own cameras (docs/adr/0040 amendment 21): follows a scanned table with both fixed Femtos and writes live.jsonl (docs/recon-live-format.md) until Ctrl+C -- moves nothing, starts and stops nothing on the robot. Runs on this machine, which needs a GPU, the recon environment, an ssh key for the robot, and the scan's own files: `just recon-live scan=scan.tscan calib=calib.json before=<the still the scan was made from> out=live.jsonl`. On the robot it needs femtod with the depth tap (`just deploy-femtod`, `just femtod-status` shows depth_tap_clients) and RobotHost for the arm's joints; it can be started before them and waits. While it runs the scene watch gets no joints: RobotHost serves one observer. Optional: host= (as elsewhere), pairs= (the full scan's --pair-dir: new things get finished parts), starts= (where a simulation has the things), log= (--source-log, for measuring).
+[group('robot: checks and diagnostics (nothing moves)')]
+[positional-arguments]
+recon-live *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host=auto scan="" calib="" before="" out="" pairs="" starts="" log=""
+    for kv in "$@"; do
+        case "$kv" in
+            host=*) host="${kv#host=}" ;; scan=*) scan="${kv#scan=}" ;; calib=*) calib="${kv#calib=}" ;; before=*) before="${kv#before=}" ;;
+            out=*) out="${kv#out=}" ;; pairs=*) pairs="${kv#pairs=}" ;; starts=*) starts="${kv#starts=}" ;; log=*) log="${kv#log=}" ;;
+            *) echo "error: recon-live takes scan= calib= before= out= host= pairs= starts= log=, got '$kv'" >&2; exit 1 ;;
+        esac
+    done
+    from() { (cd "{{invocation_directory()}}" && realpath "$1"); }
+    args=()
+    for f in scan calib before; do
+        [ -n "${!f}" ] || { echo "error: recon-live needs $f=" >&2; exit 1; }
+        [ -e "$(from "${!f}")" ] || { echo "error: $f=${!f}: not there" >&2; exit 1; }
+        args+=("--$f" "$(from "${!f}")")
+    done
+    [ -n "$out" ] || { echo "error: recon-live needs out=" >&2; exit 1; }
+    args+=(--out "$(from "$out")")
+    [ -z "$pairs" ] || args+=(--pair-dir "$(from "$pairs")")
+    [ -z "$starts" ] || args+=(--starts "$(from "$starts")")
+    [ -z "$log" ] || args+=(--source-log "$(from "$log")")
+    py=$(command -v python3)
+    for p in "$HOME/envs/teleop-recon/bin/python" "$PWD/robot/recon/.venv/bin/python"; do [ -x "$p" ] && py=$p; done
+    if ! "$py" -c 'import cv2, torch; assert torch.cuda.is_available()' 2>/dev/null; then
+        echo "error: the live scan needs a GPU and robot/recon's environment ($py lacks torch with CUDA, or cv2): just recon-setup" >&2
+        exit 1
+    fi
+    cd robot/recon
+    exec "$py" -m teleop_recon live "${args[@]}" --source "jetson@$(just _robot-host "$host")"
+
 # The scan build's Python environment (robot/recon, docs/adr/0040 amendment 3). `where=gpu` (default): on the GPU machine ($GPU_HOST), a venv of its Python 3.12 at ~/envs/teleop-recon from robot/recon/requirements.txt (CUDA 12.8 torch, open3d, transformers for SAM 2.1; about 8.5 GB), then nvdiffrast from source when a CUDA toolkit is found ($CUDA_HOME, else ~/scratch/recon-fast/cuda); refuses with under 15 GB free there. Activate it with `source ~/envs/teleop-recon/bin/activate`; SAM 2.1's weights come from $HF_HOME (download facebook/sam2.1-hiera-large once). `just recon-setup local`: robot/recon/.venv on this machine from requirements-test.txt (CPU torch), for `just recon-test`. Downloads only; touches no robot or headset
 [group('checks')]
 recon-setup where="gpu":

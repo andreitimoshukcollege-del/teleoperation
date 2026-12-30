@@ -359,9 +359,10 @@ contract above is checked without a robot.
 
 `--replay-pace recorded [--replay-lead S]` plays the folder as it was recorded instead: once through, then silent. Each picture
 is handed to the service when the recording's `host_mono_ns` says it came, both cameras from one start `S` seconds (default 2)
-after the service's, and with its own stamps. All times are moved by one amount, so the recording's first arrival is the
+after both are loaded and the service answers, and with its own stamps. All times are moved by one amount, so the recording's first arrival is the
 start; `status` gives it as `replay_shift_ns` (replay time = recorded time + shift), for a test that has to serve the same
-moment's joints. In the other pace a picture's global stamp is its receipt time.
+moment's joints. The config's `depth_fps` and `color_fps` should be the recording's: the pairing of colour with depth goes by
+them. In the other pace a picture's global stamp is its receipt time.
 
 Two hidden options exist for the tests and print and exit: `--tap-header FLAGS W H SEQ CAPTURE_NS LEN` prints a tap
 header as hex (section 3's vectors), and `--motion-golden FILE` scores a series of depth frames as section 5 does and

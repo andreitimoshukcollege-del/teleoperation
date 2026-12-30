@@ -3297,6 +3297,7 @@ public:
     void loop();
     void deliverFinal(int64_t budgetNs);
     void shutdown();
+    std::string replayShift = "null";  // --replay-pace recorded: replay time - recorded time, ns
 
 private:
     int         listenUnix(const std::string &path, std::string &err);
@@ -3458,7 +3459,7 @@ std::string Server::statusJson() {
     double free = freeGb(cfg_.recordingsDir);
     double shm  = freeGb("/dev/shm");
     o << ",\"disk_free_gb\":" << (free < 0 ? std::string("null") : fmtD(free, 4)) << ",\"shm_free_mb\":" << (shm < 0 ? std::string("null") : fmtD(shm * 1000, 5))
-      << ",\"frame_path_allocs\":" << g_frameAllocs.load() << "}";
+      << ",\"frame_path_allocs\":" << g_frameAllocs.load() << ",\"replay_shift_ns\":" << replayShift << "}";
     return o.str();
 }
 
@@ -3941,61 +3942,88 @@ bool readFile(const std::string &path, std::vector<uint8_t> &out) {
     return true;
 }
 
-// The files an index CSV lists, in order (rows with a file only).
-std::vector<std::string> indexFiles(const std::string &csv) {
-    std::vector<std::string> files;
+// The pictures an index CSV lists, in order (rows with a file only), with their stamps.
+struct IndexRow {
+    std::string file;
+    Meta        m;
+};
+std::vector<IndexRow> indexRows(const std::string &csv) {
+    std::vector<IndexRow> rows;
     std::ifstream in(csv);
     std::string   line;
-    if(!std::getline(in, line)) return files;
-    std::vector<std::string> head;
-    {
-        std::stringstream ss(line);
+    if(!std::getline(in, line)) return rows;
+    auto cells = [](const std::string &l) {
+        std::vector<std::string> v;
+        std::stringstream ss(l);
         std::string       x;
-        while(std::getline(ss, x, ',')) head.push_back(trim(x));
-    }
-    size_t col = std::find(head.begin(), head.end(), "file") - head.begin();
+        while(std::getline(ss, x, ',')) v.push_back(trim(x));
+        return v;
+    };
+    std::vector<std::string> head = cells(line);
     while(std::getline(in, line)) {
-        std::stringstream ss(line);
-        std::string       x;
-        size_t            i = 0;
-        while(std::getline(ss, x, ',')) {
-            if(i++ == col && !x.empty()) files.push_back(x);
-        }
+        std::vector<std::string> v = cells(line);
+        auto cell = [&](const char *name) {
+            size_t col = size_t(std::find(head.begin(), head.end(), name) - head.begin());
+            return col < v.size() ? v[col] : std::string();
+        };
+        auto num = [&](const char *name) { return strtoll(cell(name).c_str(), nullptr, 10); };
+        IndexRow r;
+        r.file = cell("file");
+        if(r.file.empty()) continue;
+        r.m.sdkIndex = uint64_t(num("sdk_index")); r.m.devUs = uint64_t(num("device_ts_us")); r.m.sysUs = uint64_t(num("system_ts_us"));
+        r.m.glbUs = uint64_t(num("global_ts_us")); r.m.mono = num("host_mono_ns"); r.m.real = num("host_realtime_ns");
+        rows.push_back(r);
     }
-    return files;
+    return rows;
 }
 
+// One picture of a recording, for --replay-pace recorded: its stamps, and where its bytes are.
+struct ReplayRow {
+    Meta   m;
+    char   kind;  // d, c or i: ReplayCam's depth, color or ir
+    size_t i;
+};
 struct ReplayCam {
     std::string                       label, serial, dir, calib;
     std::vector<std::vector<uint8_t>> depth, color, ir;
+    std::vector<ReplayRow>            rows;  // all of them, by the time they came
     int                               dw = 0, dh = 0, cw = 0, ch = 0, iw = 0, ih = 0;
+    void add(std::vector<std::vector<uint8_t>> &to, std::vector<uint8_t> &&data, Meta m, char kind) {
+        m.bytes = uint32_t(data.size());
+        to.push_back(std::move(data));
+        rows.push_back(ReplayRow{m, kind, to.size() - 1});
+    }
 };
 
 bool loadReplayCam(const std::string &dir, ReplayCam &rc, std::string &err) {
     rc.dir = dir;
-    for(auto &f: indexFiles(dir + "/index_depth.csv")) {
+    for(auto &row: indexRows(dir + "/index_depth.csv")) {
+        const std::string &f = row.file;
         std::vector<uint8_t> d;
         int w = 0, h = 0;
         if(!readPng16(dir + "/" + f, d, w, h)) { err = dir + "/" + f + ": not a 16-bit grey PNG"; return false; }
         if(rc.depth.empty()) { rc.dw = w; rc.dh = h; }
         if(w != rc.dw || h != rc.dh) { err = dir + "/" + f + ": size differs from the first depth frame"; return false; }
-        rc.depth.push_back(std::move(d));
+        rc.add(rc.depth, std::move(d), row.m, 'd');
     }
     if(rc.depth.empty()) { err = dir + ": no depth frames in index_depth.csv"; return false; }
-    for(auto &f: indexFiles(dir + "/index_color.csv")) {
+    for(auto &row: indexRows(dir + "/index_color.csv")) {
+        const std::string &f = row.file;
         std::vector<uint8_t> c;
         int w = 0, h = 0;
         if(!readFile(dir + "/" + f, c) || !jpegSize(c.data(), c.size(), w, h)) { err = dir + "/" + f + ": not a JPEG"; return false; }
         rc.cw = w; rc.ch = h;
-        rc.color.push_back(std::move(c));
+        rc.add(rc.color, std::move(c), row.m, 'c');
     }
-    for(auto &f: indexFiles(dir + "/index_ir.csv")) {
+    for(auto &row: indexRows(dir + "/index_ir.csv")) {
+        const std::string &f = row.file;
         std::vector<uint8_t> d;
         int w = 0, h = 0;
         if(!readPng16(dir + "/" + f, d, w, h)) { err = dir + "/" + f + ": not a 16-bit grey PNG"; return false; }
         rc.iw = w; rc.ih = h;
-        rc.ir.push_back(std::move(d));
+        rc.add(rc.ir, std::move(d), row.m, 'i');
     }
+    std::stable_sort(rc.rows.begin(), rc.rows.end(), [](const ReplayRow &a, const ReplayRow &b) { return a.m.mono < b.m.mono; });
     std::vector<uint8_t> cal;
     if(readFile(dir + "/calibration.json", cal)) {
         rc.calib.assign(cal.begin(), cal.end());
@@ -4030,7 +4058,7 @@ void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
         if(tc <= td) {
             const auto &c = rc.color[size_t(j % rc.color.size())];
             Meta m;
-            m.sdkIndex = j + 1; m.devUs = devBase + uint64_t(tc - t0) / 1000; m.sysUs = uint64_t(real / 1000); m.mono = now; m.real = real;
+            m.sdkIndex = j + 1; m.devUs = devBase + uint64_t(tc - t0) / 1000; m.sysUs = m.glbUs = uint64_t(real / 1000); m.mono = now; m.real = real;
             m.bytes = uint32_t(c.size());
             cam.pushColor(m, c.data(), c.size(), rc.cw, rc.ch);
             j++;
@@ -4038,7 +4066,7 @@ void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
         if(td <= tc) {
             const auto &d = rc.depth[size_t(i % rc.depth.size())];
             Meta m;
-            m.sdkIndex = i + 1; m.devUs = devBase + uint64_t(td - t0) / 1000; m.sysUs = uint64_t(real / 1000); m.mono = now; m.real = real;
+            m.sdkIndex = i + 1; m.devUs = devBase + uint64_t(td - t0) / 1000; m.sysUs = m.glbUs = uint64_t(real / 1000); m.mono = now; m.real = real;
             m.bytes = uint32_t(d.size());
             if(cam.irWanted != cam.irOn) cam.irOn = cam.irWanted.load();  // "switching the IR stream" takes no time here
             if(cam.irOn && !rc.ir.empty()) {
@@ -4050,6 +4078,21 @@ void replayRun(Camera &cam, ReplayCam &rc, double depthFps, int colorFps) {
             cam.pushDepth(m, d.data(), d.size(), rc.dw, rc.dh);
             i++;
         }
+    }
+}
+
+// Plays one camera's recording once, each picture when it came (docs/femtod-protocol.md section 7). Only CLOCK_MONOTONIC is
+// moved: the wall clock's stamps stay the recording's, so global - (realtime - monotonic) is the recorded stamp + shift.
+void replayRecorded(Camera &cam, ReplayCam &rc, int64_t shift) {
+    for(auto &r: rc.rows) {
+        Meta m = r.m;
+        m.mono += shift;
+        for(int64_t now; !g_stop && (now = monoNs()) < m.mono;) sleepUntil(std::min<int64_t>(m.mono, now + 200000000LL));  // a stop is not kept waiting
+        if(g_stop) return;
+        if(cam.irWanted != cam.irOn) cam.irOn = cam.irWanted.load();
+        if(r.kind == 'c') cam.pushColor(m, rc.color[r.i].data(), rc.color[r.i].size(), rc.cw, rc.ch);
+        else if(r.kind == 'd') cam.pushDepth(m, rc.depth[r.i].data(), rc.depth[r.i].size(), rc.dw, rc.dh);
+        else if(cam.irOn) cam.pushIr(m, rc.ir[r.i].data(), rc.ir[r.i].size(), rc.iw, rc.ih);
     }
 }
 
@@ -4519,7 +4562,7 @@ int motionGolden(const char *path) {
 }
 
 int serveUsage(const std::string &why) {
-    std::cerr << "femtod: " << why << "\nusage: femto_record --serve [--config F] [--run-dir D] [--replay <femto-record folder> [--replay-fps R]]"
+    std::cerr << "femtod: " << why << "\nusage: femto_record --serve [--config F] [--run-dir D] [--replay <femto-record folder> [--replay-fps R | --replay-pace recorded [--replay-lead S]]]"
               << std::endl;
     return 2;
 }
@@ -4543,7 +4586,8 @@ int printTapHeader(int argc, char **argv, int i) {
 int serveMain(int argc, char **argv) {
     std::string configPath = "/home/jetson/femto/femtod.conf", runDir = "/run/teleop-femtod", replay;
     bool        configGiven = false;
-    double      replayFps   = 0;
+    bool        recorded    = false;  // --replay-pace
+    double      replayFps   = 0, replayLead = 2;
     for(int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         auto        val = [&](std::string &out) {
@@ -4559,8 +4603,11 @@ int serveMain(int argc, char **argv) {
         else if(k == "--run-dir") { if(!val(runDir)) return serveUsage("--run-dir needs a directory"); }
         else if(k == "--replay") { if(!val(replay)) return serveUsage("--replay needs a folder"); }
         else if(k == "--replay-fps") { if(!val(v) || !toDouble(v, replayFps) || !(replayFps > 0 && replayFps <= 120)) return serveUsage("--replay-fps is in (0, 120]"); }
+        else if(k == "--replay-pace") { if(!val(v) || v != "recorded") return serveUsage("--replay-pace is recorded"); recorded = true; }
+        else if(k == "--replay-lead") { if(!val(v) || !toDouble(v, replayLead) || !(replayLead >= 0 && replayLead <= 3600)) return serveUsage("--replay-lead is in [0, 3600] s"); }
         else return serveUsage("unknown option " + k);
     }
+    if(recorded && (replay.empty() || replayFps > 0)) return serveUsage("--replay-pace recorded goes with --replay, without --replay-fps");
 #ifdef FEMTOD_NO_SDK
     if(replay.empty()) return serveUsage("this build has no Orbbec SDK (-DFEMTOD_NO_SDK): --replay is required");
 #endif
@@ -4663,19 +4710,39 @@ int serveMain(int argc, char **argv) {
                 cam.setState(kMissing, "replay: " + err);
                 continue;
             }
+            if(recorded && rc->rows[0].m.mono <= 0) {
+                cam.setState(kMissing, "replay: a picture without host_mono_ns: it cannot be played as it was recorded");
+                continue;
+            }
             if(cam.serial.empty()) cam.serial = rc->serial;
             cam.calibration = rc->calib;
-            cam.profDepth   = std::to_string(rc->dw) + "x" + std::to_string(rc->dh) + "@" + fmtD(replayFps, 4) + " Y16 (replay)";
-            cam.profColor   = rc->color.empty() ? "off" : std::to_string(rc->cw) + "x" + std::to_string(rc->ch) + "@" + std::to_string(cfg.colorFps) + " MJPG (replay)";
+            cam.profDepth   = std::to_string(rc->dw) + "x" + std::to_string(rc->dh) + "@" + (recorded ? "recorded" : fmtD(replayFps, 4)) + " Y16 (replay)";
+            cam.profColor   = rc->color.empty() ? "off" : std::to_string(rc->cw) + "x" + std::to_string(rc->ch) + "@" + (recorded ? "recorded" : std::to_string(cfg.colorFps)) + " MJPG (replay)";
             cam.profIr      = rc->ir.empty() ? "off" : std::to_string(rc->iw) + "x" + std::to_string(rc->ih) + " Y16 (replay)";
             cam.usbPort     = "replay";
             cam.allocate(rc->dw, rc->dh, cfg.colorFps);
             std::cerr << "[" << cam.label << "] replaying " << replay << "/" << folder << ": " << rc->depth.size() << " depth, " << rc->color.size() << " colour, "
-                      << rc->ir.size() << " IR frames, depth at " << replayFps << " fps, colour at " << cfg.colorFps << " fps" << std::endl;
+                      << rc->ir.size() << " IR frames, ";
+            if(recorded) std::cerr << "as recorded" << std::endl;
+            else std::cerr << "depth at " << replayFps << " fps, colour at " << cfg.colorFps << " fps" << std::endl;
             rcs[i] = std::move(rc);
+            if(recorded) continue;  // started below, when every camera is loaded
             ReplayCam *rp = rcs[i].get();
             int colorFps = cfg.colorFps;
             sources.emplace_back([&cam, rp, replayFps, colorFps]() { replayRun(cam, *rp, replayFps, colorFps); });
+        }
+        if(recorded) {  // one shift for all cameras: the recording's first arrival comes at the start
+            int64_t first = INT64_MAX;
+            for(auto &rc: rcs)
+                if(rc) first = std::min(first, rc->rows[0].m.mono);
+            int64_t shift = monoNs() + int64_t(replayLead * 1e9) - first;
+            if(first != INT64_MAX) server.replayShift = std::to_string(shift);
+            for(size_t i = 0; i < cams.size(); ++i) {
+                if(!rcs[i]) continue;
+                Camera    &cam = *cams[i];
+                ReplayCam *rp  = rcs[i].get();
+                sources.emplace_back([&cam, rp, shift]() { replayRecorded(cam, *rp, shift); });
+            }
         }
     } else {
 #ifndef FEMTOD_NO_SDK

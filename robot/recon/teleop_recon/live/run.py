@@ -99,7 +99,7 @@ class Eyes:
         ref, spread, rgb_ref = self.ref.get(s.cam, (zero, zero, None))
         g = self.geom[s.cam]
         return View(s.cam, s.t, rect.K, T, d[0].cpu().numpy(), gone[0].cpu().numpy(), ref, spread,
-                    None if s.rgb is None else g.prepare(s.rgb), rgb_ref, g.K, g.T)
+                    None if s.rgb is None else g.prepare(s.rgb), rgb_ref, g.K, g.T, rob[0].cpu().numpy())
 
 
 def spread_over(n, m):

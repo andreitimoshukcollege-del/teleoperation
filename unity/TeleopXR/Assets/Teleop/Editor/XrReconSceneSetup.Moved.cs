@@ -104,6 +104,7 @@ namespace Teleop.XR.Editor
             CheckCorrected(cam, feed, dir, wrong);
             CheckTakenUp(cam, feed, dir, wrong);
             CheckLastLook(cam, feed, dir, wrong);
+            CheckNewThing(cam, feed, dir, wrong);
             CheckReach(cam, feed, recon, dir, wrong);
             if (!string.IsNullOrEmpty(doc.added)) CheckAdded(cam, feed, Convert.FromBase64String(doc.added), dir, wrong);
 

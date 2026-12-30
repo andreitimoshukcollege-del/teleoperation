@@ -292,6 +292,7 @@ namespace Teleop.RobotHost.Tests.Live
         {
             public readonly ScanWorldPoses Table = new ScanWorldPoses();
             private readonly JointPortSideChannels _side;
+            public WorldState World => _side.World!;
             private readonly Rig _rig;
             private int _heard;
 

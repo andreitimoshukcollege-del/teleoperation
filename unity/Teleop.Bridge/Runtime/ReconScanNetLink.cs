@@ -190,7 +190,7 @@ namespace Teleop.Bridge
             }
         }
 
-        /// <summary>Fetches the first extra part that is there and whose file isn't here yet.</summary>
+        /// <summary>Fetches the first extra part that is there, or outlined, and whose file isn't here yet.</summary>
         private void StartExtra(int port, long now)
         {
             WorldState world = _side.World;
@@ -198,7 +198,7 @@ namespace Teleop.Bridge
             for (int id = ExtraPartsCodec.MinId; id <= ExtraPartsCodec.MaxId; id++)
             {
                 int slot = id - ExtraPartsCodec.MinId;
-                if (!world.TryGetExtra((byte)id, out ExtraPart part) || !part.Present || (Extras[id] != null && Extras[id].Key == part.Key)) continue;
+                if (!world.TryGetExtra((byte)id, out ExtraPart part) || !(part.Present || part.Maybe) || (Extras[id] != null && Extras[id].Key == part.Key)) continue;
                 if (_extraFailedKey[slot] == part.Key && (_extraFailures[slot] >= MaxFetchFailures || now < _extraRetryAt[slot])) continue;
                 EnsureTransport(port);
                 _extraId = (byte)id;

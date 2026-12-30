@@ -8,6 +8,7 @@ the format: a line it refuses is never written, and never read.
     other_poses   where nobody can see which end is which: the other poses that fit as well as pose; the errors are those of the right one of all
     new_id, built   of a new thing that got its finished part while the live scan ran: it stands after the scan's own things from then on
     could_be      of a new thing: the known things that are missing and could be this one
+    colours  of a new thing: [red, green, blue] of each of its points, 0 to 255, as the camera's picture has them; not there without a picture
     moving   its place or its pixels still change from one pair to the next
     times    ns on the robot's monotonic clock, the joint states'; picture_age_ms: how old each camera's picture was when the report left, None: no picture
     picture_time_local   picture_time on the monotonic clock of the machine the live scan runs on; the same in a replay
@@ -73,13 +74,15 @@ def scan_sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def new_thing(new_id, points, hull=None, built=None, could_be=()):
-    """points (n, 3): thinned to MAX_POINTS. hull: (vertices, faces), closed and convex; None: of the points themselves.
+def new_thing(new_id, points, hull=None, built=None, could_be=(), colours=None):
+    """points (n, 3): thinned to MAX_POINTS, and their colours (n, 3), red first, with them. hull: (vertices, faces), closed and convex; None: of the points themselves.
     built: (file name, sha256). could_be: names of missing things."""
     P = np.asarray(points, float)
-    P = P[np.linspace(0, len(P) - 1, min(len(P), MAX_POINTS)).round().astype(int)]
+    of = np.linspace(0, len(P) - 1, min(len(P), MAX_POINTS)).round().astype(int)
+    P = P[of]
     V, F = hull if hull is not None else convex(P)
-    return dict(new_id=int(new_id), points=_r(P, 5), hull=dict(vertices=_r(V, 5), faces=np.asarray(F, int).tolist()),
+    colours = {} if colours is None else dict(colours=np.asarray(colours, int)[of].tolist())
+    return dict(new_id=int(new_id), points=_r(P, 5), **colours, hull=dict(vertices=_r(V, 5), faces=np.asarray(F, int).tolist()),
                 built=_file(built), could_be=list(could_be))
 
 
@@ -107,7 +110,7 @@ def line(sha256, n, pictures, report_time, things: List[Thing], new=(), joints=(
 
 def check(d, parts=None, before=None):
     """d, or ReportError. parts: the names of the scan's things in the file's order; before: the line before this one. A line without
-    other_poses, new_id or could_be is one from before there were any."""
+    other_poses, new_id, could_be or colours is one from before there were any."""
     def need(ok, what):
         if not ok:
             raise ReportError(f"report {d.get('n')}: {what}")
@@ -167,6 +170,9 @@ def check(d, parts=None, before=None):
         need(all(known.get(n, THERE) not in (THERE, MOVED) for n in x.get("could_be", ())), f"{w}: could_be a thing that isn't missing")
         need(0 < len(x["points"]) <= MAX_POINTS, f"{w}: {len(x['points'])} points")
         numbers(x["points"], (len(x["points"]), 3), f"{w}: points")
+        if "colours" in x:
+            C = numbers(x["colours"], (len(x["points"]), 3), f"{w}: colours")
+            need((C == C.round()).all() and C.min() >= 0 and C.max() <= 255, f"{w}: colours are whole numbers from 0 to 255")
         V = numbers(x["hull"]["vertices"], (len(x["hull"]["vertices"]), 3), f"{w}: hull")
         F = np.asarray(x["hull"]["faces"], int)
         E = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])

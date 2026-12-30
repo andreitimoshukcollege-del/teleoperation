@@ -27,6 +27,8 @@ namespace Teleop.Eval.JointProbe
     /// RESET with the finger there (must be refused, nothing moved) and for one on the way back, while the commands go on (all
     /// back within 0.2 s). It sends no joint command before a status has named this very scan, so it can never move a real robot.
     /// Of the plan's pushes it takes the first that RobotHost's own collision check lets through whole (<see cref="OwnBodyCheck"/>).
+    /// With --watched nobody moves a thing by hand or asks for RESET: the host is playing reports that say everything stands where it was
+    /// scanned, and must set the pushed thing back once the arm has left it.
     /// Exits 0 only when every check passes; without a push it fails.
     /// </summary>
     public static class ScanProbeCommand
@@ -213,9 +215,10 @@ namespace Teleop.Eval.JointProbe
 
         public static int Run(string[] args)
         {
-            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json>";
+            const string usage = "usage: scan-probe --remote-host <ip> --joint-port <n> --scan-port <n> --scan <file.tscan> --plan <plan.json> --profile <jetrover.json> [--watched]";
             string? host = null, scanPath = null, planPath = null, profilePath = null;
             int jointPort = 0, scanPort = 0;
+            bool watched = false;
             for (int i = 1; i < args.Length; i++)
             {
                 string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
@@ -227,6 +230,7 @@ namespace Teleop.Eval.JointProbe
                     case "--scan": scanPath = Next(); break;
                     case "--plan": planPath = Next(); break;
                     case "--profile": profilePath = Next(); break;
+                    case "--watched": watched = true; break;
                     default: Console.Error.WriteLine(usage); return 64;
                 }
             }
@@ -256,7 +260,7 @@ namespace Teleop.Eval.JointProbe
             if (taken < 0) Row("the arm pushes a thing", "no push that the robot's own check allows", "30 mm or more", false);
 
             using var link = new Session(new IPEndPoint(address, jointPort), plan.things.Length);
-            Exercise(link, plan, taken >= 0, scan, sha, new IPEndPoint(address, scanPort), Row, F);
+            Exercise(link, plan, taken >= 0, watched, scan, sha, new IPEndPoint(address, scanPort), Row, F);
 
             int width = rows.Max(r => r.Check.Length), found = rows.Max(r => r.Found.Length), wanted = rows.Max(r => r.Wanted.Length);
             foreach (var r in rows) Console.WriteLine($"{r.Check.PadRight(width)} | {r.Found.PadRight(found)} | {r.Wanted.PadRight(wanted)} | {(r.Ok ? "ok" : "FAIL")}");
@@ -265,7 +269,7 @@ namespace Teleop.Eval.JointProbe
             return pass ? 0 : 1;
         }
 
-        private static void Exercise(Session link, Plan plan, bool canPush, byte[] scan, byte[] sha, IPEndPoint scanEnd,
+        private static void Exercise(Session link, Plan plan, bool canPush, bool watched, byte[] scan, byte[] sha, IPEndPoint scanEnd,
             Action<string, string, string, bool> row, Func<double, string, string> f)
         {
             long tps = Stopwatch.Frequency;
@@ -328,7 +332,7 @@ namespace Teleop.Eval.JointProbe
             int calm = home.Keys.Count(id => still.All(x => Off(x, id) <= 2 && Turn(x.Poses[id]) <= 1));
             row("untouched for 5 s", $"{calm} of {home.Count} still, worst {f(worst, "0.00")} mm {f(turn, "0.00")} deg", "2 mm, 1 deg", calm == home.Count);
 
-            MoveByHand(link, plan, home, Wait, row, f);
+            if (!watched) MoveByHand(link, plan, home, Wait, row, f);
 
             if (!canPush) return; // its row says FAIL already
 
@@ -389,6 +393,29 @@ namespace Teleop.Eval.JointProbe
 
             (double Mm, int Id) slid = Moved(stopped, stoppedAt);
             row("at rest, the finger still there", $"{(atRest ? "after" : "not after")} {f(rested, "0.0")} s; '{home[slid.Id].name}' went {f(slid.Mm, "0.0")} mm", "10 s at most", atRest);
+
+            if (watched)
+            {
+                // Nobody asks for a RESET: the cameras' reports say that everything stands where it was scanned, so the host itself sets
+                // it back, but not while the finger is there.
+                Frame held = link.Frames[^1];
+                int heldAt = link.Frames.Count;
+                Follow(Enumerable.Repeat(plan.push[^1], (int)Math.Round(4 / plan.tick_s)));
+                (double heldMm, int heldId) = Moved(held, heldAt);
+                row("the finger still there for 4 s", $"{f(heldMm, "0.00")} mm ({home[heldId].name})", "1 mm at most", heldMm <= 1);
+                long away = Stopwatch.GetTimestamp();
+                Follow(plan.back);
+                bool Right(Frame x) => home.Keys.All(id => Off(x, id) <= 5 && Turn(x.Poses[id]) <= 3);
+                Wait(15, () => Right(link.Frames[^1]));
+                double took = (Stopwatch.GetTimestamp() - away) / (double)tps;
+                bool right = Right(link.Frames[^1]);
+                row("everything right again by itself", right ? $"{f(took, "0.0")} s after the arm set off, its way back included" : "never", "15 s after its way back", right);
+                Wait(3);
+                double end = home.Keys.Max(id => Off(link.Frames[^1], id));
+                row("and still so 3 s later", f(end, "0.00") + " mm", "5 mm at most", end <= 5);
+                link.MotionOn = false;
+                return;
+            }
 
             // 5. RESET with the finger there: refused, and nothing moved.
             Frame then = link.Frames[^1];

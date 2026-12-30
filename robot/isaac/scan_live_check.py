@@ -2,7 +2,7 @@
 """Plays recorded reports of the live scan to the simulated tables and scores what the simulation did (docs/adr/0041, phase 3).
 
     scan_live_check.py <folder of tables> <empty folder> [--corrector at-rest] [--tables table-65a,table-66b,...] [--port-base 6300]
-                       [--still 600 | --push]
+                       [--still 600 | --push] [--own-changes keep-until-real-moves]
 
 Run it on the machine that has Isaac Sim. A table is a folder table-*/ with scan.tscan (with physics blocks: python -m teleop_recon physics),
 live.jsonl, live-truth.jsonl and story.json. Per table: scan_host.sh start with the reports, wait until they have been played and 6 s more, stop.
@@ -10,7 +10,8 @@ A table named twice is played twice, the second time as <table>~2, and must be c
 <empty folder>/sessions/<table>/; `Teleop.Eval scene-correct --sessions` scores them into <empty folder>/score (docs/metrics.md section 13).
 --still <seconds> plays only the reports from before anybody came, over and over for so long: nothing may be corrected or move.
 --push does the same for 90 s while the arm pushes a thing (scan_chain_plan.py, scan-probe --watched): in the simulation it is moved, in the
-reports it is not, so it must be set back, but only after the arm has left it.
+reports it is not. A person's own change stands: no correction may touch a thing that has moved, and RESET must put everything back for good.
+With --own-changes set-back-to-real (beside the robot) it must be set back instead, but only after the arm has left it.
 Exit 1 when a table does not start, stop or play to its end, when something untouched moved, when something touched was set, or when two runs of a table differ.
 """
 import argparse, glob, json, os, shutil, subprocess, sys, time
@@ -19,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 KEEP = ("robothost.jlog", "live.jsonl", "corrections.jsonl", "manifest.json")
 START_AFTER_S, AFTER_S = 4.0, 6.0
+KEEP_OWN, SET_BACK = "keep-until-real-moves", "set-back-to-real"  # RobotHost's --own-changes
 
 
 def lines(path):
@@ -57,13 +59,15 @@ def push(table, name, a, work, sessions):
     with open(log, "w") as f:
         rc = subprocess.run(["dotnet", os.path.join(work, "eval", "Teleop.Eval.dll"), "scan-probe", "--remote-host", "127.0.0.1", "--joint-port", str(a.port_base + 2),
                              "--scan-port", str(a.port_base + 6), "--scan", os.path.join(table, "scan.tscan"), "--plan", os.path.join(work, name + "-plan.json"),
-                             "--profile", os.path.join(REPO, "core/RobotProfiles/jetrover.json"), "--watched"], stdout=f, stderr=subprocess.STDOUT).returncode
+                             "--profile", os.path.join(REPO, "core/RobotProfiles/jetrover.json"), "--watched", *(["--set-back"] if a.own_changes == SET_BACK else [])], stdout=f, stderr=subprocess.STDOUT).returncode
     print(open(log).read(), flush=True)
     return None if rc == 0 else ("nothing on it can be pushed: logs/" if rc == 3 else "the push: logs/") + name + "-push.txt"
 
 
-def after_the_arm(session):
-    """Per thing the arm touched and the host set back: how long after the arm's last touch."""
+def after_the_arm(session, own_changes):
+    """Per thing the host corrected: how long after the arm's last touch. Returns what is wrong: in practice nothing may be corrected, for the
+    reports say that nothing has changed and the only change is the arm's."""
+    wrong = []
     touches, free = {}, {}
     with open(os.path.join(session, "robothost.jlog"), encoding="utf-8") as f:
         for line in f:
@@ -78,6 +82,11 @@ def after_the_arm(session):
     for c in lines(os.path.join(session, "corrections.jsonl")):
         t = free.get(c["id"])
         print(f"{c['part']}: {c['kind']} {c['why']}, " + (f"{(c['answered_ticks'] - t) / 1e9:.2f} s after the arm had left it" if t else "the arm never touched it"), flush=True)
+        if own_changes == KEEP_OWN and c["kind"] not in ("Mark", "LetGo"):
+            wrong.append(f"{c['part']}: {c['kind']} {c['why']}, though a person's own change stands")
+    if own_changes == SET_BACK and not any(c["id"] in free for c in lines(os.path.join(session, "corrections.jsonl"))):
+        wrong.append("nothing the arm touched was corrected")
+    return wrong
 
 
 def play(table, name, a, work, sessions):
@@ -90,7 +99,7 @@ def play(table, name, a, work, sessions):
     log = open(os.path.join(os.path.dirname(sessions), "logs", name + ".txt"), "w")
     run = lambda *args: subprocess.run([*host, *args, "--folder", folder], stdout=log, stderr=subprocess.STDOUT).returncode
     if run("start", os.path.join(table, "scan.tscan"), "--sessions", root, "--build", os.path.join(work, "robothost"), "--port-base", str(a.port_base),
-           "--live-reports", os.path.join(table, "live.jsonl"), "--corrector", a.corrector, "--live-start-after", str(START_AFTER_S), "--live-scan-sha", "any"):
+           "--live-reports", os.path.join(table, "live.jsonl"), "--corrector", a.corrector, "--own-changes", a.own_changes, "--live-start-after", str(START_AFTER_S), "--live-scan-sha", "any"):
         return "the start failed: logs/" + name + ".txt"
     session, wrong = os.path.join(root, name), None
     try:
@@ -139,6 +148,7 @@ def main():
     ap.add_argument("folder"), ap.add_argument("out")
     ap.add_argument("--corrector", default="at-rest"), ap.add_argument("--tables"), ap.add_argument("--port-base", type=int, default=6300)
     ap.add_argument("--still", type=float), ap.add_argument("--push", action="store_true")
+    ap.add_argument("--own-changes", choices=(KEEP_OWN, SET_BACK), default=KEEP_OWN)
     a = ap.parse_args()
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
@@ -177,7 +187,7 @@ def main():
             if one != two:
                 faults.append(f"{name}: not corrected as the first time")
         if a.push and seen[n] == 1 and os.path.exists(os.path.join(sessions, n, "corrections.jsonl")):
-            after_the_arm(os.path.join(sessions, n))
+            faults += [f"{name}: {w}" for w in after_the_arm(os.path.join(sessions, n), a.own_changes)]
     score = subprocess.run(["dotnet", "run", "-c", "Release", "--project", os.path.join(REPO, "core/Teleop.Eval"), "--", "scene-correct", "--reports", reports,
                             "--sessions", sessions, "--correctors", a.corrector, "--out", os.path.join(out, "score")]).returncode
     shutil.rmtree(work)

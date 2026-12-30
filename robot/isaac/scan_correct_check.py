@@ -5,8 +5,10 @@ fails, a number is missing, or a kind of batch was possible on none of the table
 
 The batches are worked out before the bridge starts, from the scan's own pieces: a thing slides by 60 mm; one goes onto another; one
 half over an edge, one in the air and one in its neighbour are refused; two swap places; a thing moves with all that stands on it; one is
-taken away, another put in its place, and the first brought back elsewhere; one with things on it is taken away. RESET then puts all
-back. All of it once with the arm at rest and once while it swings. For every batch (docs/metrics.md section 10):
+taken away, another put in its place, and the first brought back elsewhere; one with things on it is taken away. Before that last one,
+things are lifted and let fall, and RESET must put every thing at its home: where the last correction that was carried out set it, or where
+it was scanned, within 0.5 mm in the first WORLD. After the last one a RESET must leave the thing away. All of it once with the arm at rest
+and once while it swings, each in a bridge of its own. For every batch (docs/metrics.md section 10):
 
 - accepted: each corrected thing stays within 1 mm and 1 degree of the pose in the answer for the next second, one that was set on another
   thing within 3 mm and 3 degrees (a scanned top is not flat);
@@ -34,14 +36,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from jetrover_check import encode_command  # noqa: E402
-from scan_world_check import Arm, Client, bridge_figures, limits_after_reset, off  # noqa: E402
+from scan_world_check import BACK_MM, Arm, Client, bridge_figures, off  # noqa: E402
 from teleop_isaac import scan_world, servo, wire  # noqa: E402
 from teleop_isaac.jetrover_bridge import HOME, parse_args  # noqa: E402
 
 FIX, AWAY, BACK = wire.CAUSE_CORRECTION, wire.CAUSE_TAKE_AWAY, wire.CAUSE_BRING_BACK
 SETTLE_MM, SETTLE_DEG, OTHERS_MM = 1.0, 1.0, 0.1
 ON_A_THING_MM, ON_A_THING_DEG, GIVES_WAY_MM = 3.0, 3.0, 1.0  # set on another thing; overlapped by one that was set
-SLIDE_M = 0.06
+SLIDE_M, LIFT_M = 0.06, 0.1
 SWING_S = 4.0  # one swing there and back
 KINDS = ("slide", "onto another", "half over an edge", "in the air", "in its neighbour", "swap", "with what stands on it", "taken away",
          "put in its place", "brought back", "taken from under others")
@@ -180,6 +182,7 @@ class Planner:
         if most:
             # What falls may push its neighbours: only the things that nothing falls against would have to stand still, and that is not known here.
             self.add("taken from under others", [(AWAY, ids[most[0]], scan_world.NO_POSE)], free=[k for k in range(len(ids)) if k != most[0]])
+            self.steps[-1]["on_it"] = [ids[k] for k in loads[most[0]]]
         return self.steps
 
 
@@ -237,6 +240,34 @@ def judge(step, answer, before, after, names):
     else:
         ok = ok and all(w["revision"] == before["revision"] for w in after)
     return {**out, "ok": bool(ok)}
+
+
+class Homes:
+    """Where RESET must put everything: the scan's place, or the pose that the last carried out correction of a thing was answered with."""
+
+    def __init__(self, scan):
+        self.pose, self.away = {t.id: (*t.middle, 1.0, 0.0, 0.0, 0.0) for t in scan.things}, set()
+
+    def follow(self, step, answer):
+        if answer is not None and answer[1] == wire.APPLIED:
+            stands = dict(answer[4])
+            for cause, i, _ in step["entries"]:
+                if cause == AWAY:
+                    self.away.add(i)
+                else:
+                    self.pose[i] = stands[i]
+                    self.away.discard(i)
+
+    def check(self, before, after, names, but=()):
+        """(figures, whether every thing is at its home in the first WORLD after a RESET and stays there, whether what is away is away)."""
+        here = [i for i in self.pose if i not in self.away and i not in but]
+        far = lambda w: {i: 1000 * math.dist(w["poses"][i][:3], self.pose[i][:3]) for i in here}
+        first, later = far(after[0]), max(max(far(w).values()) for w in after)
+        out = {"off_before_mm": round(max(far(before).values()), 2), "first_world_mm": {names[i]: round(mm, 3) for i, mm in first.items()},
+               "worst_mm": round(max(first.values()), 3), "worst_deg": round(max(turn_deg(after[0]["poses"][i], self.pose[i]) for i in here), 3),
+               "later_mm": round(later, 3), "away": sorted(names[i] for i in self.away)}
+        there = out["worst_mm"] <= BACK_MM and later <= 2 and not any(after[0]["flags"][i] for i in here)
+        return out, there, all(w["flags"][i] & wire.FLAG_PARKED for w in after for i in self.away)
 
 
 class Session:
@@ -308,6 +339,16 @@ class Session:
         p = self.c.placed.get(r)
         return p, [w for w in self.c.worlds[:-1] if p and w["revision"] == p[3]]
 
+    def shake(self):
+        """Lifts whatever may be lifted and lets it fall, so that a RESET has something to put right; how many it lifted."""
+        at, n = dict(self.c.worlds[-2]["poses"]), 0
+        for i in sorted(at, key=lambda i: -at[i][2]):
+            r = self.ask(lambda k: wire.encode_place(self.c.next(), time.monotonic_ns(), k, wire.CAUSE_LAYOUT, i, (at[i][0], at[i][1], at[i][2] + LIFT_M, *at[i][3:])))
+            self.go_on(0.1)
+            n += r in self.c.placed and self.c.placed[r][2] == wire.APPLIED
+        self.go_on(1.0)
+        return n
+
     def close(self, out, checks):
         if self.bridge is not None:
             self.bridge.terminate()
@@ -321,15 +362,15 @@ class Session:
             out.pop("bridge")
 
 
-def run(path, args, folder):
+def run(path, args, folder, driving=False):
     scan = scan_world.load(path)
     names = {t.id: t.name for t in scan.things}
-    home = {t.id: (*t.middle, 1, 0, 0, 0) for t in scan.things}
+    homes = Homes(scan)
     began = time.monotonic()
-    b = Session(path, scan, folder, args.logs, "correct")
+    b = Session(path, scan, folder, args.logs, "correct-driving" if driving else "correct")
     name, reach = b.name, b.reach
     steps = Planner(scan, b.boxes).plan()
-    out = {"scan": name, "thing_count": len(home), "plan_s": round(time.monotonic() - began, 1), "swing_rad": reach, "kinds": sorted({s["kind"] for s in steps})}
+    out = {"scan": name, "driving": driving, "thing_count": len(homes.pose), "plan_s": round(time.monotonic() - began, 1), "swing_rad": reach, "kinds": sorted({s["kind"] for s in steps})}
     checks = {"the arm can swing": reach > 0}
     if args.plan_only:
         for s in steps:
@@ -340,30 +381,43 @@ def run(path, args, folder):
         if not checks["the bridge started"]:
             return {**out, "checks": checks, "log": b.text().splitlines()[-30:]}
         results = []
-        for driving in (False, True):
-            if driving:
-                b.swing()
-            for step in steps:
-                before, first = b.c.worlds[-2], len(b.c.worlds)  # whole
-                r = b.ask(lambda k: wire.encode_correct(b.c.next(), time.monotonic_ns(), k, step["entries"]))
-                b.go_on(1.1)
-                answer = b.c.corrected.get(r)
-                after = [w for w in b.c.worlds[first:-1] if answer and w["revision"] == answer[3]]
-                j = {"scan": name, "driving": driving, **judge(step, answer, before, after, names)}
-                print("STEP " + json.dumps(j), flush=True)
-                results.append(j)
-                b.go_on(1.5 if step["free"] else 0.3)
-            if driving:
-                b.swung(out, checks)
+        if driving:
+            b.swing()
+
+        def batch(step):
+            before, first = b.c.worlds[-2], len(b.c.worlds)  # whole
+            r = b.ask(lambda k: wire.encode_correct(b.c.next(), time.monotonic_ns(), k, step["entries"]))
+            b.go_on(1.1)
+            answer = b.c.corrected.get(r)
+            homes.follow(step, answer)
+            after = [w for w in b.c.worlds[first:-1] if answer and w["revision"] == answer[3]]
+            j = {"scan": name, "driving": driving, **judge(step, answer, before, after, names)}
+            print("STEP " + json.dumps(j), flush=True)
+            results.append(j)
+            b.go_on(1.5 if step["free"] else 0.3)
+
+        def reset(key, but=()):
+            before = b.c.worlds[-2]
             p, after = b.reset()
-            limits = limits_after_reset(path)
-            key = "RESET while driving" if driving else "RESET"
             checks[key + " is applied"] = p is not None and p[2] == wire.APPLIED and bool(after)
             if checks[key + " is applied"]:
-                out[("driving_" if driving else "") + "after_reset_mm"] = round(off(after[0]["poses"], home)[0], 4)
-                out[("driving_" if driving else "") + "after_reset_later_mm"] = round(off(after[-1]["poses"], home)[0], 4)
-                checks[key + " puts all back"] = all(mm <= limits[i] for i, mm in off(after[0]["poses"], home)[3].items()) and not any(after[0]["flags"].values())
-                checks[key + ": and they stay"] = off(after[-1]["poses"], home)[0] <= 2
+                got, there, gone = homes.check(before, after, names, but)
+                print("RESET " + json.dumps({"scan": name, "driving": driving, "after": key, **got}), flush=True)
+                out[key + ", mm"] = got["worst_mm"]
+                checks[key + " puts every thing at its home"], checks[key + " leaves away what is away"] = there, gone
+
+        last = [s for s in steps if s["free"]]  # what falls then has a home in the air: nothing is under it any more
+        for step in steps:
+            if step not in last:
+                batch(step)
+        out["lifted"] = b.shake()
+        checks["something was lifted"] = out["lifted"] > 0
+        reset("RESET after corrections")
+        for step in last:
+            batch(step)
+            reset("RESET after a taking away", step["on_it"])
+        if driving:
+            b.swung(out, checks)
         done = [j for j in results if "settles_mm" in j]
         out["settles_mm"], out["settles_deg"] = (max((j[k] for j in done), default=None) for k in ("settles_mm", "settles_deg"))
         out["others_moved_mm"] = max((j["others_moved_mm"] for j in results if "others_moved_mm" in j), default=None)
@@ -387,9 +441,9 @@ def main() -> int:
     args = a.parse_args()
     results = []
     with tempfile.TemporaryDirectory(prefix="scc-") as folder:
-        for path in args.scans:
+        for path, driving in ((p, d) for p in args.scans for d in (False, True)):
             try:
-                r = run(path, args, folder)
+                r = run(path, args, folder, driving)
             except Exception as e:  # one scan's failure is its own: the others still get their turn
                 r = {"scan": path, "checks": {"the check ran through": False}, "error": f"{type(e).__name__}: {e}"}
             r["missing"] = sorted(k for k, v in r.items() if v is None)
@@ -398,7 +452,7 @@ def main() -> int:
             results.append(r)
     never = [k for k in KINDS if not any(k in r.get("kinds", ()) for r in results)]
     passes = all(r["passes"] for r in results) and not never and not args.plan_only
-    print("RESULT " + json.dumps({"passes": passes, "possible_on_no_table": never, "failed": {r["scan"]: [k for k, v in r["checks"].items() if not v] + r["missing"] for r in results if not r["passes"]}}), flush=True)
+    print("RESULT " + json.dumps({"passes": passes, "possible_on_no_table": never, "failed": {r["scan"] + (" driving" if r.get("driving") else ""): [k for k, v in r["checks"].items() if not v] + r["missing"] for r in results if not r["passes"]}}), flush=True)
     return 0 if passes else 1
 
 

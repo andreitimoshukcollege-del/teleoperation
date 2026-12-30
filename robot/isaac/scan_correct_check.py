@@ -247,6 +247,7 @@ class Homes:
 
     def __init__(self, scan):
         self.pose, self.away = {t.id: (*t.middle, 1.0, 0.0, 0.0, 0.0) for t in scan.things}, set()
+        self.on_a_thing = set()  # it was put there: it may settle by ON_A_THING_MM, as after its correction
 
     def follow(self, step, answer):
         if answer is not None and answer[1] == wire.APPLIED:
@@ -256,17 +257,20 @@ class Homes:
                     self.away.add(i)
                 else:
                     self.pose[i] = stands[i]
+                    (self.on_a_thing.add if i in step["on_a_thing"] else self.on_a_thing.discard)(i)
                     self.away.discard(i)
 
     def check(self, before, after, names, but=()):
         """(figures, whether every thing is at its home in the first WORLD after a RESET and stays there, whether what is away is away)."""
         here = [i for i in self.pose if i not in self.away and i not in but]
         far = lambda w: {i: 1000 * math.dist(w["poses"][i][:3], self.pose[i][:3]) for i in here}
-        first, later = far(after[0]), max(max(far(w).values()) for w in after)
+        first, later = far(after[0]), {i: max(far(w)[i] for w in after) for i in here}
+        who = max(later, key=later.get)
         out = {"off_before_mm": round(max(far(before).values()), 2), "first_world_mm": {names[i]: round(mm, 3) for i, mm in first.items()},
                "worst_mm": round(max(first.values()), 3), "worst_deg": round(max(turn_deg(after[0]["poses"][i], self.pose[i]) for i in here), 3),
-               "later_mm": round(later, 3), "away": sorted(names[i] for i in self.away)}
-        there = out["worst_mm"] <= BACK_MM and later <= 2 and not any(after[0]["flags"][i] for i in here)
+               "later_mm": round(later[who], 3), "later_who": names[who], "away": sorted(names[i] for i in self.away)}
+        stays = all(mm <= (ON_A_THING_MM if i in self.on_a_thing else 2) for i, mm in later.items())
+        there = out["worst_mm"] <= BACK_MM and stays and not any(after[0]["flags"][i] for i in here)
         return out, there, all(w["flags"][i] & wire.FLAG_PARKED for w in after for i in self.away)
 
 

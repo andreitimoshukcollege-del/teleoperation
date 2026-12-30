@@ -24,7 +24,7 @@ type," so the mapping survives whatever IL2CPP strips.
 | `PlayoutPolicies` | `Buffering/` | `immediate`, `fixed`, `percentile` |
 | `Arbiters` | `Autonomy/` | *(none yet)* |
 | `NetworkForecasters` | `Forecast/` (`INetworkForecaster`, docs/adr/0035 N3) | `persistence`, `rtt-half` |
-| `SceneCorrectors` | `Correction/` (`ISceneCorrector`, docs/adr/0041 section 9) | `none`, `snap` |
+| `SceneCorrectors` | `Correction/` (`ISceneCorrector`, docs/adr/0041 section 9) | `none`, `snap`, `at-rest` |
 
 `franka-replay` throws without `config.Shaper` and `learned` without `config.Model`: the host
 supplies both.

@@ -143,13 +143,13 @@ Shader "Teleop/ReconScene"
         CBUFFER_END
 
         // A grey part's look: the share of its colour and of its contrast it keeps, the grey it is drawn to, and its stripes: how
-        // many to a period of the hatching, their share of the surface and how dark they are.
+        // many to a period of the hatching, their share of the surface and how dark they are. In linear light: 0.3 looks like a middle grey.
         #define ReconGreyColour 0.15
         #define ReconGreyContrast 0.4
-        #define ReconGreyLevel 0.58
+        #define ReconGreyLevel 0.3
         #define ReconGreyStripes 2.5
         #define ReconGreyStripeShare 0.3
-        #define ReconGreyStripeDark 0.6
+        #define ReconGreyStripeDark 0.45
 
         // Globals (ReconSceneBridge), outside the per-material buffer: one value for every scan material.
         float _ReconClipOn;

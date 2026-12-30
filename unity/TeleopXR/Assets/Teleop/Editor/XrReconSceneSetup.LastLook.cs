@@ -64,18 +64,18 @@ namespace Teleop.XR.Editor
             Debug.Log($"{Tag} last look: SIMULATION changes {alone} pixels alone and {both} under the last look's label");
             if (alone < 1000 || both < alone * 0.99f) wrong.Add($"the last look's label covers SIMULATION: {both} of {alone} pixels are left");
 
-            CheckGrey(cam, feed, part, name, dir, "17-grey-", wrong);
+            CheckGrey(cam, feed, part, name, dir, wrong);
             Renderer whitish = feed.Moved.FirstOrDefault(r => r.gameObject.name == "white_block"); // without a colour to lose
-            if (whitish != null && whitish != part) CheckGrey(cam, feed, whitish, whitish.gameObject.name, dir, "18-grey-white-", wrong);
+            if (whitish != null && whitish != part) CheckGreyWhite(cam, feed, whitish, whitish.gameObject.name, dir, wrong);
             feed.LastLook(LiveScanStage.Looking, 300, part, true, false);
             mine.SetActive(false); // the pictures after this one are about other things; nothing in the preview shows it again
         }
 
         /// <summary>
-        /// The same thing known and not known: most of its colour goes, also a white one changes, and a bright board put behind it is seen through neither.
+        /// The same thing known and not known: most of its colour goes, and a bright board put behind it is seen through neither.
         /// The controls' and screens' boxes, which may draw any part faint, are off meanwhile.
         /// </summary>
-        private static void CheckGrey(Camera cam, WorldFeed feed, Renderer part, string name, string dir, string png, List<string> wrong)
+        private static void CheckGrey(Camera cam, WorldFeed feed, Renderer part, string name, string dir, List<string> wrong)
         {
             float Grey() => part.sharedMaterial.GetFloat("_PartGrey");
             feed.LastLook(LiveScanStage.Looking, 300, part, true, false);
@@ -100,7 +100,7 @@ namespace Teleop.XR.Editor
                 cam.fieldOfView = 34f;
                 Texture2D image = LabCapture.Render(cam, 1600, 1200);
                 Color32[] pixels = image.GetPixels32();
-                if (file != null) Save(image, Path.Combine(dir, png + file));
+                if (file != null) Save(image, Path.Combine(dir, "17-grey-" + file));
                 else Object.DestroyImmediate(image);
                 part.enabled = true;
                 return pixels;
@@ -142,6 +142,40 @@ namespace Teleop.XR.Editor
             feed.LastLook(LiveScanStage.Looking, 300, part, false, false);
             feed.LastLook(LiveScanStage.Looking, 300, part, true, false);
             if (Grey() != 0f) wrong.Add($"'{name}' stays grey after its real place is known again");
+        }
+
+        /// <summary>A white thing on the table: it has no colour to lose, so its stripes and the darker grey have to tell.</summary>
+        private static void CheckGreyWhite(Camera cam, WorldFeed feed, Renderer part, string name, string dir, List<string> wrong)
+        {
+            Color32[] Shoot(bool withPart, string file)
+            {
+                part.enabled = withPart;
+                Vector3 eye = Views[0].From;
+                cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(part.bounds.center - eye, Vector3.up));
+                cam.fieldOfView = CloseupFov;
+                Texture2D image = LabCapture.Render(cam, 1600, 1200);
+                Color32[] pixels = image.GetPixels32();
+                if (file != null) Save(image, Path.Combine(dir, file));
+                else Object.DestroyImmediate(image);
+                part.enabled = true;
+                return pixels;
+            }
+
+            feed.LastLook(LiveScanStage.Looking, 300, part, true, false);
+            Color32[] known = Shoot(true, "18-grey-white-1-known.png"), empty = Shoot(false, null);
+            feed.LastLook(LiveScanStage.Looking, 300, part, false, false);
+            Color32[] grey = Shoot(true, "18-grey-white-2-not-known.png");
+            int own = 0, changed = 0;
+            for (int i = 0; i < known.Length; i++)
+            {
+                if (!Apart(known[i], empty[i])) continue;
+                own++;
+                if (Apart(known[i], grey[i])) changed++;
+            }
+
+            Debug.Log($"{Tag} grey: '{name}' covers {own} pixels, {changed} change when its place is not known");
+            if (own < 500) wrong.Add($"'{name}' covers only {own} pixels, so its grey is not checked");
+            if (changed < own * 0.8) wrong.Add($"'{name}' hardly changes when its place is not known: {changed} of {own} pixels");
         }
 
         private static bool Apart(Color32 a, Color32 b) => Math.Abs(a.r - b.r) > 25 || Math.Abs(a.g - b.g) > 25 || Math.Abs(a.b - b.b) > 25;

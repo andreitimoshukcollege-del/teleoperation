@@ -5,7 +5,7 @@
 #
 #   scan_host.sh start <scan.tscan> [--folder F] [--sessions S] [--build B] [--port-base 6000] [--tap SOCKET] [--live-reports R ...]
 #                      [--live recording --live-from D --live-after D2 | --live robot --live-source user@host [--live-from D]]
-#                      [--beside twin --set T [--seed 1] [--picture-delay-ms 0] [--second-folder F2] [--live-from D] | --beside robot --live-source user@host]
+#                      [--beside twin --set T [--description scene.json] [--seed 1] [--picture-delay-ms 0] [--second-folder F2] [--live-from D] | --beside robot --live-source user@host]
 #   scan_host.sh stop [--folder F]
 #   scan_host.sh status [--folder F]
 #
@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
         --live-reports|--corrector|--own-changes|--follow-robot|--command-delay-ms|--live-start-after|--live-scan-sha|--live-starts) live+=("$1" "$2") ;;
         --live) case "$2" in recording|robot) kind=$2 ;; *) die "--live is recording or robot, not '$2'" ;; esac ;;
         --beside) case "$2" in twin|robot) beside=$2 ;; *) die "--beside is twin or robot, not '$2'" ;; esac ;;
-        --second-folder) second_folder=$2 ;; --set|--seed|--picture-delay-ms) second+=("$1" "$2") ;;
+        --second-folder) second_folder=$2 ;; --set|--seed|--picture-delay-ms|--description) second+=("$1" "$2") ;;
         --live-from|--live-after|--live-source|--live-joints) look+=("--${1#--live-}" "$2") ;; *) usage ;; esac
     shift 2
 done
@@ -185,7 +185,7 @@ if [ "$beside" = twin ]; then
     RECON_GPU_ENV=$(from_home "${RECON_GPU_ENV:-}") DATA=$(from_home "${DATA:-}") bash "$second_table" start "$scan" --folder "$second_folder" --port-base $((base + 100)) \
         --calib "$calib" "${second[@]}" 9>&- || die "the second table did not start (the reason is above)"
 fi
-pin=(); [ "$(nproc)" -lt 24 ] || pin=(taskset -c 2-5)     # the bridge's cores, as in just isaac-jetrover-host
+pin=(); [ "$(nproc)" -lt 24 ] || pin=(taskset -c "${SCAN_BRIDGE_CPUS:-2-5}")     # the bridge's cores, as in just isaac-jetrover-host; second_table.sh gives its own bridge others
 setsid nohup env -C "$here" "${pin[@]}" "$python" -m teleop_isaac.jetrover_bridge --scan "$served" --socket "$relay" --client-socket "$relay.robothost" \
     --world-socket "$relay.world" --feedback physics --record-control "$sessions/.active" "${tap[@]}" > "$folder/bridge.log" 2>&1 < /dev/null 9>&- &
 bridge=$!; sleep 0.2; echo "bridge $bridge $(began $bridge)" >> "$folder/pids"

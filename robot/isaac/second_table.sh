@@ -93,7 +93,7 @@ scanpy() { env -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV LD_LIBRARY_PATH= PYTHO
 scanpy python -W ignore "$here/second_table_scan.py" "$scan" --set "$set" --out "$folder/table.tscan" --json "$folder/table.json" "${made[@]}" 8>&- \
     || die "no second table could be made of $scan and $set (the reason is above)"
 trap 'say "start failed: stopping what was started" >&2; stop_all' EXIT
-pin=(); [ "$(nproc)" -lt 24 ] || pin=(taskset -c 6-11)    # not the bridge's cores (2 to 5)
+pin=(); [ "$(nproc)" -lt 24 ] || pin=(taskset -c 6-9,14,15)    # not the bridges' cores: 2 to 5 is the copy's, 10 to 13 this one's
 # They load while Isaac does, and their tap is there before the bridge sends to it.
 setsid env -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV LD_LIBRARY_PATH= PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 nohup \
     bash -c '. "$1"; shift; exec "$@"' second-table "$env" "${pin[@]}" python -W ignore "$here/second_table_cameras.py" --description "$description" --table "$folder/table.json" \
@@ -101,7 +101,7 @@ setsid env -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV LD_LIBRARY_PATH= PYTHONUNB
     > "$folder/cameras.log" 2>&1 < /dev/null 8>&- &
 p=$!; sleep 0.2; echo "$p $(began $p)" > "$folder/cameras.pid"
 say "the cameras start (pid $p, log $folder/cameras.log)"
-host start "$folder/table.tscan" --sessions "$sessions" --build "$build" --port-base "$base" --tap "$folder/tap" 8>&- || die "the second simulation did not start (the reason is above)"
+SCAN_BRIDGE_CPUS=10-13 host start "$folder/table.tscan" --sessions "$sessions" --build "$build" --port-base "$base" --tap "$folder/tap" 8>&- || die "the second simulation did not start (the reason is above)"
 for i in $(seq 1 240); do
     [ -n "$(cameras)" ] || { tail -20 "$folder/cameras.log" >&2; die "the cameras stopped while starting"; }
     [ -f "$folder/cameras.ready" ] && grep -q '"left"' "$folder/pictures.jsonl" 2>/dev/null && grep -q '"right"' "$folder/pictures.jsonl" && break

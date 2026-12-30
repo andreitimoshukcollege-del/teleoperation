@@ -9,8 +9,17 @@
 #   scan_chain_check.sh <scan.tscan> <empty folder> [port base, default 6300]
 #
 # The folder keeps the logs, the plan, the table of figures (probe.txt) and the recorded session.
+#
+# With the live scan running beside it, what a person does there (scan_film.py, whose arguments these are): a push, a move by hand, both stay
+# for 10 s, RESET to the table as best known, nothing set again. table.txt has a row for each, PASS or FAIL; the same exits.
+#
+#   scan_chain_check.sh --beside <folder of tables> <inputs.json> <empty folder> <the live scan's command> <table-a,table-b> [port base]
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); repo=$(cd "$here/../.." && pwd)
+if [ "${1:-}" = --beside ]; then
+    [ $# -ge 6 ] && [ $# -le 7 ] || { grep -m1 "^#   scan_chain_check.sh --beside" "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
+    exec "$HOME/isaacsim/venv/bin/python" "$here/scan_film.py" "$2" "$3" "$4" --live "$5" --tables "$6" --port-base "${7:-6300}" --calm 5 --check
+fi
 [ $# -ge 2 ] && [ $# -le 3 ] || { grep -m1 "^#   scan_chain_check.sh" "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
 scan=$(realpath "$1"); mkdir -p "$2"; out=$(cd "$2" && pwd); base=${3:-6300}
 fail() { echo "FAIL: $*"; exit 1; }
@@ -33,7 +42,8 @@ trap - EXIT
 host stop || fail "the stop (above)"
 [ -z "$(ss -H -uln | awk '{print $4}' | grep -E ":($base|$((base + 2))|$((base + 5))|$((base + 6))|$((base + 10)))\$" || true)" ] || fail "a port is still taken after the stop"
 
-# What was recorded: the scan itself, whole, and the finger at the pushed thing.
+# What was recorded: the scan itself, whole, and the finger at the pushed thing. RobotHost opens a session with the first joint command, so
+# with nothing to push (3) there is none; one that is there must be right all the same.
 "$HOME/isaacsim/venv/bin/python" - "$out" "$scan" "$probe" <<'PY' || probe=1
 import glob, hashlib, os, re, sys
 out, scan, probe = sys.argv[1:]
@@ -49,8 +59,9 @@ for d in sessions:
             for line in open(path, errors="replace"):
                 if line.startswith("WC|"):
                     touches += any(c.split(":")[2] == str(target) for c in line.rstrip().split("|")[3].split(";") if c)
-print(f"recorded: {len(sessions)} complete session(s), the scan in it {'the same' if same else 'MISSING'}; {touches} times the arm at the pushed thing")
-sys.exit(0 if same and (touches or probe == "3") else 1)  # 3: nothing there to push
+print("recorded: no session, as nothing was driven" if probe == "3" and not sessions else
+      f"recorded: {len(sessions)} complete session(s), the scan in it {'the same' if same else 'MISSING'}; {touches} times the arm at the pushed thing")
+sys.exit(0 if same and touches or probe == "3" and (same or not sessions) else 1)
 PY
 [ "$probe" != 3 ] || { echo "NOTHING TO PUSH: everything else passed"; exit 3; }
 [ "$probe" = 0 ] || fail "see the table above"

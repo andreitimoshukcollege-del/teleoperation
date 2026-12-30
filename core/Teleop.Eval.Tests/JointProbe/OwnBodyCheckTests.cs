@@ -96,6 +96,30 @@ namespace Teleop.Eval.Tests.JointProbe
             Assert.True(OperatorHand.Run(Profile, Pose(Clear), knots, strict: true).off_s < track.off_s);
         }
 
+        /// <summary>The clutch keeps the wrist over its lowest height and the IK solves that exactly: the arm passed over what it should push.</summary>
+        [Fact]
+        public void AHandUnderTheClutchsLowestHeight_IsNotFollowed_ThoughTheIkIsExact()
+        {
+            double lowest = OperatorHand.MinHeightMeters;
+            double[] Down(double seconds, double z) => new[] { seconds, 0.045, -0.166, z, -0.5, -1.49 }; // beside the robot, the gripper nearly level
+            OperatorHand.Track track = OperatorHand.Run(Profile, Pose(new double[] { -75, 60, -80, -30, -85 }), new[] { Down(0, 0.1), Down(3, lowest + 0.01), Down(4, lowest - 0.045), Down(5, lowest - 0.045) });
+            OperatorHand.Track.Span last = track.aside[^1];
+            Assert.Equal("height", last.why);
+            Assert.InRange(last.mm, 44, 47);
+            Assert.InRange(last.from, 3.1, 3.4);
+            Assert.Equal(("Exact", "height"), (track.off, track.off_why));
+        }
+
+        /// <summary>An arm that stops on the way is aside from there on, not only in the last frame: that one was all that the plan looked at.</summary>
+        [Fact]
+        public void EveryTimeAside_IsTold()
+        {
+            double[][] there = Along(Clear, InTheBody, 2), back = Along(InTheBody, Clear, 2);
+            OperatorHand.Track track = OperatorHand.Run(Profile, Pose(Clear), there.Concat(back.Skip(1).Select(k => k.Select((v, i) => i == 0 ? v + 2 : v).ToArray())).ToArray());
+            Assert.Contains(track.aside, a => a.why == "body" && a.from < 2 && a.to > 2 && a.mm > 10);
+            Assert.Empty(OperatorHand.Run(Profile, Pose(Start), Along(Start, Clear, 3)).aside);
+        }
+
         [Fact]
         public void TheGripperIsSentClosed_AsAFraction()
         {

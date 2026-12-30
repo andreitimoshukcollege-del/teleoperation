@@ -27,9 +27,9 @@ def test_the_plans_other_new_things_are_not_asked_for():
     """Both rounds' new things have names from the start: asking for one that is not there yet was a KeyError."""
     names, before = {2: "low", 200: "box", 210: "box"}, {"poses": {2: POSE}, "flags": {2: 0}}
     s = step(200, file="box", revision=1, in_others_mm=0.0, gives_way=[], on_a_thing=[])
-    assert check.there(names, before, s) == {2: "low", 200: "box"}
+    assert check.present(names, before, s) == {2: "low", 200: "box"}
     after = [{"poses": {2: POSE, 200: POSE}, "flags": {2: 0, 200: 0}, "revision": 1}]
-    assert check.judge(s, (0, wire.APPLIED, 0, 1, [(200, POSE)]), {**before, "revision": 0}, after, check.there(names, before, s))["ok"]
+    assert check.judge(s, (0, wire.APPLIED, 0, 1, [(200, POSE)]), {**before, "revision": 0}, after, check.present(names, before, s))["ok"]
 
 
 def test_the_ring_stands_free_and_a_second_one_round_the_can(tmp_path):

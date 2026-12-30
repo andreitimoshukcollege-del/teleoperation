@@ -112,6 +112,20 @@ namespace Teleop.RobotHost.Tests.Live
         }
 
         [Fact]
+        public void AFinishedThingNamesItsFile_AndOneThatWasNeverNewIsLeftOutAlone()
+        {
+            LiveReportReader reader = Reader();
+            Read(reader, Line("", "{\"new_id\":1,\"points\":[[0.6,0.2,0.03]],\"hull\":{\"vertices\":[[0.6,0.2,0.03]],\"faces\":[]}}"));
+            string File(int id) => $",\"new_id\":{id},\"built\":{{\"file\":\"new{id}.tscan\",\"sha256\":\"00\"}}";
+            LiveReport report = Read(reader, Line(Thing("new1_p0", "there", Identity, File(1)) + "," + Thing("new1_p1", "there", Identity, File(2)), n: 5));
+            LiveNewThing finished = Assert.Single(report.Finished);
+            Assert.Equal(((byte)200, "new1.tscan", "00"), (finished.Id, finished.BuiltFile, finished.BuiltSha256));
+            Close(new Vector3(0.6f, 0.2f, 0.03f), finished.Home);
+            Assert.Single(report.Things);
+            Assert.Equal(1, reader.Unlisted);
+        }
+
+        [Fact]
         public void APartTheScanLacksIsAnErrorAndSoAreOtherFaults()
         {
             foreach (string things in new[]

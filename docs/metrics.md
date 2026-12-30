@@ -865,7 +865,7 @@ at all, then clear of everything there, then on the whole way), and most of thos
 
 - **out of reach**: no pose of the arm puts the closed fingers beside the thing and 30 mm on, or only one outside a joint's range.
 - **own chassis in the way**: the arm would touch the robot's own body there or on the way.
-- **too near the floor**: the thing is so low or flat that the arm beside it comes under the floor of the robot's own collision model, which the app and RobotHost keep it off.
+- **too near the floor**: the thing is so low or flat that the arm beside it comes under the floor of the robot's own collision model, which the app and RobotHost keep it off, or its wrist under the lowest height the app lets a hand ask for (`ClutchMinHeightMeters`).
 - **neighbour in the way**: something else on the table is in the way of the arm, or right behind the thing.
 - **slides under 30 mm** and **falls instead**: tried in Isaac. The first also when the arm was stopped on its way (the probe's line says so). Fallen is tilted over 30 degrees while the middle rose or sank over 5 mm,
   or the middle sunk over 20 mm. A ball that rolls has not fallen.
@@ -889,7 +889,10 @@ c S (and c) against the **true** pose. Each listed pose is fitted by itself, so 
 that c came from: the one nearest to c, within 10 mm and 10 degrees. If none is that near (the copy still stands at its old
 place), all pairs count. The error is never the distance to the pose that was reported. "Right" follows from that error.
 The live scan's own scorer counts alike but allows 5 degrees of turn. A new thing has no
-turn: it is right when the copy has a thing within 10 mm of the middle (x, y) and lowest point of the true one.
+turn: it is right when the copy has a thing whose middle is within 10 mm of the true one's middle, in all three axes; the
+middle is that of the bounds, for a rough shape of the ones it was given. Until 30 December 2026 the lowest point stood for
+the height. A recorded simulation gives the middle of a body, so there every new thing was judged half its height off: earlier
+figures for new things are not comparable with these.
 
 - **`truth`, `outcome`:** what the hand did (`still`, `moved`, `taken_away`, `new`, or `extra` for a thing only the
   corrector made) and how the copy ends: `right` or `wrong`; `old` for a moved thing still where the scan has it; `gone` or

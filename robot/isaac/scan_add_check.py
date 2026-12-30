@@ -3,13 +3,14 @@ Run from robot/isaac on the GPU machine: ``python scan_add_check.py <scan.tscan>
 ``SCAN {...}`` line for each scan and one ``RESULT {...}`` line, and exits non-zero when a check fails, a number is missing, or a step was
 possible on none of the tables.
 
-The new things are made up here, each in a file of its own as RobotHost writes them: a box, a can of one hull, a ring of 32 pieces (the most
-a thing may have), the same ring pressed round the can (it is as wide inside as the can: physics cannot part them, and before the bodies'
-push-apart speed was limited it spun without end) and taken away again, a small box that goes onto another thing. After them: something of the scan is set on the new box, which must carry it;
-the can becomes a cup of nine pieces (revision 2) and a file that is not the announced one is refused; a new thing is moved, taken away and
-brought back; one is added while another thing falls. Then RESET, which takes all of them out, and one is brought back after it. All of it
-once with the arm at rest and once while it swings. For every step (docs/metrics.md section 10): what ``scan_correct_check.py`` asks of a
-correction, and
+The new things are made up here, each in a file of its own as RobotHost writes them: a box, a can of one hull, a ring of 32 pieces (the
+most a thing may have), the same ring pressed round the can (it is as wide inside as the can: physics cannot part them, and before the
+bodies' push-apart speed was limited it spun without end) and taken away again, a small box that goes onto another thing. After them:
+something of the scan is set on the new box, which must carry it; the can becomes a cup of nine pieces (revision 2) and a file that is not
+the announced one is refused; a new thing is moved, taken away and brought back; one is added while another thing falls. Then things are
+lifted and let fall, and RESET must put every thing, the new ones too, at its home (see ``scan_correct_check.py``); a new one is taken
+away, stays away after another RESET, and is brought back. All of it once with the arm at rest and once while it swings, each in a bridge
+of its own. For every step (docs/metrics.md section 10): what ``scan_correct_check.py`` asks of a correction, and
 
 - the pause for an added thing (the longest turn of the loop that adding it takes) is at most 20 ms;
 - a thing that falls while another is added goes on falling: its speed after is within 5 % of its speed before, gravity taken out.
@@ -35,8 +36,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from scan_correct_check import AWAY, BACK, FIX, Planner, Session, judge  # noqa: E402
-from scan_world_check import BACK_MM, off  # noqa: E402
+from scan_correct_check import AWAY, BACK, FIX, Homes, Planner, Session, judge  # noqa: E402
 from teleop_isaac import scan_world, wire  # noqa: E402
 from teleop_isaac.jetrover_bridge import parse_args  # noqa: E402
 
@@ -163,7 +163,7 @@ def not_there(step, before):
     return [] if step.get("revision") == 1 else [i for _, i, _ in step["entries"] if i not in before["poses"]]
 
 
-def there(names, before, step):
+def present(names, before, step):
     """The names of the things that a step can be judged by: what the simulation had before it, and what it adds. The plan's other new
     things are not there yet, or were refused."""
     return {i: n for i, n in names.items() if i in before["poses"] or i == step["entries"][0][1]}
@@ -176,22 +176,19 @@ def fell(worlds, first, thing, normal):
     return (h[0] - h[1]) / WORLD_S, (h[2] - h[3]) / WORLD_S - scan_world.GRAVITY * 2 * WORLD_S
 
 
-def run(path, args, folder):
-    out, checks, plans = {}, {}, []
+def run(path, args, folder, driving=False):
+    out, checks = {}, {}
     files = {n: write(folder, n) for n in SHAPES}
-    session = Session(path, scan_world.load(path), folder, args.logs, "add")
-    names = {}
-    for k in range(2):
-        scan = scan_world.load(path)
-        planner = AddPlanner(scan, session.boxes, files, 200 + 10 * k)
-        plans.append((planner.ids, planner.plan()))
-        names.update({t.id: t.name for t in scan.things})
     scan = scan_world.load(path)
-    home = {t.id: (*t.middle, 1, 0, 0, 0) for t in scan.things}
-    out.update({"scan": session.name, "thing_count": len(home), "swing_rad": session.reach, "kinds": sorted({s["kind"] for _, steps in plans for s in steps})})
+    session = Session(path, scan, folder, args.logs, "add-driving" if driving else "add")
+    homes = Homes(scan)
+    planner = AddPlanner(scan, session.boxes, files, 200)  # adds the new ones to ``scan``
+    steps = planner.plan()
+    names = {t.id: t.name for t in scan.things}
+    out.update({"scan": session.name, "driving": driving, "thing_count": len(homes.pose), "swing_rad": session.reach, "kinds": sorted({s["kind"] for s in steps})})
     checks["the arm can swing"] = session.reach > 0
     if args.plan_only:
-        for s in plans[0][1]:
+        for s in steps:
             print("STEP " + json.dumps({"scan": session.name, "kind": s["kind"], "outcome": s["outcome"], "entries": [(c, names[i], [round(v, 3) for v in p[:3]]) for c, i, p in s["entries"]]}), flush=True)
         return {**out, "checks": checks}
     try:
@@ -208,7 +205,7 @@ def run(path, args, folder):
             sha = bytes(32) if step.get("wrong") else sha
             return session.ask(lambda k: wire.encode_add_thing(c.next(), time.monotonic_ns(), k, object_id, step["revision"], pose, sha, file))
 
-        def one(step, driving):
+        def one(step):
             falling = step.get("falling")
             lacks = not_there(step, c.worlds[-2])
             if lacks:
@@ -227,12 +224,13 @@ def run(path, args, folder):
             r = send(step)
             session.go_on(1.1)
             answer = c.corrected.get(r)
+            homes.follow(step, answer)
             after = [w for w in c.worlds[first:-1] if answer and w["revision"] == answer[3]]
             extra, ok = {}, True
             if falling:
                 # Until it lands: then it may push others. It is no "other" itself.
                 step = {**step, "free": []}
-                held = {k: v for k, v in there(names, before, step).items() if k != falling[0]}
+                held = {k: v for k, v in present(names, before, step).items() if k != falling[0]}
                 j = judge(step, answer, before, after[:5], held)
                 k = next((k for k in range(first, len(c.worlds)) if answer and c.worlds[k]["revision"] == answer[3]), None)
                 if k is None or k + 1 >= len(c.worlds):
@@ -242,7 +240,7 @@ def run(path, args, folder):
                     extra = {"falls": names[falling[0]], "speed_before": round(a, 3), "speed_after": round(b, 3)}
                     ok = a > 0.3 and abs(b - a) <= SPEED * a
             else:
-                j = judge(step, answer, before, after, there(names, before, step))
+                j = judge(step, answer, before, after, present(names, before, step))
             gap = max((1000 * (b["at"] - a["at"]) for a, b in zip(c.worlds[first - 1:first + 12], c.worlds[first:first + 13])), default=None)
             j = {"scan": session.name, "driving": driving, **j, **extra, "longest_world_gap_ms": gap and round(gap, 1)}
             j["ok"] = j["ok"] and ok
@@ -253,6 +251,7 @@ def run(path, args, folder):
                     r = send(step)
                     session.go_on(0.3)
                     answer = c.corrected.get(r)
+                    homes.follow(step, answer)
                     j["asked_again"], j["outcome_then"] = k + 1, answer and answer[1]
                     if answer and answer[1] != wire.BUSY:
                         break
@@ -260,27 +259,34 @@ def run(path, args, folder):
             results.append(j)
             session.go_on(1.5 if falling else 0.3)
 
-        for driving, (ids, steps) in zip((False, True), plans):
-            if driving:
-                session.swing()
-            for step in steps:
-                one(step, driving)
-            key = "RESET while driving" if driving else "RESET"
+        def reset(key):
+            before = c.worlds[-2]
             p, after = session.reset()
             checks[key + " is applied"] = p is not None and p[2] == wire.APPLIED and bool(after)
             if checks[key + " is applied"]:
-                here = {i: v for i, v in after[0]["poses"].items() if i in home}
-                out[("driving_" if driving else "") + "after_reset_mm"] = round(off(here, home)[0], 4)
-                checks[key + " puts the scan's things back"] = all(mm <= BACK_MM for mm in off(here, home)[3].values()) and not any(after[0]["flags"][i] for i in home)
-                checks[key + " takes the new ones out"] = all(f & wire.FLAG_PARKED for w in after for i, f in w["flags"].items() if i not in home)
-                checks[key + ": and they stay"] = off({i: v for i, v in after[-1]["poses"].items() if i in home}, home)[0] <= 2
-            step = next((s for s in steps if s["kind"] == "a box"), None)
-            if step is not None:
-                one({**{k: v for k, v in step.items() if k != "file"}, "kind": "brought back after RESET", "entries": [(BACK, *step["entries"][0][1:])]}, driving)
-                out["kinds"] = sorted({*out["kinds"], "brought back after RESET"})
-            if driving:
-                session.swung(out, checks)
-            session.reset()
+                got, there, gone = homes.check(before, after, names)
+                print("RESET " + json.dumps({"scan": session.name, "driving": driving, "after": key, **got}), flush=True)
+                out[key + ", mm"] = got["worst_mm"]
+                checks[key + " puts every thing at its home"], checks[key + " leaves away what is away"] = there, gone
+
+        if driving:
+            session.swing()
+        for step in steps:
+            one(step)
+        out["lifted"] = session.shake()
+        checks["something was lifted"] = out["lifted"] > 0
+        reset("RESET after new things")
+        # One of the new ones that nothing stands on.
+        there = [i for i in planner.ids.values() if i in homes.pose and i not in homes.away and not planner.carried(scan.ids.index(i))]
+        if there:
+            of = {"outcome": wire.APPLIED, "stopped": 0, "free": [], "in_others_mm": 0.0, "gives_way": [], "on_a_thing": there[:1]}
+            home = homes.pose[there[0]]
+            one({**of, "kind": "a new thing is taken away", "entries": [(AWAY, there[0], scan_world.NO_POSE)]})
+            reset("RESET after a new thing was taken away")
+            one({**of, "kind": "brought back after RESET", "entries": [(BACK, there[0], home)]})
+            out["kinds"] = sorted({*out["kinds"], "brought back after RESET"})
+        if driving:
+            session.swung(out, checks)
         out["others_moved_mm"] = max((j["others_moved_mm"] for j in results if "others_moved_mm" in j), default=None)
         out["steps_ok"] = f"{sum(j['ok'] for j in results)} of {len(results)}"
         checks["every step"] = bool(results) and all(j["ok"] for j in results)
@@ -305,9 +311,9 @@ def main() -> int:
         raise SystemExit("the bridge's step is not 1 ms: WORLD_S is wrong")
     results = []
     with tempfile.TemporaryDirectory(prefix="sca-") as folder:
-        for path in args.scans:
+        for path, driving in ((p, d) for p in args.scans for d in (False, True)):
             try:
-                r = run(path, args, folder)
+                r = run(path, args, folder, driving)
             except Exception as e:  # one scan's failure is its own: the others still get their turn
                 r = {"scan": path, "checks": {"the check ran through": False}, "error": f"{type(e).__name__}: {e}"}
             r["missing"] = sorted(k for k, v in r.items() if v is None)
@@ -316,7 +322,7 @@ def main() -> int:
             results.append(r)
     never = [k for k in KINDS if not any(k in r.get("kinds", ()) for r in results)]
     passes = all(r["passes"] for r in results) and not never and not args.plan_only
-    print("RESULT " + json.dumps({"passes": passes, "possible_on_no_table": never, "failed": {r["scan"]: [k for k, v in r["checks"].items() if not v] + r["missing"] for r in results if not r["passes"]}}), flush=True)
+    print("RESULT " + json.dumps({"passes": passes, "possible_on_no_table": never, "failed": {r["scan"] + (" driving" if r.get("driving") else ""): [k for k, v in r["checks"].items() if not v] + r["missing"] for r in results if not r["passes"]}}), flush=True)
     return 0 if passes else 1
 
 

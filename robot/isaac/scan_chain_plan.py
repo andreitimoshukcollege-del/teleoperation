@@ -77,6 +77,12 @@ def after(first, second):
     return first + [[round(first[-1][0] + k[0], 4), *k[1:]] for k in second[1:]]
 
 
+def kept_aside(track, since, until):
+    """What first keeps the arm from following the hand between two seconds of its path (``Teleop.Eval hand-path``), or None. Anywhere in
+    between counts: an arm that stood still on the way down stands still through the whole push."""
+    return next((a["why"] for a in track["aside"] if a["to"] > since and a["from"] < until), None)
+
+
 class Planner:
     def __init__(self, scan, arm, hand, q0, closed, stiffness):
         self.scan, self.arm, self.hand, self.q0, self.closed, self.stiffness = scan, arm, hand, q0, closed, stiffness
@@ -155,8 +161,8 @@ class Planner:
             if to == stage:
                 whys.append(reason)
 
-        def refused(track):
-            by = track["refused"] or {"range": "range", "floor": "the floor"}.get(track["off_why"], "")
+        def refused(track, why):
+            by = track["refused"] or {"range": "range", "floor": "the floor", "height": "the floor"}.get(why, "")
             return (1, OUT_OF_REACH) if by == "range" else (2, FLOOR) if by.find("the floor") >= 0 else (2, CHASSIS)
 
         for not_fixed, u, touch, pitch, roll, on in self.candidates(i):
@@ -171,7 +177,7 @@ class Planner:
             push = [[round(k / 4 * (BACK_M + on) / PUSH_M_S, 4), *wrist_of(q[1])] for k, q in enumerate(line)]
             alone = self.hand.track(line[0][1], push, strict=True)
             if alone["refused"] or alone["off_s"] >= 0:
-                got(*refused(alone))
+                got(*refused(alone, alone["off_why"]))
                 continue
             if not not_fixed or any(self.touches(q[0], rest) for q in (line[0], line[2], line[4])):
                 got(3, NEIGHBOUR)
@@ -189,8 +195,9 @@ class Planner:
                 whole = after(after(way, push), back)
                 t0, t1 = way[-1][0], way[-1][0] + push[-1][0]
                 track = self.hand.track(self.q0, whole)
-                if track["refused"] or track["off_s"] > t0 - 0.1 and track["off_s"] < t1 + 0.1:
-                    step, reason = refused(track)
+                aside = kept_aside(track, t0 - 0.1, t1 + 0.1)
+                if track["refused"] or aside:
+                    step, reason = refused(track, aside)
                     got(3 + step, reason)
                     continue
                 rows = np.array(track["rows"])

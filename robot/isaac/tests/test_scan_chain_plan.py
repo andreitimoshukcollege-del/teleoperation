@@ -19,7 +19,7 @@ class Lets:
     """Every pose of the hand comes true at once; ``answer`` is what stops it."""
 
     def __init__(self, arm, **answer):
-        self.arm, self.answer = arm, {"refused": None, "off_s": -1, "off_why": None, **answer}
+        self.arm, self.answer = arm, {"refused": None, "off_s": -1, "off_why": None, "aside": [], **answer}
 
     def track(self, start, knots, strict=False):
         self.last = knots
@@ -71,6 +71,7 @@ def test_the_way_goes_up_over_and_down(tmp_path):
     ({"off_s": 0.0, "off_why": "body"}, plan.CHASSIS),
     ({"off_s": 0.0, "off_why": "floor"}, plan.FLOOR),
     ({"off_s": 0.0, "off_why": "range"}, plan.OUT_OF_REACH),
+    ({"off_s": 0.0, "off_why": "height"}, plan.FLOOR),
 ])
 def test_what_stops_the_hand_is_the_things_reason(tmp_path, answer, why):
     p = planner(tmp_path, **answer)
@@ -78,3 +79,18 @@ def test_what_stops_the_hand_is_the_things_reason(tmp_path, answer, why):
     p.candidates = lambda i: some
     found, reason = p.pushes(0)
     assert (found, reason) == ([], why)
+
+
+def test_a_push_counts_only_where_the_arm_follows_the_hand():
+    stopped = {"aside": [{"from": 0.06, "to": 0.5, "why": "range"}, {"from": 1.97, "to": 6.15, "why": "body"}, {"from": 6.6, "to": 8.0, "why": "range"}]}
+    assert plan.kept_aside(stopped, 2.8, 4.9) == "body"  # stood still all through the push, though the last frame aside is long after it
+    assert plan.kept_aside(stopped, 0.6, 1.9) is None
+    assert plan.kept_aside({"aside": []}, 0, 9) is None
+
+
+@pytest.mark.parametrize("why, reason", [("body", plan.CHASSIS), ("height", plan.FLOOR), ("range", plan.OUT_OF_REACH)])
+def test_an_arm_that_stops_on_the_way_down_is_no_push(tmp_path, why, reason):
+    p = planner(tmp_path)
+    assert p.pushes(1)[0]
+    p.hand.answer["aside"] = [{"from": 0.5, "to": 60.0, "mm": 179.0, "why": why}]
+    assert p.pushes(1) == ([], reason)

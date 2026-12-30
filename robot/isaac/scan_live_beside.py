@@ -2,16 +2,17 @@
 """The live scan at a table that changes while its simulation runs (docs/adr/0041, phase 3): what cameras would do, with recordings.
 
     scan_live_beside.py --scan S --calib C --before STILL --after STILL --takes-root DIR --out live.jsonl --socket PATH --facts F
-                        --ready FILE --go FILE [--starts FILE] [--calm 3] [--pictures DIR]
+                        --ready FILE --go FILE [--starts FILE] [--source recording] [--calm 3] [--pictures DIR]
 
 Run it with the scan's Python; robot/recon of the live scan's own code must be importable (teleop_recon). It is `python -m teleop_recon live
 --real-time` with four things around it: the pictures are <calm> seconds of the untouched still and then the changed one, over and over
 until SIGTERM, one after the other as if they had been taken so; every line goes to the file and to RobotHost's socket too
 (--live-reports unix:PATH), with the picture's moment on this machine's monotonic clock (picture_time_local); it makes --ready once it could begin and begins when
 --go is there; and at the end it writes --facts: when the change came, how long each report took, how many starts it read.
+--source: where the pictures come from, a name of SOURCES; today only the recordings of --before and --after.
 --pictures: the left camera's colour, two a second, <ns of this machine's monotonic clock>.jpg.
 """
-import argparse, json, os, signal, socket, sys, time
+import argparse, dataclasses, json, os, signal, socket, sys, time
 
 
 def series(before, after, calm_s, stopped):
@@ -34,10 +35,23 @@ def series(before, after, calm_s, stopped):
         source, changed = after, True
 
 
+def recorded(a, replay, eyes, recordings, stopped):
+    """The recordings (--before, --after) as if a camera took them now: see series. replay is the live scan's own (run.replay)."""
+    before, after = (list(replay(eyes, [r])) for r in recordings)
+    for shift, pair, changed in series(before, after, a.calm, stopped):
+        yield [dataclasses.replace(s, t=s.t + shift) for s in pair], changed
+
+
+# Where the pictures come from, by --source. A source is called (arguments, run.replay, eyes, recordings, stopped) and yields (shots, changed) in
+# time order until stopped() says so: a list of the live scan's Shots (rgb is RGB), and whether they show the changed table. Filled by hand.
+SOURCES = {"recording": recorded}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for n in ("scan", "calib", "before", "after", "takes-root", "out", "socket", "facts", "ready", "go"):
         ap.add_argument("--" + n, required=True)
+    ap.add_argument("--source", choices=sorted(SOURCES), default="recording")
     ap.add_argument("--starts"), ap.add_argument("--calm", type=float, default=3.0), ap.add_argument("--pictures")
     a = ap.parse_args()
     import cv2
@@ -51,9 +65,7 @@ def main():
     now = {"began": None, "link": None, "shown": -1e9}
 
     def replay(eyes, recordings):
-        before, after = (list(plain_replay(eyes, [r])) for r in recordings)
-        for shift, pair, changed in series(before, after, a.calm, lambda: bool(stop)):
-            pair = [run.Shot(s.cam, s.t + shift, s.depth, s.q, s.speed, s.rgb) for s in pair]
+        for pair, changed in SOURCES[a.source](a, plain_replay, eyes, recordings, lambda: bool(stop)):
             if changed and facts["change_picture_ns"] is None:
                 facts["change_picture_ns"] = int(max(s.t for s in pair) * 1e9)
             yield pair
@@ -83,7 +95,7 @@ def main():
                     if s.cam == "left" and s.rgb is not None:
                         now["shown"] = t
                         h, w = s.rgb.shape[:2]
-                        cv2.imwrite(os.path.join(a.pictures, f"{int((s.t - began) * 1e9)}.jpg"), cv2.resize(s.rgb, (640, 640 * h // w), interpolation=cv2.INTER_AREA))
+                        cv2.imwrite(os.path.join(a.pictures, f"{int((s.t - began) * 1e9)}.jpg"), cv2.resize(s.rgb[..., ::-1], (640, 640 * h // w), interpolation=cv2.INTER_AREA))    # imwrite takes BGR
             yield shots
 
     def step(loop, shots, starts=None):

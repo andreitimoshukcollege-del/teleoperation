@@ -26,6 +26,9 @@ namespace Teleop.RobotHost.Live
         /// <summary>The corrector's name, for the log and the records.</summary>
         public string Corrector { get; init; } = "";
 
+        /// <summary><c>--own-changes</c>, for the log and the records.</summary>
+        public OwnChanges OwnChanges { get; init; }
+
         /// <summary><c>--live-scan-sha any</c>: reports of another scan of the same things are taken, by the parts' names.</summary>
         public bool AnyScan { get; init; }
 
@@ -69,6 +72,9 @@ namespace Teleop.RobotHost.Live
         private const float ShownMetres = 0.003f;
         private const int FramesAfterChange = 3;
         private const byte FirstRevision = 1;
+
+        /// <summary>A finished shape refused so often for its place is not asked for again.</summary>
+        private const int ShapeRefusals = 5;
         private const int MaxReportedThings = 256;
 
         /// <summary>The scan's things and the new ones, for the corrector.</summary>
@@ -98,6 +104,7 @@ namespace Teleop.RobotHost.Live
         private LiveReportReader _reader;
         private readonly SortedDictionary<byte, Added> _added = new SortedDictionary<byte, Added>();
         private readonly Dictionary<byte, LiveNewThing> _news = new Dictionary<byte, LiveNewThing>();
+        private readonly SortedDictionary<byte, Finishing> _finished = new SortedDictionary<byte, Finishing>();
         private readonly ConcurrentDictionary<ulong, ReconOffer> _files = new ConcurrentDictionary<ulong, ReconOffer>();
         private ExtraPart[] _list = Array.Empty<ExtraPart>();
         private string? _folder, _temporary;
@@ -110,12 +117,32 @@ namespace Teleop.RobotHost.Live
         private long? _shift;
         private bool _seenState, _startsDue;
         private long _saidReports, _saidDone, _saidRefused;
+        /// <summary>Things that a hand moved while a correction of them was open: the headset is told nothing of that correction.</summary>
+        private readonly HashSet<byte> _overtaken = new HashSet<byte>();
+        private readonly float[] _armWas = new float[256];
+        private long _armTold = long.MinValue;
 
         private sealed class Open
         {
             public uint Request;
             public long Sent;
             public SceneCorrection[] Things = Array.Empty<SceneCorrection>();
+
+            /// <summary>The added thing whose rough shape this puts its finished one in the place of, or 0.</summary>
+            public byte Shape;
+        }
+
+        /// <summary>A finished shape the live scan has named and the simulation doesn't have yet.</summary>
+        private sealed class Finishing
+        {
+            public LiveNewThing Named = null!;
+            public Added? Thing;
+            public long Asked = long.MinValue;
+            public byte Revision = FirstRevision;
+            public int Refusals;
+
+            /// <summary>An answer never came: the simulation may have this shape already.</summary>
+            public bool Unanswered;
         }
 
         /// <summary>A thing the scan never had, as this host gave it to the simulation (docs/adr/0041 section 11).</summary>
@@ -126,6 +153,10 @@ namespace Teleop.RobotHost.Live
 
             /// <summary>Its body's middle from the point the reports' poses speak of.</summary>
             public Vector3 Offset;
+            public byte Revision = FirstRevision;
+
+            /// <summary>The finished file's sha256, or null for the rough hull.</summary>
+            public string? Built;
             public bool InState, Present;
 
             /// <summary>Of a live scan that ended: nothing reports it any more, so it is taken away.</summary>
@@ -166,7 +197,7 @@ namespace Teleop.RobotHost.Live
             }
 
             world.Follower = this;
-            Say($"corrector '{options.Corrector}', reports from {reports.Description}" + (options.AnyScan ? "; of ANY scan, matched by the parts' names (--live-scan-sha any): for replays only" : ""));
+            Say($"corrector '{options.Corrector}', own changes: {NameOf(options.OwnChanges)}, reports from {reports.Description}" + (options.AnyScan ? "; of ANY scan, matched by the parts' names (--live-scan-sha any): for replays only" : ""));
         }
 
         public long Reports { get; private set; }
@@ -202,7 +233,7 @@ namespace Teleop.RobotHost.Live
         {
             string from = a.LiveReports!;
             ISceneCorrector corrector = Registries.SceneCorrectors[a.Corrector!](new SceneCorrectorConfig(ticksPerSecond, MaxThings, a.CommandDelayMs / 1000,
-                SceneCorrectorConfig.Default(ticksPerSecond, MaxThings).MarginSeconds, Shapes(scan).Up));
+                SceneCorrectorConfig.Default(ticksPerSecond, MaxThings).MarginSeconds, Shapes(scan).Up, a.OwnChanges));
             try
             {
                 ILiveReports reports = from.StartsWith(LiveReportSocket.Prefix, StringComparison.Ordinal)
@@ -211,7 +242,7 @@ namespace Teleop.RobotHost.Live
                 LineFile? starts = a.LiveStartsPath != null ? new LineFile(a.LiveStartsPath, log) : null;
                 return new LiveSceneHost(world, scan, backend, corrector, reports, new LiveSceneOptions
                 {
-                    TicksPerSecond = ticksPerSecond, Corrector = a.Corrector!, AnyScan = a.LiveAnyScan, StartAfterSeconds = a.LiveStartAfterSeconds,
+                    TicksPerSecond = ticksPerSecond, Corrector = a.Corrector!, OwnChanges = a.OwnChanges, AnyScan = a.LiveAnyScan, StartAfterSeconds = a.LiveStartAfterSeconds,
                     Record = record, Starts = starts != null ? starts.Write : null, Log = log, Folder = folder,
                 }) { _startsFile = starts };
             }
@@ -236,6 +267,7 @@ namespace Teleop.RobotHost.Live
                 }
 
                 _open.Remove(open);
+                if (open.Shape != 0) SettleShape(open.Shape, outcome, outcome.ToString());
                 Settle(open.Things, OutcomeOf(outcome), outcome.ToString(), thing, _stands.AsSpan(0, count), open.Sent, now);
             }
 
@@ -245,6 +277,7 @@ namespace Teleop.RobotHost.Live
                 if (now - open.Sent <= (long)(AnswerSeconds * _tps)) continue;
                 _open.RemoveAt(i);
                 SayOnce("silent", "the simulation did not answer a correction: a bridge older than this RobotHost never does");
+                if (open.Shape != 0) SettleShape(open.Shape, null, "no answer from the simulation");
                 Settle(open.Things, CorrectionOutcome.Failed, "no answer from the simulation", 0, default, open.Sent, now);
             }
 
@@ -290,6 +323,7 @@ namespace Teleop.RobotHost.Live
                 }
             }
 
+            ExchangeShapes(now, things);
             Show(now, frame, things, send);
             TellAdded(now, send);
             if (_o.Starts != null && _shift != null && (_startsDue || _lastStarts == long.MinValue || now - _lastStarts >= _tps))
@@ -300,20 +334,47 @@ namespace Teleop.RobotHost.Live
             }
         }
 
+        /// <summary>The arm, at each new measurement: a place it stood in may be free once a joint has moved by a tenth (rad, or of the gripper's way).</summary>
+        public void OnArm(long now, ReadOnlySpan<JointSample> joints)
+        {
+            if (_armTold != long.MinValue && now - _armTold < _tps) return;
+            bool moved = false;
+            foreach (ref readonly JointSample j in joints) moved |= Math.Abs(j.Value - _armWas[j.MotorId]) > 0.1f;
+            if (!moved) return;
+            foreach (ref readonly JointSample j in joints) _armWas[j.MotorId] = j.Value;
+            _armTold = now;
+            _corrector.ObserveArmMoved(now);
+        }
+
         public void OnReset(long now)
         {
             _watch.Reset();
-            _corrector.Reset(now);
+            _corrector.Reset(now); // first: what comes back after it belongs to the time before
+            foreach (Open open in _open)
+            {
+                Settle(open.Things, CorrectionOutcome.Failed, "the table was reset", 0, default, open.Sent, now);
+                if (open.Shape != 0) SettleShape(open.Shape, null, "the table was reset");
+            }
+
+            _open.Clear();
+            Array.Clear(_unshown, 0, _unshown.Length);
             _startsDue = true;
-            Say("the table was put back to the scan: the corrector starts afresh");
+            Say("everything was put back to where the real thing was last known to be");
         }
 
-        public void OnHand(int index, long now) => _watch.OnHand(index, now);
+        public void OnHand(int index, long now)
+        {
+            _watch.OnHand(index, now);
+            _unshown[index].Waiting = false; // where the hand puts it is what the headset shows
+            byte id = _scene.Objects[index].Id;
+            if (_open.Exists(o => Array.Exists(o.Things, c => c.Id == id))) _overtaken.Add(id);
+        }
 
         public bool IsCorrecting(byte id)
         {
             foreach (Open open in _open)
             {
+                if (open.Shape == id) return true;
                 foreach (SceneCorrection c in open.Things)
                 {
                     if (c.Id == id) return true;
@@ -348,6 +409,7 @@ namespace Teleop.RobotHost.Live
                     _reader = new LiveReportReader(_parts, _tps, 0, _scanSha, _reader.NextNewNumber);
                     foreach (Added thing in _added.Values) thing.Orphan = true;
                     _news.Clear();
+                    _finished.Clear();
                     Say($"the live scan started again: its report {first} is counted as {_lastNumber + 1}");
                 }
 
@@ -383,20 +445,26 @@ namespace Teleop.RobotHost.Live
 
             foreach (LiveNewThing thing in read.New)
             {
+                if (!_news.ContainsKey(thing.Id)) _corrector.ObserveShape(thing.Id, now);
                 _news[thing.Id] = thing;
-                if (thing.BuiltFile != null)
-                {
-                    SayOnce("built", $"the live scan finished the shape of new thing {thing.Id}; putting a finished shape in the place of the rough one is not built yet: the rough one stays");
-                }
             }
 
+            foreach (LiveNewThing thing in read.Finished)
+            {
+                if (_finished.TryGetValue(thing.Id, out Finishing? known) && known.Named.BuiltSha256 == thing.BuiltSha256) continue;
+                byte revision = known?.Revision ?? FirstRevision;
+                _finished[thing.Id] = new Finishing { Named = thing, Revision = revision };
+                _corrector.ObserveShape(thing.Id, now);
+            }
+
+            if (_reader.Unlisted > 0) SayOnce("unlisted", "the live scan made two things of one new thing: the second, which it never listed as new, is left out");
             if (_reader.LeftOut > 0) SayOnce("numbers", $"no number is left for another new thing ({LiveReportReader.LastNewNumber} was the last): it is left out");
             _shift = shift;
             long number = r.Number + _numberShift;
             _lastNumber = Math.Max(_lastNumber, number);
             Reports++;
             _o.Record?.Invoke(ReportsFile, string.Create(CultureInfo.InvariantCulture,
-                $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},{line.Text.TrimStart()[1..]}"));
+                $"{{\"arrived_ticks\":{line.ArrivedTicks},\"shift_ticks\":{shift.Value},\"report\":{number},\"own_changes\":\"{NameOf(_o.OwnChanges)}\",{line.Text.TrimStart()[1..]}"));
             _corrector.ObserveReport(new SceneReport(number, picture, line.ArrivedTicks, r.Person), read.Things, read.OtherPoses, read.CouldBe);
         }
 
@@ -433,6 +501,7 @@ namespace Teleop.RobotHost.Live
                     {
                         PlaceCause cause = c.Kind == SceneCorrectionKind.TakeAway ? PlaceCause.TakeAway
                             : c.Kind == SceneCorrectionKind.BringBack || (c.Kind == SceneCorrectionKind.Add && !_added[c.Id].Present) ? PlaceCause.BringBack
+                            : c.Reason == SceneCorrectionReason.KeptAlong ? PlaceCause.KeptAlong
                             : PlaceCause.Correction;
                         _entries[entries++] = new CorrectEntry(cause, PoseOf(c));
                     }
@@ -474,6 +543,7 @@ namespace Teleop.RobotHost.Live
         private (CorrectionOutcome, string)? AddThing(SceneCorrection[] batch, long now)
         {
             SceneCorrection c = batch[0];
+            if (_world.IsEdited(c.Id)) return (CorrectionOutcome.Busy, "the table is being reset");
             if (IsCorrecting(c.Id)) return (CorrectionOutcome.Busy, "a correction of it is under way");
             if (!_news.TryGetValue(c.Id, out LiveNewThing? seen)) return (CorrectionOutcome.Failed, "no report gave its shape");
             if (_watch.SlotOf(c.Id) < 0 && _watch.Count >= _o.MaxThings)
@@ -510,10 +580,79 @@ namespace Teleop.RobotHost.Live
             return null;
         }
 
+        /// <summary>
+        /// The finished shapes for the rough ones (docs/adr/0041 section 11). The two have different middles, so the body's pose changes: the
+        /// point the reports speak of stays where the simulation has it, and the finished shape stands round it as it was scanned. The
+        /// simulation refuses while the thing moves or is touched; it is asked again each second then.
+        /// </summary>
+        private void ExchangeShapes(long now, ReadOnlySpan<ObjectPose> things)
+        {
+            if (_finished.Count == 0) return;
+            foreach (ref readonly ObjectPose p in things)
+            {
+                if (p.Parked || !_finished.TryGetValue(p.Id, out Finishing? next) || !_added.TryGetValue(p.Id, out Added? rough) || rough.Orphan) continue;
+                if (rough.Built == next.Named.BuiltSha256 || next.Refusals >= ShapeRefusals || (next.Asked != long.MinValue && now - next.Asked < _tps)) continue;
+                if (IsCorrecting(p.Id) || _world.IsEdited(p.Id)) continue;
+                next.Asked = now;
+                string path;
+                try
+                {
+                    if (next.Thing == null)
+                    {
+                        NewThingFile file = NewThingFile.Finished(File.ReadAllBytes(Path.Combine(_reports.Folder ?? "", next.Named.BuiltFile!)), next.Named.BuiltSha256!);
+                        next.Thing = new Added { File = file, Offer = ReconOffer.Unchecked(file.Bytes, NameOf(p.Id)), Offset = file.Middle - next.Named.Home, Built = next.Named.BuiltSha256 };
+                    }
+
+                    next.Thing.Revision = ++next.Revision;
+                    path = WriteFile(p.Id, next.Thing);
+                }
+                catch (Exception e) when (e is FormatException || e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
+                {
+                    next.Refusals = ShapeRefusals;
+                    Say($"the finished shape of new thing {p.Id} cannot be used, the rough one stays: {e.Message}");
+                    continue;
+                }
+
+                var turn = new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw);
+                Vector3 at = new Vector3(p.X, p.Y, p.Z) + Vector3.Transform(next.Thing.Offset - rough.Offset, turn);
+                if (!_backend.AddThing(_request + 1, next.Revision, new ObjectPose(p.Id, 0, at.X, at.Y, at.Z, p.Qw, p.Qx, p.Qy, p.Qz), next.Thing.Offer.Sha256, path, now))
+                {
+                    next.Refusals = ShapeRefusals;
+                    Say($"the finished shape of new thing {p.Id} cannot be used, the rough one stays: its file's path is too long for the simulation's message");
+                    continue;
+                }
+
+                _open.Add(new Open { Request = ++_request, Sent = now, Shape = p.Id });
+            }
+        }
+
+        /// <summary>The simulation's answer to a finished shape; null: none came.</summary>
+        private void SettleShape(byte id, PlaceOutcome? outcome, string why)
+        {
+            if (!_finished.TryGetValue(id, out Finishing? next) || next.Thing == null || !_added.TryGetValue(id, out Added? rough)) return;
+            // It refuses a revision that it has: then the answer was lost, not the shape, and the thing must not be shifted a second time.
+            if (outcome == PlaceOutcome.Applied || (outcome == PlaceOutcome.NotMovable && next.Unanswered))
+            {
+                (next.Thing.InState, next.Thing.Present) = (rough.InState, rough.Present);
+                _added[id] = next.Thing;
+                _files[next.Thing.Offer.Key] = next.Thing.Offer;
+                _watch.Set(id, new[] { next.Thing.File.Hull }, next.Thing.Offset);
+                _startsDue = true;
+                Say($"new thing {id} has its finished shape");
+                return;
+            }
+
+            next.Revision--; // the next question has the same number
+            next.Unanswered |= outcome == null;
+            // One that moves or is touched comes to rest again; what else is in the way may stay for good.
+            if (outcome is PlaceOutcome.Busy or PlaceOutcome.ArmTouching or PlaceOutcome.OverlapsArm) return;
+            if (++next.Refusals == ShapeRefusals) Say($"the simulation did not take the finished shape of new thing {id} ({why}), {ShapeRefusals} times: the rough one stays");
+        }
+
         private string WriteFile(byte id, Added thing)
         {
             string folder = _folder ?? (_temporary ??= Directory.CreateTempSubdirectory("teleop-new-things-").FullName);
-            string path = Path.GetFullPath(Path.Combine(folder, $"new-{id}-{FirstRevision}.tscan"));
+            string path = Path.GetFullPath(Path.Combine(folder, $"new-{id}-{thing.Revision}.tscan"));
             File.WriteAllBytes(path, thing.File.Bytes);
             return path;
         }
@@ -560,7 +699,7 @@ namespace Teleop.RobotHost.Live
             var list = new List<ExtraPart>();
             foreach (KeyValuePair<byte, Added> a in _added)
             {
-                if (a.Value.InState || Listed(a.Key)) list.Add(new ExtraPart(a.Key, FirstRevision, a.Value.Present, (uint)a.Value.File.Bytes.Length, a.Value.Offer.Sha256));
+                if (a.Value.InState || Listed(a.Key)) list.Add(new ExtraPart(a.Key, a.Value.Revision, a.Value.Present, (uint)a.Value.File.Bytes.Length, a.Value.Offer.Sha256));
             }
 
             if (!list.ToArray().AsSpan().SequenceEqual(_list))
@@ -587,6 +726,7 @@ namespace Teleop.RobotHost.Live
         {
             foreach (SceneCorrection c in batch)
             {
+                bool overtaken = _overtaken.Remove(c.Id);
                 ObjectPose? got = null;
                 foreach (ref readonly ObjectPose p in stands)
                 {
@@ -598,7 +738,7 @@ namespace Teleop.RobotHost.Live
                     Done++;
                     _startsDue = true;
                     int index = _watch.SlotOf(c.Id);
-                    if (index >= 0)
+                    if (index >= 0 && !overtaken)
                     {
                         ObjectPose at = got ?? PoseOf(c);
                         _unshown[index] = new Shown { Waiting = true, Kind = c.Kind, Reason = c.Reason, Stands = new Vector3(at.X, at.Y, at.Z) };
@@ -648,6 +788,7 @@ namespace Teleop.RobotHost.Live
             w.WriteNumber("ticks", decided);
             w.WriteNumber("answered_ticks", now);
             w.WriteString("corrector", _o.Corrector);
+            w.WriteString("own_changes", NameOf(_o.OwnChanges));
             w.WriteNumber("report", c.ReportNumber);
             w.WriteNumber("id", c.Id);
             w.WriteString("part", NameOf(c.Id));
@@ -750,6 +891,9 @@ namespace Teleop.RobotHost.Live
             PlaceOutcome.Busy => CorrectionOutcome.Busy,
             _ => CorrectionOutcome.Failed,
         };
+
+        /// <summary>The words of <c>--own-changes</c>.</summary>
+        internal static string NameOf(OwnChanges own) => own == OwnChanges.KeepUntilRealMoves ? "keep-until-real-moves" : "set-back-to-real";
 
         private string NameOf(byte id) => _partOf.TryGetValue(id, out LiveScanPart part) ? part.Name : $"new thing {id}";
         private static string Cut(string sha) => sha.Length > 12 ? sha[..12] : sha;

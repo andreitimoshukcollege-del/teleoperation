@@ -220,6 +220,37 @@ namespace Teleop.XR
             _worldLabel.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, WorldLabelAboveToast, 0f);
             _worldLabelText = _worldLabel.GetComponentInChildren<TMP_Text>(true);
             _worldLabel.SetActive(false);
+            for (int i = 0; i < _takenUp.Length; i++)
+            {
+                _takenUp[i] = Instantiate(toast.gameObject, toast.parent).transform;
+                _takenUp[i].name = "TakenUpLabel";
+                _takenUp[i].localScale = toast.localScale * TakenUpScale;
+                TMP_Text word = _takenUp[i].GetComponentInChildren<TMP_Text>(true);
+                if (word != null)
+                {
+                    word.text = ScanWorldTwin.FaintWord;
+                    word.color = new Color(1f, 0.75f, 0.25f);
+                }
+
+                _takenUp[i].gameObject.SetActive(false);
+            }
+        }
+
+        private const float TakenUpScale = 0.6f, TakenUpAbove = 0.03f; // of the notice's size; metres over the thing
+        private readonly Transform[] _takenUp = new Transform[ScanWorldTwin.MostFaintNamed];
+
+        /// <summary>The word over each thing just taken off the real table, turned to <paramref name="eye"/> (the editor preview calls it as Update does).</summary>
+        public void UpdateTakenUp(Vector3 eye)
+        {
+            for (int i = 0; i < _takenUp.Length; i++)
+            {
+                if (_takenUp[i] == null) continue;
+                bool on = _world != null && i < _world.FaintCount;
+                if (_takenUp[i].gameObject.activeSelf != on) _takenUp[i].gameObject.SetActive(on);
+                if (!on) continue;
+                Vector3 at = _world.FaintAt(i) + new Vector3(0f, TakenUpAbove, 0f);
+                _takenUp[i].SetPositionAndRotation(at, Quaternion.LookRotation(at - eye, Vector3.up));
+            }
         }
 
         /// <summary>Shows what the twin says; returns the label's text (the editor preview calls it as Update does).</summary>
@@ -253,6 +284,7 @@ namespace Teleop.XR
             PulseRescan(now);
             UpdateToast(now);
             UpdateWorldLabel();
+            if (origin != null && origin.Camera != null) UpdateTakenUp(origin.Camera.transform.position);
         }
 
         /// <summary>Reads the scan and the link and redraws the card (the editor preview calls it with a chosen time).</summary>

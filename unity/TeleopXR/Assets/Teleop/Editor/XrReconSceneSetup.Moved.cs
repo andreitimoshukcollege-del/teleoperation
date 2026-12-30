@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading;
 using Teleop.Bridge;
 using Teleop.Core.Time;
 using Teleop.Core.Transport;
 using Teleop.RobotArm.Operator;
+using Teleop.RobotArm.Types;
 using Teleop.RobotArm.Wire;
 using Teleop.RobotArm.World;
 using TMPro;
@@ -100,6 +102,8 @@ namespace Teleop.XR.Editor
 
             CheckByHand(cam, feed, dir, wrong);
             CheckCorrected(cam, feed, dir, wrong);
+            CheckTakenUp(cam, feed, dir, wrong);
+            CheckReach(cam, feed, recon, dir, wrong);
             if (!string.IsNullOrEmpty(doc.added)) CheckAdded(cam, feed, Convert.FromBase64String(doc.added), dir, wrong);
 
             // The frames end: the label says so, and the things keep their last place.
@@ -233,6 +237,96 @@ namespace Teleop.XR.Editor
             feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
             for (int i = 0; i < ScanWorldPoses.PulseSeconds / Frame; i++) feed.Send();
             if (part.sharedMaterial.GetFloat("_Highlight") != 0f) wrong.Add($"'{name}' still pulses {ScanWorldPoses.PulseSeconds:F0} s after its correction");
+        }
+
+        /// <summary>
+        /// The live scan sees a thing's place empty: the thing leaves the simulation, its picture stays there faint with the word at
+        /// it, no ray takes it, and after ten seconds both are gone. Brought back, it is solid again. The last picture has the word.
+        /// </summary>
+        private static void CheckTakenUp(Camera cam, WorldFeed feed, string dir, List<string> wrong)
+        {
+            const byte TakeAway = 1, BringBack = 2, SeenGone = 2;
+            const int PerSecond = 50; // the feed's frames
+            Renderer part = feed.Moved.FirstOrDefault(r => r.gameObject.name == "teal_box") ?? feed.Moved[0];
+            string name = part.gameObject.name;
+            CoreVec stood = feed.PlaceOf(part);
+            Vector3 eye = Views[0].From, drawn = part.bounds.center;
+            Transform Word() => Object.FindObjectsByType<Transform>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault(t => t.name == "TakenUpLabel");
+            if (Word() != null) wrong.Add("a thing is called taken up before one was");
+
+            feed.Place(part, new CoreVec(stood.X, stood.Y, -5f)); // where the simulation parks what is not on the table
+            feed.SendCorrection(part, 2, false, TakeAway, SeenGone);
+            for (int i = 0; i < PerSecond; i++) feed.Send();
+            Transform word = Word();
+            if (!part.gameObject.activeInHierarchy || !part.sharedMaterial.IsKeywordEnabled("RECON_DISSOLVE")) wrong.Add($"'{name}', just taken up, is not drawn faint");
+            if ((part.bounds.center - drawn).magnitude > 1e-3f) wrong.Add($"'{name}', just taken up, is drawn {(part.bounds.center - drawn).magnitude * 1000f:F0} mm from where it stood");
+            if (word == null) wrong.Add($"no word at '{name}', just taken up");
+            else
+            {
+                TMP_Text text = word.GetComponentInChildren<TMP_Text>();
+                text.ForceMeshUpdate();
+                if (text.text != ScanTakenUp.Word || text.textInfo.lineCount != 1 || text.isTextOverflowing) wrong.Add($"the word at '{name}' reads '{text.text}' on {text.textInfo.lineCount} lines");
+                int seen = ShootWithout(cam, eye, drawn, 34f, Path.Combine(dir, "13-taken-up.png"), () => part.gameObject.SetActive(false), () => part.gameObject.SetActive(true));
+                int read = ShootWithout(cam, eye, drawn, 34f, Path.Combine(dir, "13-taken-up.png"), () => word.gameObject.SetActive(false), () => word.gameObject.SetActive(true));
+                Debug.Log($"{Tag} taken up: '{name}' changes {seen} pixels of the picture, its word {read}");
+                if (seen < 200 || read < 500) wrong.Add($"'{name}', just taken up, or its word is hardly seen: {seen} and {read} pixels");
+            }
+
+            feed.Point(eye, feed.World(stood), false);
+            feed.Point(eye, feed.World(stood), true);
+            if (feed.Held == feed.IdOf(part)) wrong.Add($"the ray takes '{name}', which was taken up");
+            feed.Point(eye, eye + Vector3.up, true); // let go over nothing
+            feed.Point(eye, eye + Vector3.up, false);
+
+            for (int i = 0; i < ScanTakenUp.ShownSeconds * PerSecond; i++) feed.Send();
+            if (part.gameObject.activeInHierarchy || Word() != null) wrong.Add($"'{name}' or its word is still drawn {ScanTakenUp.ShownSeconds + 1:F0} s after it was taken up");
+
+            feed.Place(part, stood);
+            feed.SendCorrection(part, 3, false, BringBack, 0);
+            for (int i = 0; i < (ScanWorldPoses.PulseSeconds + ScanWorldPoses.EaseSeconds + 1) * PerSecond; i++) feed.Send();
+            if (part.sharedMaterial.IsKeywordEnabled("RECON_DISSOLVE")) wrong.Add($"'{name}' is back and still faint");
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
+        }
+
+        /// <summary>Before the start: every thing as scanned and the robot off. The marks stand over what the arm can push, and the label counts it.</summary>
+        private static void CheckReach(Camera cam, WorldFeed feed, ReconSceneBridge recon, string dir, List<string> wrong)
+        {
+            RobotArmProfile profile = RobotArmProfile.JetRoverMeasuredDefault;
+            ReachOfThing[] answers = ScanReach.Of(recon.Scan, profile);
+            int can = answers.Count(a => a.Answer == ReachAnswer.Reachable);
+            foreach (ReachOfThing a in answers) Debug.Log($"{Tag} in reach: '{recon.Scan.Parts[a.Index].Name}' {a.Answer}");
+            if (answers.Length == 0)
+            {
+                Debug.Log($"{Tag} in reach: NOT CHECKED, this scan has no things to judge");
+                return;
+            }
+
+            Action restore = feed.StandAsScanned();
+            feed.JudgeReach(profile);
+            string words = $"SIMULATION: {can}/{answers.Length} IN REACH";
+            for (int i = 0; i < 400 && feed.Label != null && feed.Label.text != words; i++)
+            {
+                Thread.Sleep(50); // the app's worker
+                feed.Send();
+            }
+
+            if (feed.Label == null || feed.Label.text != words) wrong.Add($"before the start the label shows '{(feed.Label != null ? feed.Label.text : "")}', expected '{words}'");
+            else CheckLabel(cam, feed.Label, dir, "15-reach-label", wrong);
+            GameObject marks = feed.Twin.ReachMarks;
+            if (marks == null != (can == 0)) wrong.Add($"the marks are {(marks == null ? "not " : "")}drawn with {can} things in reach");
+            if (marks != null)
+            {
+                int seen = ShootWithout(cam, Views[0].From, marks.GetComponent<Renderer>().bounds.center, 50f, Path.Combine(dir, "14-reach.png"), () => marks.SetActive(false), () => marks.SetActive(true));
+                Debug.Log($"{Tag} in reach: {can} of {answers.Length}, the marks change {seen} pixels of the picture");
+                if (seen < 50 * can) wrong.Add($"the {can} marks are hardly seen: they change {seen} pixels");
+            }
+
+            feed.RobotOn = true;
+            feed.Send();
+            if (feed.Twin.ReachMarks != null) wrong.Add("the marks are drawn while the robot is on");
+            restore(); // the robot stays on: the later checks' label says SIMULATION alone
+            feed.Send();
+            feed.CheckPlaces(ScanWorldMode.Running, "SIMULATION", wrong);
         }
 
         /// <summary>A thing the live scan adds: drawn at the frames' place from its own file, moved with them, gone when it is told to be.</summary>
@@ -448,7 +542,7 @@ namespace Teleop.XR.Editor
                 TextAsset own = Resources.Load<TextAsset>(XrJetRoverWorldSetup.SceneResource);
                 using var sha = SHA256.Create();
                 _side = new JointPortSideChannels(_sent, _clock, new WorldState(XrJetRoverWorldSetup.LoadScene(), sha.ComputeHash(own.bytes)));
-                _controls = new OperatorSideControls(_side, _clock, () => armBase, () => false);
+                _controls = new OperatorSideControls(_side, _clock, () => armBase, () => RobotOn);
                 _panel = Panel();
                 Twin = _panel.MakeWorldParts();
 
@@ -478,6 +572,7 @@ namespace Teleop.XR.Editor
             }
 
             public ScanWorldTwin Twin { get; }
+            public bool RobotOn { get; set; }
             public TMP_Text Label { get; private set; }
 
             /// <summary>The parts the file moves, in its order.</summary>
@@ -556,10 +651,30 @@ namespace Teleop.XR.Editor
                 _things[i] = (thing.Part, new ObjectPose(p.Id, 0, to.X, to.Y, to.Z, p.Qw, p.Qx, p.Qy, p.Qz), thing.Middle, thing.Moved);
             }
 
-            public void SendCorrection(Renderer part, byte counter, bool baseline)
+            /// <summary>The frames have every thing where it was scanned from the next one on; calling the answer puts them back.</summary>
+            public Action StandAsScanned()
+            {
+                var before = _things.ToArray();
+                for (int i = 0; i < before.Length; i++)
+                {
+                    CoreVec m = before[i].Middle;
+                    _things[i] = (before[i].Part, new ObjectPose(before[i].Pose.Id, 0, m.X, m.Y, m.Z, 1f, 0f, 0f, 0f), m, false);
+                }
+
+                return () =>
+                {
+                    _things.Clear();
+                    _things.AddRange(before);
+                };
+            }
+
+            public void JudgeReach(RobotArmProfile profile) => _controls.ReachProfile = profile;
+
+            /// <param name="kind">0: placed.</param>
+            public void SendCorrection(Renderer part, byte counter, bool baseline, byte kind = 0, byte reason = 0)
             {
                 Span<WorldCorrection> one = stackalloc WorldCorrection[1];
-                one[0] = new WorldCorrection(Find(part).Pose.Id, counter, 0, 0); // kind 0: placed
+                one[0] = new WorldCorrection(Find(part).Pose.Id, counter, kind, reason);
                 if (!WorldCorrectionCodec.TryEncode(baseline ? _snapshot : _snapshot + 1, one, _datagram, out int n)) throw new InvalidOperationException("the correction could not be encoded");
                 Receive(n);
             }
@@ -734,6 +849,7 @@ namespace Teleop.XR.Editor
                     if (WorldCodec.TryDecodeEdit(_received.AsSpan(0, n), out WorldEditOp op, out uint sequence, out _, out ObjectPose pose)) _asked[sequence] = (op, pose);
                 Twin.Step(_controls);
                 Label = _panel.UpdateWorldLabel();
+                _panel.UpdateTakenUp(Views[0].From);
                 if (Label != null) Label.ForceMeshUpdate();
             }
 

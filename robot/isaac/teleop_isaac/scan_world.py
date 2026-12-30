@@ -12,8 +12,11 @@ that adds them. Cables and other parts without a block are drawn on the headset 
 - **Poses.** A thing's pose is that of its own frame: its origin the middle of the part's bounding box, its axes base_link's. A
   body may start up to 2 mm from where the scan has it (``start``, so nothing starts inside its neighbour); that constant is taken
   out of every reported pose and put into every placement, so an untouched thing is reported exactly where it was scanned.
-- **RESET** (PLACE of object 0 with the cause RESET) puts every thing back in one physics step, at rest, and forgets the
-  contacts. Refused with ARM_TOUCHING while a finger touches a thing, and with OVERLAPS_ARM where the arm stands in a thing's
+- **Homes.** A thing's home is where the real one was last known to be: its place in the scan, and from then on each place that a
+  correction put it at (not where a hand or the arm brought it, and not where it only went along with the thing under it).
+- **RESET** (PLACE of object 0 with the cause RESET) puts every thing at its home in one physics step, at rest, and forgets the
+  contacts. What a correction took away stays away; what it added stays. With the cause RESET one thing goes to its home alone,
+  whatever pose the message has. Refused with ARM_TOUCHING while a finger touches a thing, and with OVERLAPS_ARM where the arm stands in a thing's
   place. The arm stays where it is.
 - **PLACE of one thing** puts it at rest at exactly the pose asked for (it then falls onto what is under it). Refused where it would
   stand in the arm, another thing, a fixed part, the table or the floor.
@@ -24,12 +27,12 @@ that adds them. Cables and other parts without a block are drawn on the headset 
   rest, or none of them (:meth:`ScanModel.check_batch`). Each is moved by at most 8 mm along the table's normal until it touches what
   is under it. Refused, with the thing that stopped it: one the arm touches or that moves, a place in the arm, in another thing or
   over nothing, and one it would tip over at. A thing taken away is switched off, never deleted, and reported with FLAG_PARKED; the
-  same batch or a later one brings it back, and so does RESET. What stood on a corrected thing and is not in the batch falls.
+  same batch or a later one brings it back. What stood on a corrected thing and is not in the batch falls.
 
 :class:`ScanModel` is the rules, tested without Isaac; :class:`ScanWorld` makes the prims and offers the bridge and
 ``world_server.WorldServer`` what ``world.IsaacWorld`` offers. A thing the scan never had (ADD_THING, ids 200 to 254)
 is added while the simulation runs: PhysX then puts every body back to its authored pose, so all of them are read before and
-written back after. RESET takes such a thing out again: the table is as it was scanned.
+written back after.
 """
 
 from __future__ import annotations
@@ -661,7 +664,7 @@ class ScanModel:
             if i in seen or (cause != wire.CAUSE_TAKE_AWAY and not is_valid(pose)):
                 return wire.INVALID_POSE, object_id, []
             seen.add(i)
-            if cause == wire.CAUSE_CORRECTION and i in self.away:
+            if cause in (wire.CAUSE_CORRECTION, wire.CAUSE_KEPT_ALONG) and i in self.away:
                 return wire.NOT_MOVABLE, object_id, []  # it is brought back first
             if i not in self.away:
                 if any(o == object_id for _, o in touching):
@@ -721,7 +724,13 @@ class ScanModel:
         outcome, stopped, found = self.check_batch([(cause, part.id, pose)], arm, touching, moving)
         if outcome == wire.APPLIED:
             self.added[i] = revision
-            return outcome, 0, found[0][2]
+            at = found[0][2]
+            if new:
+                self.home[i] = at
+            else:  # the home is for the next shape's middle from now on, wherever a person has the thing meanwhile
+                shift = rotation(self.poses[i][3:]).T @ (np.asarray(at[:3]) - self.poses[i][:3])
+                self.home[i] = (*map(float, self.home[i][:3] + rotation(self.home[i][3:]) @ shift), *self.home[i][3:])
+            return outcome, 0, at
         self._shapes.pop(i, None)
         if new:
             del things[i], self.home[i], self.poses[i]
@@ -738,7 +747,7 @@ class ScanModel:
             if any(link in FINGERS and i in self.scan.ids for link, i in touching):
                 return wire.ARM_TOUCHING, -1, NO_POSE
             moving = [p for link, pieces in arm().items() if link not in base for p in pieces]
-            if any(nearer(moving, self.shape(i, p), ARM_MARGIN_M) for i, p in enumerate(self.home) if i not in self.added):
+            if any(nearer(moving, self.shape(i, p), ARM_MARGIN_M) for i, p in enumerate(self.home) if i not in self.away):
                 return wire.OVERLAPS_ARM, -1, NO_POSE
             return wire.APPLIED, -1, NO_POSE
         pose = tuple(pose)
@@ -748,7 +757,9 @@ class ScanModel:
         if cause == wire.CAUSE_PARK:
             return wire.NOT_MOVABLE, i, pose  # a scan's things are all on the table: there is no shelf
         if i in self.away:
-            return wire.NOT_MOVABLE, i, pose  # only a correction or RESET brings it back
+            return wire.NOT_MOVABLE, i, pose  # only a correction brings it back
+        if cause == wire.CAUSE_RESET:
+            pose = self.home[i]
         if not is_valid(pose):
             return wire.INVALID_POSE, i, pose
         if cause == wire.CAUSE_HEADSET and any(o == object_id for _, o in touching):
@@ -1075,8 +1086,10 @@ class ScanWorld:
             put = [(i, p) for c, i, p in found if c != wire.CAUSE_TAKE_AWAY]
             if put:
                 self._put(*zip(*put))
-            for _, i, p in found:
+            for c, i, p in found:
                 m.poses[i] = p
+                if c in (wire.CAUSE_CORRECTION, wire.CAUSE_BRING_BACK):
+                    m.home[i] = p
                 if self.contact_tracker is not None:
                     self.contact_tracker.forget(self.scan.ids[i])
             m.revision += 1
@@ -1240,13 +1253,11 @@ class ScanWorld:
                   f"{(time.monotonic_ns() - began) / 1e6:.1f} ms", flush=True)
         if outcome == wire.APPLIED:
             if i < 0:
-                # As it was scanned: what the scan never had is out of the simulation until a correction brings it back.
-                scanned = [k for k in range(len(self.scan.things)) if k not in self.model.added]
-                self._switch(sorted(set(self.model.added) - self.model.away), False)
-                self._switch(sorted(self.model.away - set(self.model.added)), True)
-                if scanned:
-                    self._put(scanned, [self.model.home[k] for k in scanned])
-                self.model.poses = [self.model.poses[k] if k in self.model.added else p for k, p in enumerate(self.model.home)]
+                # The real table as it is best known: what a correction took away stays away, what it added stays.
+                there = [k for k in range(len(self.scan.things)) if k not in self.model.away]
+                if there:
+                    self._put(there, [self.model.home[k] for k in there])
+                self.model.poses = [self.model.poses[k] if k in self.model.away else p for k, p in enumerate(self.model.home)]
                 if self.contact_tracker is not None:
                     self.contact_tracker.clear()
             else:

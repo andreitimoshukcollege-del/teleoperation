@@ -149,7 +149,8 @@ With `EVERY_THING=1` it pushes every thing it can, with RESET between, and `thin
 (`docs/metrics.md`, section 12, "pushable things").
 
 `python scan_correct_check.py <scan.tscan>...` does the same for corrections (CORRECT, docs/adr/0041 section 10): batches worked out
-from the scan's own pieces, at rest and with the arm swinging, held to the limits in `docs/metrics.md` section 10. `--plan-only`
+from the scan's own pieces, at rest and with the arm swinging, held to the limits in `docs/metrics.md` section 10, and a RESET that must
+put every thing where its last correction set it. `--plan-only`
 prints the batches without Isaac.
 
 `python scan_add_check.py <scan.tscan>...` adds new things to the running table (ADD_THING, section 11), one of them onto another and one

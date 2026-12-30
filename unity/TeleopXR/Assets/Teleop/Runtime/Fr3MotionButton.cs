@@ -244,7 +244,7 @@ namespace Teleop.XR
             if (state == _shown && ReferenceEquals(outcome, _shownReset)) return;
             _shown = state;
             _shownReset = outcome;
-            string line = state == 12 ? "the simulation is not running" : outcome.Length > 0 ? outcome : "everything back as scanned";
+            string line = state == 12 ? "the simulation is not running" : outcome.Length > 0 ? outcome : "back to the real table";
             Color color = state == 11 ? onColor : state == 10 ? new Color(0.95f, 0.65f, 0.15f) : lockedColor;
             _block ??= new MaterialPropertyBlock();
             cap.GetPropertyBlock(_block);

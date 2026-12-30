@@ -64,11 +64,16 @@ namespace Teleop.RobotHost.Tests.Live
             public PlaceOutcome Answer = PlaceOutcome.Applied;
             public byte StoppedBy;
             public bool Silent;
+
+            /// <summary>The answers to corrections are on their way and don't arrive.</summary>
+            public bool Hold;
+            private readonly Dictionary<byte, ObjectPose> _homes = new();
             public byte[] Sha = Array.Empty<byte>();
             private readonly Queue<(uint, PlaceOutcome, ObjectPose)> _placed = new();
             private readonly Queue<(uint, PlaceOutcome, byte, ObjectPose[])> _corrected = new();
             private long _state;
             private bool _fresh;
+            private byte _revision; // of the one added thing
 
             public bool HasWorld => true;
             public ReadOnlySpan<byte> SceneSha256 => Sha;
@@ -83,6 +88,7 @@ namespace Teleop.RobotHost.Tests.Live
             public void Set(in ObjectPose pose)
             {
                 byte id = pose.Id;
+                _homes.TryAdd(id, Things.Find(t => t.Id == id));
                 Things[Things.FindIndex(t => t.Id == id)] = pose;
             }
 
@@ -90,6 +96,14 @@ namespace Teleop.RobotHost.Tests.Live
             {
                 Placed.Add((request, cause, pose));
                 if (pose.Id != 0) Set(pose);
+                else
+                {
+                    for (int i = 0; i < Things.Count; i++)
+                    {
+                        if (!Things[i].Parked && _homes.TryGetValue(Things[i].Id, out ObjectPose home)) Things[i] = home;
+                    }
+                }
+
                 _placed.Enqueue((request, PlaceOutcome.Applied, pose));
             }
 
@@ -115,7 +129,18 @@ namespace Teleop.RobotHost.Tests.Live
             {
                 Added.Add((request, revision, pose, sha256.ToArray(), path));
                 Assert.Equal(sha256.ToArray(), System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
-                if (Answer == PlaceOutcome.Applied) Things.Add(pose);
+                byte id = pose.Id;
+                int had = Things.FindIndex(t => t.Id == id);
+                if (had >= 0 && revision <= _revision)
+                {
+                    _corrected.Enqueue((request, PlaceOutcome.NotMovable, id, Array.Empty<ObjectPose>())); // as the bridge: it has that shape
+                    return true;
+                }
+
+                if (Answer == PlaceOutcome.Applied) _revision = revision;
+                if (Answer == PlaceOutcome.Applied && had < 0) Things.Add(pose);
+                else if (Answer == PlaceOutcome.Applied) Things[had] = pose; // its next shape
+                if (Silent) return true;
                 _corrected.Enqueue((request, Answer, 0, Answer == PlaceOutcome.Applied ? new[] { pose } : Array.Empty<ObjectPose>()));
                 return true;
             }
@@ -136,6 +161,7 @@ namespace Teleop.RobotHost.Tests.Live
                     byte flags = e.Cause == PlaceCause.TakeAway ? ObjectPose.FlagParked : (byte)0;
                     var at = new ObjectPose(e.Pose.Id, flags, e.Pose.X, e.Pose.Y, e.Pose.Z, e.Pose.Qw, e.Pose.Qx, e.Pose.Qy, e.Pose.Qz);
                     Set(at);
+                    if (e.Cause is PlaceCause.Correction or PlaceCause.BringBack) _homes[at.Id] = at;
                     stands.Add(at);
                 }
 
@@ -144,7 +170,8 @@ namespace Teleop.RobotHost.Tests.Live
 
             public bool TryTakeCorrected(out uint request, out PlaceOutcome outcome, out byte thing, Span<ObjectPose> stands, out int count)
             {
-                bool any = _corrected.TryDequeue(out (uint, PlaceOutcome, byte, ObjectPose[]? Stands) a);
+                (uint, PlaceOutcome, byte, ObjectPose[]? Stands) a = default;
+                bool any = !Hold && _corrected.TryDequeue(out a);
                 (request, outcome, thing, _) = a;
                 count = a.Stands?.Length ?? 0;
                 a.Stands.AsSpan().CopyTo(stands);
@@ -191,6 +218,9 @@ namespace Teleop.RobotHost.Tests.Live
                 _snap.ObserveOutcome(correction, outcome, nowTicks);
             }
 
+            public void ObserveArmMoved(long nowTicks) => _snap.ObserveArmMoved(nowTicks);
+            public void ObserveShape(byte id, long nowTicks) => _snap.ObserveShape(id, nowTicks);
+
             public void Reset(long nowTicks)
             {
                 Resets++;
@@ -210,7 +240,7 @@ namespace Teleop.RobotHost.Tests.Live
             public readonly LiveSceneHost Live;
             public long Now;
 
-            public Rig(ILiveReports reports, ISceneCorrector? corrector = null, bool any = false, long now = 0, int maxThings = 64)
+            public Rig(ILiveReports reports, ISceneCorrector? corrector = null, bool any = false, long now = 0, int maxThings = 64, OwnChanges own = OwnChanges.SetBackToReal)
             {
                 Now = now;
                 Sim.Sha = Scan.Sha256;
@@ -218,7 +248,7 @@ namespace Teleop.RobotHost.Tests.Live
                 World = new WorldHost(Scan.Scene, Scan.Sha256, Sim, Tps, 0, _ => { });
                 Live = new LiveSceneHost(World, Scan, Sim, corrector ?? Registries.SceneCorrectors["snap"](SceneCorrectorConfig.Default(Tps, 64)), reports, new LiveSceneOptions
                 {
-                    TicksPerSecond = Tps, Corrector = "test", AnyScan = any, StartAfterSeconds = 0.5, MaxThings = maxThings,
+                    TicksPerSecond = Tps, Corrector = "test", AnyScan = any, StartAfterSeconds = 0.5, MaxThings = maxThings, OwnChanges = own,
                     Record = (file, line) => Files[file].Add(line), Starts = Starts.Add, Log = Log.Add,
                 });
             }
@@ -369,17 +399,169 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Single(rig.Sim.Placed);
         }
 
-        [Fact]
-        public void AHandAndACorrection_NeverCross()
+        /// <summary>The corrector of practice or of running beside the robot, and 6 s of reports: the crate stands 5 cm from its place from the sixth on.</summary>
+        private Rig AtRest(OwnChanges own, Func<int, string>? things = null, string news = "", int reports = 60)
         {
-            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, Thing("crate", "moved", Shift(0.05)))), Tps));
-            rig.Sim.Silent = true;
-            rig.Run(600, motionOff: true);
+            things ??= i => Thing("crate", i < 5 ? "there" : "moved", Shift(i < 5 ? 0 : 0.05));
+            string[] lines = Enumerable.Range(0, reports).Select(i => Report(i, 200 * i, things(i), news: news)).ToArray();
+            return new Rig(new LiveReportFile(Write(lines), Tps), Registries.SceneCorrectors["at-rest"](SceneCorrectorConfig.Default(Tps, 64, own)), own: own);
+        }
+
+        private static void RunUntilCorrected(Rig rig)
+        {
+            for (int i = 0; i < 200 && rig.Sim.Corrected.Count == 0; i++) rig.Run(30, motionOff: true);
+            Assert.Single(rig.Sim.Corrected);
+        }
+
+        private static ObjectPose Beside(ObjectPose p, float x) => new ObjectPose(p.Id, 0, p.X + x, p.Y, p.Z, p.Qw, p.Qx, p.Qy, p.Qz);
+
+        [Theory]
+        [InlineData(true)] // the hand's move goes out while the correction's answer is on its way
+        [InlineData(false)] // the answer is there, but no state has shown it
+        public void AHandDuringACorrection_GoesAtOnce_AndStands(bool before)
+        {
+            Rig rig = AtRest(OwnChanges.KeepUntilRealMoves);
+            rig.Sim.Hold = true;
+            RunUntilCorrected(rig);
             Assert.True(rig.Live.IsCorrecting(Crate));
-            rig.World.HandleEdit(WorldEditOp.Move, 1, rig.Home(Crate), true, rig.Now);
-            Assert.Empty(rig.Sim.Placed); // refused: the correction of it is under way
-            rig.World.HandleEdit(WorldEditOp.Move, 2, rig.Home(Crane), true, rig.Now);
-            Assert.Single(rig.Sim.Placed);
+            rig.Sim.Hold = before;
+            if (!before) rig.Live.Tick(rig.Now);
+            ObjectPose there = Beside(rig.Home(Crate), 0.2f);
+            rig.World.HandleEdit(WorldEditOp.Move, 1, there, true, rig.Now);
+            Assert.Equal((PlaceCause.Headset, there.X), (Assert.Single(rig.Sim.Placed).Cause, rig.Sim.Things[0].X));
+            rig.Run(60, motionOff: true);
+            rig.Sim.Hold = false;
+            rig.Run(5000, motionOff: true);
+            Assert.Single(rig.Sim.Corrected);
+            Assert.Equal(there.X, rig.Sim.Things[0].X);
+            Assert.All(rig.Told(), t => Assert.All(t.Things, c => Assert.Equal(0, c.Counter)));
+        }
+
+        [Theory]
+        [InlineData(OwnChanges.KeepUntilRealMoves, 0)]
+        [InlineData(OwnChanges.SetBackToReal, 1)]
+        public void WhatAHandMoved_StaysInPractice_AndIsSetBackBesideTheRobot_AndTheSessionSaysWhichHeld(OwnChanges own, int corrections)
+        {
+            Rig rig = AtRest(own, _ => Thing("crate", "there", Shift(0)));
+            rig.Run(1500, motionOff: true);
+            rig.World.HandleEdit(WorldEditOp.Move, 1, Beside(rig.Home(Crate), 0.2f), true, rig.Now);
+            rig.Run(6000, motionOff: true);
+            Assert.Equal(corrections, rig.Sim.Corrected.Count);
+            Assert.Equal(rig.Home(Crate).X + (corrections == 0 ? 0.2f : 0f), rig.Sim.Things[0].X, 4);
+            string word = own == OwnChanges.SetBackToReal ? "set-back-to-real" : "keep-until-real-moves";
+            Assert.All(rig.Files[LiveSceneHost.ReportsFile].Select(l => JsonDocument.Parse(l).RootElement).Concat(rig.Decisions),
+                l => Assert.Equal(word, l.GetProperty("own_changes").GetString()));
+            Assert.Contains(rig.Log, l => l.Contains(word, StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void Reset_PutsEverythingWhereTheRealThingWasLastKnownToBe_AndNothingIsSetAgain()
+        {
+            Rig rig = AtRest(OwnChanges.KeepUntilRealMoves, i => Thing("crate", i < 5 ? "there" : "moved", Shift(i < 5 ? 0 : 0.05)) + ","
+                + (i < 5 ? Thing("crane", "there", Shift(0)) : Thing("crane", "gone", null)), New(4), reports: 120);
+            rig.Run(8000, motionOff: true);
+            int asked = rig.Sim.Corrected.Count, crane = rig.Sim.Things.FindIndex(t => t.Id == Crane);
+            Assert.True(rig.Sim.Things[crane].Parked);
+            ObjectPose added = rig.Sim.Things[^1];
+            Assert.Equal((200, false), (added.Id, added.Parked));
+            rig.World.HandleEdit(WorldEditOp.Move, 1, Beside(rig.Home(Crate), 0.2f), true, rig.Now);
+            rig.Run(300, motionOff: true);
+            rig.Sim.Set(Beside(added, 0.1f)); // the arm pushed it
+            rig.Run(300, motionOff: true);
+            rig.World.HandleEdit(WorldEditOp.ResetLayout, 2, default, false, rig.Now);
+            for (int i = 0; i < 2; i++)
+            {
+                Assert.Equal(rig.Home(Crate).X + 0.05f, rig.Sim.Things[0].X, 4);
+                Assert.True(rig.Sim.Things[crane].Parked);
+                Assert.Equal((added.X, false), (rig.Sim.Things[^1].X, rig.Sim.Things[^1].Parked));
+                rig.Run(6000);
+            }
+
+            Assert.Equal((asked, 1), (rig.Sim.Corrected.Count, rig.Sim.Added.Count));
+        }
+
+        [Fact]
+        public void AResetDuringACorrection_LeavesNothingToLandAfterIt()
+        {
+            Rig rig = AtRest(OwnChanges.KeepUntilRealMoves);
+            rig.Sim.Hold = true;
+            RunUntilCorrected(rig);
+            rig.World.HandleEdit(WorldEditOp.ResetLayout, 1, default, false, rig.Now);
+            Assert.Single(rig.Sim.Placed); // at once
+            rig.Run(60);
+            Assert.False(rig.Live.IsCorrecting(Crate));
+            Assert.Equal("the table was reset", Assert.Single(rig.Decisions).GetProperty("why").GetString());
+            rig.Sim.Hold = false;
+            rig.Run(6000);
+            Assert.Single(rig.Sim.Corrected);
+            Assert.Equal(rig.Home(Crate).X + 0.05f, rig.Sim.Things[0].X, 4); // the simulation did it before the reset, so it is the crate's home
+        }
+
+        /// <summary>Decides what it is given, once, and counts what it is told.</summary>
+        private sealed class Given : ISceneCorrector
+        {
+            public SceneCorrection[] Next = Array.Empty<SceneCorrection>();
+            public readonly List<CorrectionOutcome> Outcomes = new();
+            public readonly List<byte> Shapes = new();
+            public int ArmMoved;
+
+            public void ObserveCopy(long sensedTicks, ReadOnlySpan<CopyThing> things) { }
+            public void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things, ReadOnlySpan<Pose> otherPoses, ReadOnlySpan<byte> couldBe) { }
+            public void ObserveOutcome(in SceneCorrection correction, CorrectionOutcome outcome, long nowTicks) => Outcomes.Add(outcome);
+            public void ObserveArmMoved(long nowTicks) => ArmMoved++;
+            public void ObserveShape(byte id, long nowTicks) => Shapes.Add(id);
+            public void Reset(long nowTicks) { }
+
+            public bool TryDecide(long nowTicks, Span<SceneCorrection> output, out int count)
+            {
+                Next.CopyTo(output);
+                count = Next.Length;
+                Next = Array.Empty<SceneCorrection>();
+                return count > 0;
+            }
+        }
+
+        [Fact]
+        public void WhatOnlyGoesAlong_HasItsOwnCause_AndANewThingWaitsForTheReset()
+        {
+            var corrector = new Given();
+            var rig = new Rig(new Lines(), corrector);
+            rig.Run(90);
+            ObjectPose crate = rig.Home(Crate), crane = rig.Home(Crane);
+            static Pose At(ObjectPose p) => new Pose(new System.Numerics.Vector3(p.X, p.Y, p.Z), System.Numerics.Quaternion.Identity);
+            corrector.Next = new[]
+            {
+                new SceneCorrection(Crate, SceneCorrectionKind.Place, SceneCorrectionReason.SeenElsewhere, 1, 1, At(crate)),
+                new SceneCorrection(Crane, SceneCorrectionKind.Place, SceneCorrectionReason.KeptAlong, 1, 1, At(crane)),
+            };
+            rig.Run(60);
+            Assert.Equal(new[] { PlaceCause.Correction, PlaceCause.KeptAlong }, Assert.Single(rig.Sim.Corrected).Entries.Select(e => e.Cause));
+
+            rig.World.HandleEdit(WorldEditOp.ResetLayout, 1, default, false, rig.Now);
+            corrector.Next = new[] { new SceneCorrection(200, SceneCorrectionKind.Add, SceneCorrectionReason.SeenNew, 2, 2, At(crate)) };
+            rig.Live.OnState(rig.Now, rig.Now, 99, rig.Sim.Things.ToArray(), null); // before the reset's answer
+            Assert.Empty(rig.Sim.Added);
+            Assert.Equal(CorrectionOutcome.Busy, corrector.Outcomes[^1]);
+        }
+
+        [Fact]
+        public void TheCorrectorHears_WhenTheArmHasMoved_AndWhenAShapeHasCome()
+        {
+            var corrector = new Given();
+            string there = Thing("crate", "there", Shift(0));
+            var rig = new Rig(new LiveReportFile(Write(Report(0, 0, there, news: New(1)), Report(1, 200, there, news: New(1)), Report(2, 400, there, news: New(1))), Tps), corrector);
+            rig.Run(1500);
+            Assert.Equal(new byte[] { 200 }, corrector.Shapes);
+
+            void Arm(double seconds, float joint) => rig.Live.OnArm((long)(seconds * Tps), new[] { new JointSample(1, joint, true), new JointSample(2, 0.5f, true) });
+            Arm(1, 0f); // the first measurement
+            Arm(3, 0.05f);
+            Assert.Equal(1, corrector.ArmMoved);
+            Arm(4, 0.2f);
+            Arm(4.5, 0.6f); // at most once a second
+            Assert.Equal(2, corrector.ArmMoved);
+            Arm(5.1, 0.6f);
+            Assert.Equal(3, corrector.ArmMoved);
         }
 
         [Fact]
@@ -471,7 +653,7 @@ namespace Teleop.RobotHost.Tests.Live
             Rig rig = FromFile(Enumerable.Range(0, 12).Select(i => Report(i, 200 * i, there, news: New(1))).ToArray());
             rig.Run(1200);
             ObjectPose at = rig.Sim.Things[^1];
-            rig.Sim.Set(new ObjectPose(at.Id, ObjectPose.FlagParked, at.X, at.Y, at.Z, at.Qw, at.Qx, at.Qy, at.Qz)); // as a RESET leaves it
+            rig.Sim.Set(new ObjectPose(at.Id, ObjectPose.FlagParked, at.X, at.Y, at.Z, at.Qw, at.Qx, at.Qy, at.Qz)); // as the simulation may have it after a restart
             rig.Live.OnReset(rig.Now);
             rig.Run(1500);
             Assert.Single(rig.Sim.Added);
@@ -527,14 +709,106 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Equal(new[] { false, true }, Listed(rig)[^1].Parts.Select(p => p.Present));
         }
 
-        [Fact]
-        public void AFinishedShape_IsSaidNotToBeExchangedYet()
+        /// <summary>A finished box beside the report file, from (0.1, 0, 0) on as <see cref="New"/>'s first; returns how a report names it.</summary>
+        private string FinishedBox(float x, float y, float z, out Vector3 middle)
         {
-            string there = Thing("crate", "there", Shift(0)), built = New(1, ",\"built\":{\"file\":\"new-1.tscan\",\"sha256\":\"" + new string('a', 64) + "\"}");
-            Rig rig = FromFile(Report(0, 0, there, news: New(1)), Report(1, 200, there, news: built), Report(2, 400, there, news: built));
+            NewThingFile file = NewThingFile.Rough("new1_p0", Enumerable.Range(0, 8).Select(i => new Vector3(0.1f + x * (i & 1), y * (i >> 1 & 1), z * (i >> 2))).ToArray(), 1);
+            File.WriteAllBytes(Path.Combine(_dir, "new1_p0.tscan"), file.Bytes);
+            middle = file.Middle;
+            return Built(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes)).ToLowerInvariant());
+        }
+
+        // As the live scan writes it: gone from "new", at the end of "things".
+        private static string Built(string sha, string part = "new1_p0", int id = 1) =>
+            Thing(part, "there", Shift(0))[..^1] + $",\"new_id\":{id},\"built\":{{\"file\":\"{part}.tscan\",\"sha256\":\"{sha}\"}}}}";
+
+        private Rig Finishing(string finished, int reports = 25)
+        {
+            string there = Thing("crate", "there", Shift(0));
+            return FromFile(Enumerable.Range(0, reports).Select(i => i < 5 ? Report(i, 200 * i, there, news: New(1)) : Report(i, 200 * i, there + "," + finished)).ToArray());
+        }
+
+        private static void Near(Vector3 want, ObjectPose got) =>
+            Assert.InRange(Vector3.Distance(want, new Vector3(got.X, got.Y, got.Z)), 0f, 0.001f);
+
+        [Theory]
+        [InlineData(0.06f, 0.04f, 0.05f)] // the rough shape's own size: nothing may move at all
+        [InlineData(0.07f, 0.05f, 0.09f)] // what the first pictures did not show: the foot stays, the middle is the finished shape's
+        public void AFinishedShape_TakesTheRoughOnesPlace_AndNothingJumps(float x, float y, float z)
+        {
+            string finished = FinishedBox(x, y, z, out Vector3 middle);
+            Rig rig = Finishing(finished);
+            rig.Run(6000);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Equal(new[] { (200, 1), (200, 2) }, rig.Sim.Added.Select(a => ((int)a.Pose.Id, (int)a.Revision)));
+            Near(new Vector3(0.13f, 0.02f, 0.025f), rig.Sim.Added[0].Pose);
+            Near(middle, rig.Sim.Added[1].Pose);
+            Near(middle, rig.Sim.Things[^1]); // and the reports that follow don't move it again
+            Assert.DoesNotContain(rig.Sim.Corrected, c => c.Entries.Any(e => e.Pose.Id == 200));
+            Assert.Equal(new byte[] { 1, 2 }, Listed(rig).Select(l => l.Parts[0].Revision).Distinct());
+            Assert.NotNull(rig.Live.FileOf(Listed(rig)[^1].Parts[0].Key));
+        }
+
+        [Fact]
+        public void AFinishedShape_StandsWhereTheThingIsInTheSimulationByThen()
+        {
+            string finished = FinishedBox(0.06f, 0.04f, 0.09f, out Vector3 middle);
+            Rig rig = Finishing(finished, 6); // the last report is the one that names it
+            rig.Run(1200);
+            ObjectPose at = Assert.Single(rig.Sim.Added).Pose;
+            rig.Sim.Answer = PlaceOutcome.ArmTouching;
             rig.Run(1500);
+            Assert.InRange(rig.Sim.Added.Count, 2, 3); // asked once a second
+            rig.Sim.Answer = PlaceOutcome.Applied;
+            rig.Sim.Set(new ObjectPose(200, 0, at.X + 0.05f, at.Y, at.Z, at.Qw, at.Qx, at.Qy, at.Qz)); // the arm has pushed it
+            rig.Run(1500);
+            Assert.Equal(2, rig.Sim.Added[^1].Revision); // refused, the revision was never used
+            Near(middle + new Vector3(0.05f, 0, 0), rig.Sim.Added[^1].Pose);
+            Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void AFinishedShapeWhoseAnswerWasLost_IsNotShiftedTwice()
+        {
+            Rig rig = Finishing(FinishedBox(0.06f, 0.04f, 0.09f, out Vector3 middle), 60);
+            rig.Run(1000);
+            Assert.Single(rig.Sim.Added);
+            rig.Sim.Silent = true;
+            for (int i = 0; i < 40 && rig.Sim.Added.Count < 2; i++) rig.Run(100);
+            rig.Sim.Silent = false;
+            rig.Run(8000);
+            Assert.True(rig.Sim.Added.Count >= 3, "it was not asked again");
+            Assert.All(rig.Sim.Added.Skip(1), a => Assert.Equal(2, a.Revision));
+            Near(middle, rig.Sim.Things[^1]);
+            Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void AFinishedShapeThatCannotBeUsed_LeavesTheRoughOne_AndThatIsSaidOnce()
+        {
+            FinishedBox(0.06f, 0.04f, 0.05f, out _);
+            Rig rig = Finishing(Built(new string('a', 64)));
+            rig.Run(6000);
             Assert.Single(rig.Sim.Added);
             Assert.Single(rig.Log, l => l.Contains("the rough one stays", StringComparison.Ordinal));
+
+            rig = Finishing(FinishedBox(0.06f, 0.04f, 0.09f, out _), 60);
+            rig.Run(1200);
+            rig.Sim.Answer = PlaceOutcome.OverlapsObject;
+            rig.Run(11000);
+            Assert.Equal(1 + 5, rig.Sim.Added.Count);
+            Assert.Equal((byte)1, Listed(rig)[^1].Parts[0].Revision);
+        }
+
+        [Fact]
+        public void TwoFinishedThingsThatWereOneNewOne_DoNotSpoilTheReports()
+        {
+            string finished = FinishedBox(0.03f, 0.04f, 0.05f, out Vector3 middle) + "," + Built(new string('b', 64), "new1_p1", 2);
+            Rig rig = Finishing(finished);
+            rig.Run(6000);
+            Assert.Equal((25L, 0L), (rig.Live.Reports, rig.Live.BadLines));
+            Near(middle, rig.Sim.Added[^1].Pose);
+            Assert.Single(rig.Log, l => l.Contains("is left out", StringComparison.Ordinal));
         }
 
         [Fact]
@@ -639,12 +913,16 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Null(error);
             Assert.Equal(("/tmp/l", "snap", 2.0, 500.0, false), (a!.Value.LiveReports, a.Value.Corrector, a.Value.LiveStartAfterSeconds, a.Value.CommandDelayMs, a.Value.LiveAnyScan));
             Assert.Null(Args(out _, true)!.Value.LiveReports);
+            Assert.Equal(OwnChanges.KeepUntilRealMoves, a.Value.OwnChanges);
+            Assert.Equal(OwnChanges.SetBackToReal, Args(out _, true, "--live-reports", "/tmp/l", "--own-changes", "set-back-to-real")!.Value.OwnChanges);
 
             foreach ((bool scan, string says, string[] extra) in new[]
             {
                 (false, "--scan", new[] { "--live-reports", "/tmp/l", "--corrector", "snap" }),
                 (true, "snap", new[] { "--live-reports", "/tmp/l", "--corrector", "best" }),
                 (true, "need --live-reports", new[] { "--corrector", "snap" }),
+                (true, "need --live-reports", new[] { "--own-changes", "set-back-to-real" }),
+                (true, "set-back-to-real, not 'mine'", new[] { "--live-reports", "/tmp/l", "--own-changes", "mine" }),
                 (true, "recorded file only", new[] { "--live-reports", "unix:/tmp/l", "--corrector", "snap", "--live-scan-sha", "any" }),
                 (true, "'any'", new[] { "--live-reports", "/tmp/l", "--corrector", "snap", "--live-scan-sha", "abc" }),
                 (true, "negative", new[] { "--live-reports", "/tmp/l", "--corrector", "snap", "--command-delay-ms", "-1" }),

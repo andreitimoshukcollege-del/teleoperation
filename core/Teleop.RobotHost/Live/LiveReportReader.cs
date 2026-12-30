@@ -47,8 +47,9 @@ namespace Teleop.RobotHost.Live
 
     public sealed class LiveReport
     {
-        public LiveReport(in SceneReport report, ReportedThing[] things, Pose[] otherPoses, byte[] couldBe, LiveNewThing[]? newThings = null)
+        public LiveReport(in SceneReport report, ReportedThing[] things, Pose[] otherPoses, byte[] couldBe, LiveNewThing[]? newThings = null, LiveNewThing[]? finished = null)
         {
+            Finished = finished ?? Array.Empty<LiveNewThing>();
             New = newThings ?? Array.Empty<LiveNewThing>();
             Report = report;
             Things = things;
@@ -60,6 +61,12 @@ namespace Teleop.RobotHost.Live
         public ReportedThing[] Things { get; }
         public Pose[] OtherPoses { get; }
         public byte[] CouldBe { get; }
+
+        /// <summary>
+        /// The new things whose finished file this report names, wherever it lists them: the live scan moves one from "new" to the end of
+        /// "things" with it. The file's mesh is in base_link as the thing stood when it was finished, and so is <see cref="LiveNewThing.Home"/>.
+        /// </summary>
+        public LiveNewThing[] Finished { get; }
         public LiveNewThing[] New { get; }
     }
 
@@ -101,6 +108,12 @@ namespace Teleop.RobotHost.Live
 
         /// <summary>New things that got no number any more: their reports are left out.</summary>
         public int LeftOut { get; private set; }
+
+        /// <summary>
+        /// Entries of finished new things that were never listed as new: the live scan made two parts of what it had shown as one. Such an
+        /// entry is left out; the rest of its report counts.
+        /// </summary>
+        public int Unlisted { get; private set; }
 
         /// <summary>The parts of a decoded scan, numbered as ScanWorldFile numbers them.</summary>
         public static LiveScanPart[] Parts(ReconScan scan)
@@ -159,8 +172,9 @@ namespace Teleop.RobotHost.Live
             bool person = Get(root, "person").GetBoolean();
 
             var newThings = new Dictionary<int, (byte Id, Vector3 Home, bool Built)>(_new);
-            int next = NextNewNumber, leftOut = LeftOut;
+            int next = NextNewNumber, leftOut = LeftOut, unlisted = Unlisted;
             var news = new List<LiveNewThing>();
+            var finished = new List<LiveNewThing>();
             var things = new List<ReportedThing>();
             var others = new List<Pose>();
             var couldBe = new List<byte>();
@@ -208,6 +222,7 @@ namespace Teleop.RobotHost.Live
                 newThings[newId] = (id, home, before.Built || file != null);
                 if (id == 0) continue;
                 news.Add(new LiveNewThing { Id = id, Place = place, Home = home, Hull = hull.ToArray(), BuiltFile = file, BuiltSha256 = sha });
+                if (file != null) finished.Add(news[^1]);
                 int start = couldBe.Count;
                 if (entry.TryGetProperty("could_be", out JsonElement names))
                 {
@@ -236,9 +251,19 @@ namespace Teleop.RobotHost.Live
                 Vector3 home;
                 if (entry.TryGetProperty("new_id", out JsonElement n) && n.ValueKind != JsonValueKind.Null)
                 {
-                    if (!newThings.TryGetValue(n.GetInt32(), out var known)) throw new FormatException($"{name}: new thing {n.GetInt32()} was never listed under 'new'");
+                    if (!newThings.TryGetValue(n.GetInt32(), out var known))
+                    {
+                        unlisted++;
+                        continue;
+                    }
+
                     (id, home, _) = known;
                     if (id == 0) continue;
+                    if (entry.TryGetProperty("built", out JsonElement built) && built.ValueKind == JsonValueKind.Object)
+                    {
+                        finished.Add(new LiveNewThing { Id = id, Place = home, Home = home, BuiltFile = Get(built, "file").GetString(), BuiltSha256 = Get(built, "sha256").GetString() });
+                    }
+
                     if (state == ReportedThingState.There || state == ReportedThingState.Moved) state = ReportedThingState.New;
                 }
                 else
@@ -282,7 +307,8 @@ namespace Teleop.RobotHost.Live
             _new = newThings;
             NextNewNumber = next;
             LeftOut = leftOut;
-            return new LiveReport(new SceneReport(number, picture, arrived, person), things.ToArray(), others.ToArray(), couldBe.ToArray(), news.ToArray());
+            Unlisted = unlisted;
+            return new LiveReport(new SceneReport(number, picture, arrived, person), things.ToArray(), others.ToArray(), couldBe.ToArray(), news.ToArray(), finished.ToArray());
         }
 
         private LiveScanPart Part(string name) =>

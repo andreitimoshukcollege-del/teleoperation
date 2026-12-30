@@ -182,8 +182,10 @@ def summary(out, names, faults):
         text.append(f"  untouched things moved at most {far:.3f} mm (id {which})" + ("" if far <= 0.1 else "  FAULT: more than 0.1 mm"))
         done = lines(os.path.join(session, "corrections.jsonl")) if os.path.exists(os.path.join(session, "corrections.jsonl")) else []
         last = {t["part"]: t["state"] for t in good[-1]["things"]} if good else {}
+        said_new = f"new in {sum(bool(g.get('new')) for g in good)} of {len(good)} reports"
         for r in rows.get(n, []):
-            mine = [c for c in done if c["part"] == r["thing"]]
+            new = r["truth"] == "new"  # its true name is not the one the simulation gives it: every new thing's answers are shown
+            mine = [c for c in done if (c["part"].startswith("new thing") if new else c["part"] == r["thing"])]
             no = {}
             for c in mine:
                 if c["outcome"] != "Applied":
@@ -193,7 +195,7 @@ def summary(out, names, faults):
                 continue
             v = lambda k: r[k] or "-"
             text.append(f"  {r['thing']:<20} {r['truth']:<10} {r['outcome']:<8} off {v('thing_position_error_mm')} mm {v('thing_rotation_error_deg')} deg | right after {v('change_notice_s')} s | "
-                        f"corrections {v('corrections')}, false {v('false_correction_count')} | the live scan's last word: {last.get(r['thing'], '-')} | refused {no or '-'}")
+                        f"corrections {v('corrections')}, false {v('false_correction_count')} | the live scan's last word: {said_new if new else last.get(r['thing'], '-')} | refused {no or '-'}")
     changed = lambda n: [r for r in rows.get(n, []) if r["truth"] in ("moved", "taken_away", "new")]
     for title, some in (("with starts", [n for n in names if not n.endswith("-without")]), ("without", [n for n in names if n.endswith("-without")])):
         if some:
@@ -240,6 +242,8 @@ def main():
         print(f"{name}: {wrong or 'played'}, {time.monotonic() - began:.0f} s", flush=True)
         if wrong:
             faults.append(f"{name}: {wrong}")
+    if not names:
+        faults.append("no table was named")             # a run of nothing is not a pass
     faults += score(out, names, a.corrector)
     print(summary(out, names, faults), flush=True)
     shutil.rmtree(os.path.join(out, "work"))

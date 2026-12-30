@@ -139,8 +139,7 @@ def trimmed(got):
 def lying(s, got, most, say=None):
     """(V, F) of a round body with a thin end that lies on what s stands on, both parts on one axis, from the outline that
     the wholes agree on at the height of that axis; None where they agree on no such outline, or what was measured of s is
-    not as high as the body is wide."""
-    got = trimmed(got)
+    not as high as the body is wide. got: trimmed."""
     (n, d), (u, v_) = s.plane, plane_basis(s.plane[0])
     q = np.stack([s.P[s.core] @ u, s.P[s.core] @ v_], 1)
     A, B = np.meshgrid(*[np.arange(a - FAR, b + FAR, CELL / 2) for a, b in zip(q.min(0), q.max(0))], indexing="ij")
@@ -173,6 +172,8 @@ def lying(s, got, most, say=None):
         up, across, along = np.abs([look @ n, look @ (-axis[1] * u + axis[0] * v_), look @ (axis[0] * u + axis[1] * v_)])
         full = np.percentile(wide, 90)
         r = float(full * np.quantile(up / np.hypot(up, across), most)) / 2
+        if abs(2 * r - s.height) > 3 * ROUND:       # no hope: most things end here
+            break
     axis /= np.linalg.norm(axis)
     k = max(len(wide) // 5, 1)
     if say:
@@ -202,11 +203,14 @@ def lying(s, got, most, say=None):
 
 def agree(mesh, got, over=np.median):
     """Median over the pictures of the overlap (IoU) of a mesh's outline with the whole."""
-    out = []
-    for v, w, _, hides in got:
-        m = (raster.render(np.asarray(mesh[0], np.float32), mesh[1], v["T"], v["K"], v["w"], v["h"])[1][0] >= 0).cpu().numpy() & ~hides
-        w = w & ~hides
-        out.append((m & w).sum() / max((m | w).sum(), 1))
+    out, alike = [], {}
+    for v, w, _, hides in got:                          # pictures of one camera's kind are drawn at once
+        alike.setdefault((v["K"].tobytes(), v["w"], v["h"]), []).append((v, w & ~hides, hides))
+    for (_, W, H), es in alike.items():
+        drawn = raster.render(np.asarray(mesh[0], np.float32), mesh[1], np.stack([v["T"] for v, *_ in es]), es[0][0]["K"], W, H)[1] >= 0
+        w, free = (torch.as_tensor(np.stack(m), device=drawn.device) for m in ([e[1] for e in es], [~e[2] for e in es]))
+        m = drawn & free
+        out += ((m & w).sum((1, 2)) / (m | w).sum((1, 2)).clamp(min=1)).tolist()
     return float(over(out))
 
 
@@ -228,9 +232,9 @@ def of_it(s, got):
     return n >= VIEWS and yes >= AGREE * n
 
 
-def place(s, got, taken=None, say=None):
+def place(s, got, slim, taken=None, say=None):
     """(points of the part on its plane, its height, the share of what the pictures hold that they agree on) or None. got:
-    [(view, whole, part, what hides it)]; taken: points -> where another thing stands."""
+    [(view, whole, part, what hides it)], slim: the same trimmed; taken: points -> where another thing stands."""
     (n, d), (u, v_) = s.plane, plane_basis(s.plane[0])
     core = s.P[s.core]
     c = np.median(core, 0)
@@ -245,7 +249,7 @@ def place(s, got, taken=None, say=None):
         free &= ~taken(X0)
     best, scores = None, []
     near_own = ndimage.binary_dilation(own, iterations=4)
-    votes = votes_of(X0, free, n, trimmed(got))
+    votes = votes_of(X0, free, n, slim)
     for h in np.arange(0, max(s.height, LOW) + STEP / 2, STEP):
         sees, yes, part = votes(h)
         on = (part >= 1) & (yes >= VIEWS) & (yes >= AGREE * sees)
@@ -446,15 +450,15 @@ def find(seeds, masks, views, sam, others, taken, log=print):
         beyond = [e for e in g if e[2].any()]
         if len(beyond) < VIEWS or _apart(s.P[s.core], g) < APART:
             continue
-        say, X = [], None
-        p = place(s, beyond, lambda X: taken(s, X), say.extend)
+        say, X, slim = [], None, trimmed(g)
+        p = place(s, beyond, [e for e in slim if e[2].any()], lambda X: taken(s, X), say.extend)
         text = f"    object_{s.id}: {len(beyond)} of {len(g)} pictures go on beyond its outline, agreement by height {say}"
         if p is not None:
             X, h, score = p
             yes, n = back(sam, X, beyond)
             text += f"; at {h * 1000:.0f} mm {len(X) * CELL ** 2 * 1e4:.1f} cm2, {yes} of {n} answer with the thing, {_apart(X, beyond):.2f} rad"
             X = X if n >= 2 and yes >= BACK * n and _apart(X, beyond) >= APART else None
-        body = max((b for m in MOST for b in [lying(s, g, m, say.append)] if b), key=lambda b: agree(b, g), default=None)
+        body = max((b for m in MOST for b in [lying(s, slim, m, say.append)] if b), key=lambda b: agree(b, g), default=None)
         log(text + f"; on one axis {say[-1]}: {'a thin part' if X is not None else 'no part'}{', or a round body lying' if body else ''}")
         if X is not None or body:
             out.append((s, X, body, g))

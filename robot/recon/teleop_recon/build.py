@@ -2383,7 +2383,8 @@ class Build:
             optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces, begun), lambda: None, self.warn)
             [f.cancel() for f in pieces.values()]
         fitpool.settle([f for fs, _ in last.values() for f in fs.values()])
-        self._optional("the thin parts' solids", self.join_thin)
+        with self.T("thin parts' solids"):
+            self._optional("the thin parts' solids", self.join_thin)
 
     def fit_last(self, s, r, *inputs):
         """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""

@@ -48,7 +48,8 @@ The same command starts the live scan too. It goes on looking at the real table,
 It has run with recordings of made-up tables only: **never with a headset, and never with the robot's own cameras.**
 
 **Needed once:** the scan build's Python on the lab's machine (`just recon-setup gpu`). If yours lives elsewhere, put
-`RECON_GPU_ENV=<file to source>` before the command, as for `just recon-scan`.
+`RECON_GPU_ENV=<file to source>` before the command, as for `just recon-scan`; write it from the home folder there, without `~/`, which this PC's
+shell would turn into its own.
 
 **With recordings** (to see that it works; no robot). `from` is the run folder that made the scan, `after` a still of the same table
 after something was moved. Both are folders on the lab's machine; without a `/` at the start they are counted from the home folder there:

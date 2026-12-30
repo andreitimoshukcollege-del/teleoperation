@@ -5,6 +5,8 @@
                      [--generator $(git rev-parse --short HEAD)] [--as-measured] [--part 1/3]
     scan_set.py gaps <description.json>            can it stand like this, how near the arm comes to each object, how low where
 
+    scan_set.py move practice-65 [...] --count 2 --seed 2912     the same tables after things were moved (``scan_sets/moves.py``)
+
 ``make`` writes <out>/<set>/<scene>/ (rec/, takes/, calib.json, truth/, look/) and refuses a scene that is there already,
 one in which something sinks into something, floats or would fall (--as-measured, for a copy of a real table: only says so),
 and one in which the arm comes within 10 mm of an object. --perfect: no errors told, no sensor errors (to check the geometry).
@@ -24,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 
-from scan_sets import arm_dcw, colour, compose, errors as errors_mod, evening, femto, mixed, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
+from scan_sets import arm_dcw, colour, compose, errors as errors_mod, evening, femto, mixed, moves, rig as rig_mod, scene, sensors, timeline, truth, writer  # noqa: E402
 
 SEEDS = {"still": 100000, "sweep2": 200000, "sweep3": 300000}       # added to a picture's number: no two recordings share their noise
 IR_EVERY = 5                                # femto_record keeps every 5th infrared picture
@@ -68,9 +70,15 @@ def _fine(key, k, last={}):
     return last["fine"]
 
 
+def _frame(key, k):
+    """What a depth picture's noise is drawn by; a later recording of the same table has its own."""
+    k += SEEDS.get(key[0], 0)
+    return f"{J['again']}{k}" if J["again"] else k
+
+
 def _picture(key, k):
     cam, L = _cast(key, k)
-    seed, name = J["seed"], f"{key[0]} {cam.name}"
+    seed, name = J["seed"], f"{J['again']}{key[0]} {cam.name}"
     r = sensors.frame_rng(seed, name, k)
     if cam.name.endswith("color"):
         s = J["stream"][key]
@@ -96,10 +104,10 @@ def _picture(key, k):
         if "arm_own" not in J:
             J["arm_own"] = arm_dcw.things(_world())
         T = rig_mod.camera_poses(cam, J["stream"][key].q[k])[0]
-        return sensors.arm_depth(L, cam, T, seed, k + SEEDS.get(key[0], 0), J["arm_own"])
+        return sensors.arm_depth(L, cam, T, seed, _frame(key, k), J["arm_own"])
     if "own" not in J:
         J["own"] = femto.things(_world(), seed)
-    a = (L, cam, seed, k + SEEDS.get(key[0], 0), _rays(cam.name), J["own"])
+    a = (L, cam, seed, _frame(key, k), _rays(cam.name), J["own"])
     if k % IR_EVERY == 0 and "writer" in J:
         J["writer"].put_ir(*key, k, sensors.femto_ir(*a))
     return sensors.femto_depth(*a)
@@ -124,6 +132,10 @@ def _job(job):
         return truth.sees(J["world"], cam, [(T, scene.link_poses(q)) for T, q in zip(rig_mod.camera_poses(cam, Q), Q)], P, N, _rays(name))
     if kind == "touch":
         return truth.touching([b for b in J["bodies"] if b.kind == "object"], a[0])
+    if kind == "before":
+        q = J["stream"]["still", "left_depth"].q[0]
+        was, seen = moves.before(J["d"]["again"]["base"], J["robot"], J["rig"], q)
+        return {n: b.T for n, b in was.items()}, seen
     if kind == "look":
         return _look(*a)
     raise ValueError(kind)
@@ -156,9 +168,11 @@ def _setup(a, path):
     c = d.get("cameras", {})
     rig = rig_mod.load_rig(c.get("places", "1220"), d.get("femto_mode", "nfov_unbinned"), c.get("move_mm", 0.0), c.get("turn_deg", 0.0), seed)
     rig = E.true_rig(rig)
-    streams = timeline.real_timeline(E, seed, d.get("sweep", "real-20261220"), arm_depth=not a.no_arm_depth, thin=a.thin)
+    again = f"{d['scene']} " if "again" in d else ""
+    whole = timeline.real_timeline(E, seed, d.get("sweep", "real-20261220"), arm_depth=not a.no_arm_depth, thin=a.thin, again=again)
+    streams = {k: s for k, s in whole.items() if k[0] == "still"} if again else whole
     J.clear()
-    J.update(d=d, seed=seed, errors=E, rig=rig, stream=streams, bodies=scene.build(d, seed), robot=scene.robot_bodies(rig, d.get("robot", {}).get("asset")), perfect=a.perfect,
+    J.update(d=d, seed=seed, errors=E, rig=rig, stream=streams, whole=whole, again=again, bodies=scene.build(d, seed), robot=scene.robot_bodies(rig, d.get("robot", {}).get("asset")), perfect=a.perfect,
              light={"lamp": [0.9, 0.9, 1.6], **d.get("light", {})})
     return d
 
@@ -201,7 +215,8 @@ def make(a, path):
         if not a.as_measured:
             raise SystemExit(1)
     os.makedirs(os.path.join(folder, "look"), exist_ok=part > 1)
-    J["writer"] = writer.Writer(folder, J["rig"], J["stream"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"))
+    J["writer"] = writer.Writer(folder, J["rig"], J["whole"], J["errors"], d.get("femto_mode", "nfov_unbinned"), d.get("sweep", "real-20261220"),
+                                only=["still"] if J["again"] else None)
     names = [b.name for b in J["bodies"] if b.kind == "object"]
     wires = {b.name: truth.cable_points(b) for b in J["bodies"] if b.info.get("kind") == "cable"}
     with mp.get_context("fork").Pool(a.procs) as pool:
@@ -227,8 +242,10 @@ def make(a, path):
             P, N = (np.vstack([v[i] for v in asked.values()]) for i in (0, 1))
             jobs = []
             for unit, cam, many in (("left", "left_depth", 48), ("right", "right_depth", 48), ("arm", "arm_color" if a.no_arm_depth else "arm_depth", 160)):
+                if not any(key[1] == cam for key in J["stream"]):
+                    continue                    # a still alone has no picture of the arm's
                 Q = np.vstack([s.q[np.unique(np.linspace(0, len(s.q) - 1, many if key[0] != "still" else 1).astype(int))]
-                               for key, s in J["stream"].items() if key[1] == cam])[::sum(key[1] == cam and key[0] != "still" for key in J["stream"])]
+                               for key, s in J["stream"].items() if key[1] == cam])[::max(1, sum(key[1] == cam and key[0] != "still" for key in J["stream"]))]
                 jobs += [(unit, ("sees", cam, q, P, N)) for q in np.array_split(Q, 4 if unit != "arm" else 8)]
             bits = np.zeros(len(P), np.uint8)
             for (unit, _), s in zip(jobs, pool.map(_job, [j for _, j in jobs], 1)):
@@ -236,18 +253,31 @@ def make(a, path):
             seen = dict(zip(asked, np.split(bits, np.cumsum([len(v[0]) for v in asked.values()])[:-1])))
             seen.update({n: np.bitwise_or.reduce(seen[n].reshape(-1, 8), axis=1) for n in wires})
         touch = pool.apply(_job, (("touch", {n: points[n][0] for n in names}),))
-        arm_c = next(k for k in J["stream"] if k[1] == "arm_color")
+        was = pool.apply(_job, (("before",),)) if J["again"] else None
+        arm_c = next((k for k in J["stream"] if k[1] == "arm_color"), None)
         pool.map(_job, [("look", os.path.join(folder, "look", f"{n}.jpg"), c, z) for n, c, z in
                         [(f"{r}-{s}", (r, f"{s}_color"), (r, f"{s}_depth")) for r in ("still", "sweep") if (r, "left_color") in J["stream"] for s in ("left", "right")]
-                        + [("sweep-arm", arm_c, ("sweep", "arm_depth"))]], 1)
+                        + ([("sweep-arm", arm_c, ("sweep", "arm_depth"))] if arm_c else [])], 1)
     J["writer"].close()
     models = dict.fromkeys(("femto", "wrist", "colour"), "exact") if a.perfect else {"femto": _model("femto.json"), "wrist": _model("arm-dcw.json"),
                                                                                      **{f"colour_{k}": _model(v) for k, v in colour.FILES.items()}}
     T = truth.write(os.path.join(folder, "truth"), d, J["bodies"], J["rig"], J["errors"], points, seen, touch, models, gaps, a.generator)
+    if was:
+        old = {b.name: b for b in scene.build(d["again"]["base"], pictures=False) if b.kind == "object"}
+        moves.write(os.path.join(folder, "truth"), d["again"], {b.name: b for b in J["bodies"] if b.kind == "object"}, old, was[1], {o["name"]: o["seen"] for o in T["objects"]})
     size = sum(os.path.getsize(os.path.join(p, f)) for p, _, fs in os.walk(folder) for f in fs)
     return {"scene": f"{d['set']}/{d['scene']}", "seconds": round(time.time() - t0, 1), "gaps_s": round(t1 - t0, 1), "pictures_s": round(t2 - t1, 1),
             "pictures": sum(len(s.t) for s in J["stream"].values()), "MB": round(size / 1e6, 1),
             "objects": {o["name"]: {"size_mm": o["size_mm"], "seen": o["seen"], "fair": o["fair"], "arm_gap_mm": o["arm_gap_mm"]} for o in T["objects"]}}
+
+
+def _parked(d):
+    """The true cameras, the robot and the joints of a table's still (for ``moves.draw``)."""
+    E = errors_mod.draw(d.get("errors", "1220"), int(d["seed"]))
+    c = d.get("cameras", {})
+    rig = E.true_rig(rig_mod.load_rig(c.get("places", "1220"), d.get("femto_mode", "nfov_unbinned"), c.get("move_mm", 0.0), c.get("turn_deg", 0.0), int(d["seed"])))
+    streams = timeline.real_timeline(E, int(d["seed"]), d.get("sweep", "real-20261220"), arm_depth=False)
+    return rig, scene.robot_bodies(rig, d.get("robot", {}).get("asset")), streams["still", "left_depth"].q[0]
 
 
 def gaps(a, path):
@@ -272,7 +302,7 @@ def gaps(a, path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=("make", "gaps", "mix"))
+    p.add_argument("command", choices=("make", "gaps", "mix", "move"))
     p.add_argument("scenes", nargs="+")
     p.add_argument("--out", default=os.environ.get("SETS", "."))
     p.add_argument("--name", default="")
@@ -282,10 +312,11 @@ def main():
     p.add_argument("--thin", type=int, default=1)
     p.add_argument("--part", default="1/1", help="2/3: the second third of the pictures, for a recording too long for one run; the last part writes the rest")
     p.add_argument("--as-measured", action="store_true", help="a copy of a real table: say what sinks or floats by a millimetre, and make it")
-    p.add_argument("--count", type=int, default=6, help="mix: how many tables, from the one named on")
+    p.add_argument("--count", type=int, default=6, help="mix: how many tables, from the one named on; move: how many recordings of each")
     p.add_argument("--seed", type=int, default=0, help="mix: the group's seed; each table's own stands in its description")
     p.add_argument("--evenings", action="store_true", help="mix: every table an evening of its own (evening.json), rich in print, plain or between, some with cables")
     p.add_argument("--flush", action="store_true", help="mix, twelve tables, with --evenings: nearly flush stacks of three, flush pairs and flat letters on some")
+    p.add_argument("--into", default="", help="mix, move: the folder for the descriptions, instead of scan_sets/scenes")
     p.add_argument("--generator", default="", help="the code's git hash, for truth.json, where there is no git")
     a = p.parse_args()
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan_sets", "scenes")
@@ -293,12 +324,18 @@ def main():
         if a.flush and not a.evenings:
             p.error("--flush goes with --evenings")
         for d in mixed.tables(a.scenes[0], a.count, a.seed, a.evenings, a.flush):
-            with open(os.path.join(here, d["scene"] + ".json"), "x", encoding="utf-8") as f:
+            with open(os.path.join(a.into or here, d["scene"] + ".json"), "x", encoding="utf-8") as f:
                 f.write(scene.as_text(d))
             print(d["scene"], d["femto_mode"], d["errors"], json.dumps(d["cameras"]), len(d["objects"]), "things")
         return
-    for s in a.scenes:
-        path = s if os.path.exists(s) else os.path.join(here, s if s.endswith(".json") else s + ".json")
+    paths = [s if os.path.exists(s) else os.path.join(here, s if s.endswith(".json") else s + ".json") for s in map(os.path.expandvars, a.scenes)]
+    if a.command == "move":
+        for d in moves.draw([scene.load(path) for path in paths], a.count, a.seed, _parked):
+            with open(os.path.join(a.into or here, d["scene"] + ".json"), "x", encoding="utf-8") as f:
+                f.write(moves.as_text(d))
+            print(d["scene"], ", ".join(c["what"] for c in d["changes"]), flush=True)
+        return
+    for path in paths:
         print("RESULT", json.dumps({"make": make, "gaps": gaps}[a.command](a, path)), flush=True)
 
 

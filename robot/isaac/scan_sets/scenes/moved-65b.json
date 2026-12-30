@@ -1,0 +1,10 @@
+{
+ "scene": "moved-65b",
+ "set": "moved",
+ "of": "practice-65",
+ "seed": 2912,
+ "changes": [
+  {"name": "board-1", "what": "new", "thing": {"name": "board-1", "asset": "made/box", "size_mm": [231.0, 153.0, 18.0], "at": [0.57807, 0.03764], "yaw_deg": 78.0, "look": {"kind": "wood", "colour": [0.46, 0.294, 0.226], "gloss": "matt", "round_mm": 3}}},
+  {"name": "pouch-1", "what": "taken away"}
+ ]
+}

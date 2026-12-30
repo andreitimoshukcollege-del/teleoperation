@@ -38,7 +38,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirekeep, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1035,6 +1035,7 @@ class Build:
             self.log(f"  {cf.name}: fused {used} of {n} depth frames (interference rule {rule})")
         self.tsdf.forget_view()
         self.median_steady = {}  # fixed camera id -> (h, w): share of the frames with depth there that agree with the median
+        self.median_spread = {}  # fixed camera id -> (h, w): one sigma of them there, NaN where few have depth (kept for the re-scans)
         for cid, (view, lst) in self.median_depth.items():
             Dn = torch.cat(lst)
             med_t = torch.nan_to_num(torch.nanmedian(Dn, 0).values, nan=0.0)
@@ -1042,6 +1043,8 @@ class Build:
             agree = ok & ((Dn - med_t[None]).abs() <= torch.clamp(STEADY_REL * med_t, min=STEADY_M)[None])
             self.median_steady[cid] = (agree.sum(0).float() / ok.sum(0).clamp(min=1).float()).cpu().numpy()
             self.median_depth[cid] = (view, med_t.cpu().numpy())
+            if self.pair_dir:
+                self.median_spread[cid] = kp.spread(Dn, ok)
             del Dn, ok, agree
         for cid, (view, lst) in self.held_depth.items():
             med = torch.nan_to_num(torch.nanmedian(torch.cat(lst), 0).values, nan=0.0).cpu().numpy()
@@ -1522,13 +1525,20 @@ class Build:
         if self.support is None:
             return
         tree = cKDTree(self.robot_points())
-        excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
-        self.robot_excl = excl
+        robot = excl = lambda P: tree.query(P, distance_upper_bound=0.03)[0] < 0.03
+        self.robot_excl, on_kept = excl, []
+        if self.kept is not None:                   # what is known to stand there is no new thing, but there can be one on it
+            on_kept = kp.on_top(self.kept, np.concatenate([self.V, self.low_weight_points()]), BOX_H[1], lambda P: robot(P) | self.kept.known(P))
+            on = cKDTree(np.concatenate([s.P for s in on_kept])) if on_kept else None
+            self.robot_excl = excl = lambda P: robot(P) | self.kept.known(P) | (on is not None and on.query(P, distance_upper_bound=0.015)[0] < 0.015)
+            self.view_list = self.views()           # its outlines keep the table's paint clean, with or without a new thing
         walls = []
         open_ = lambda P: np.any([surr.seen_past(P, v, D) for v, D in self.median_depth.values()] or [np.zeros(len(P), bool)], axis=0)
         self.seeds = ob.clusters(self.V, self.plane, excl, BOX_H[1], log=self.log, P_extra=self.low_weight_points(),
                                  P_depth=self.raw_points(0.004), walls=walls, open_fn=open_,
-                                 tables=getattr(self, "tables", ()))
+                                 tables=getattr(self, "tables", ())) + on_kept
+        for k, s in enumerate(self.seeds if on_kept else ()):
+            s.id = k
         if self.debug:
             self._debug_topdown(excl)
             np.savez_compressed(os.path.join(self.debug, "objects_input.npz"), V=self.V.astype(np.float32),
@@ -1683,7 +1693,7 @@ class Build:
             h = P @ n + d
             inb = (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
                   (h > h_min) & (h < BOX_H[1])
-            Ps.append(P[inb])
+            Ps.append(P[inb] if self.kept is None else P[inb][~self.kept.known(P[inb])])
         return np.concatenate(Ps) if Ps else None
 
     def split_touching(self, sam):
@@ -2071,6 +2081,8 @@ class Build:
                         ign = ign | (mask(e2) & ~m)
             # where the raw depth says this object is and the mask does not, the mask is not trusted either way (a sharp
             # one is: its border is finer than the depth's pixels)
+            if self.kept is not None:                       # a kept thing before this one hides it too, but for what it stands on
+                ign = ign | (self.kept.before(v, s) & ~m)
             seen = ign
             dq = self._depth_px(s, v) if e.get("sharp") is None else None
             if dq is not None:
@@ -2439,6 +2451,28 @@ class Build:
         self.warnings.append(f"[{name}] {text}")
 
     # ------------------------------------------------------------------------------------------------------ parts
+    def join_same(self, parts, dips):
+        """A part inside another one is the same thing (twice.py): it goes, and its outlines and what stood on it are the
+        other's. Changes parts and dips; the seeds stay as they are, for their faces are taken."""
+        for name, of, share in twice.find(parts):
+            i, k = (int(x.split("_")[1]) for x in (name, of))
+            self.log(f"[{name}] {share:.2f} of it lies inside {of}: the same thing, no part of its own")
+            under = next(p["meta"]["stands_on"] for p in parts if p["name"] == name)
+            parts[:] = [p for p in parts if p["name"] != name]
+            dips[:] = [x for x in dips if x[2] != name]
+            for p in parts:
+                if p["meta"]["stands_on"] == name:
+                    p["meta"]["stands_on"] = of if p["name"] != of else under if under != of else "support"
+            es = self.masks.setdefault(k, [])
+            for e in self.masks.pop(i, []):
+                o = next((o for o in es if o["view"] is e["view"]), None)
+                if o is None:
+                    es.append(e)
+                elif e["ok"] and o["ok"]:
+                    o["mask"], o["raw"] = o["mask"] | e["mask"], o["raw"] | e["raw"]
+                    if o.get("sharp") is not None:
+                        o["sharp"] = o["sharp"] | (e["mask"] if e.get("sharp") is None else e["sharp"])
+
     def parts_geometry(self):
         """[(part dict without texture)]: support, objects (shape or measured), the rest of the scene."""
         parts = []
@@ -2467,7 +2501,7 @@ class Build:
                 foots.append(s.footprint_fn(0.0))
             meta = dict(kind="object", seed_footprint_cm2=round(float(s.cells[0].sum() * s.grid ** 2 * 1e4), 1),
                         seed_height_cm=round(s.height * 100, 2), accepted=bool(r.get("accepted")),
-                        stands_on="support" if s.on is None else f"object_{s.on.id}", platform=bool(s.platform),
+                        stands_on="support" if s.on is None else getattr(s.on, "name", f"object_{s.on.id}"), platform=bool(s.platform),
                         why=r.get("why", ""), heldout=r.get("heldout", []),
                         sdf_med_mm=None if r.get("sdf_med_m") is None else round(r["sdf_med_m"] * 1000, 2),
                         thresholds=r.get("thresholds"), shape=r.get("describe"), masks=r.get("sil_views", 0),
@@ -2522,7 +2556,12 @@ class Build:
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (measured mesh)", V=V, F=F,
                                   cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
+        self._optional("the same thing twice", self.join_same, parts, dips)
         parts.sort(key=lambda p: int(p["name"].split("_")[1]))
+        kept = self.kept.parts if self.kept is not None else []     # they have their paint, and join the parts after texture()
+        if kept:
+            taken |= self.kept.near(fc, SHAPE_SKIN_M) & (hs > 0.003)[Fs].all(1)
+            foots += [t.seed.footprint_fn(0.0) for t in self.kept.things if t.part["meta"]["stands_on"] == "support"]
         if self.support is not None:
             for cid, (view, med) in (getattr(self, "median_depth", None) or {}).items():
                 vv, uu = np.nonzero(med > 0)
@@ -2562,7 +2601,7 @@ class Build:
                                   cls=ob_["cls"], texel=TEXEL["scene"], basis=None, meta=ob_["meta"],
                                   measured=ob_["measured"]))
         keep = ~taken
-        keep &= ~self.take_wires(fc, parts)     # the wires as the depth cameras saw them: their tubes stand there now
+        keep &= ~self.take_wires(fc, parts + kept)     # the wires as the depth cameras saw them: their tubes stand there now
         up = (0.0, 0.0, 1.0)
         if self.support is not None:
             band = scene_band(Vs, Fs, self.support.n, self.support.d)
@@ -2580,7 +2619,7 @@ class Build:
             self.log(f"  measured scene: {len(pst['planes'])} plane patches {[p['patch_m2'] for p in pst['planes']]} m2, "
                      f"walls dropped {[w['faces_m2'] for w in pst['walls_dropped']]} m2")
         if len(F):
-            seen = seen_faces([(p["V"], p["F"]) for p in parts] + [(V, F)], len(F), self.views())
+            seen = seen_faces([(p["V"], p["F"]) for p in parts + kept] + [(V, F)], len(F), self.views())
             if not seen.all():
                 V, F, used = submesh(V, F, seen)
                 cls = cls[used]
@@ -2598,9 +2637,40 @@ class Build:
                               cls=cls, texel=TEXEL["scene"], basis=None, meta=dict(kind="scene")))
         return parts
 
+    # ------------------------------------------------------------------------------------------------------ the scan before
+    def keep_path(self):
+        return kp.path_of(self.pair_dir, calib_io.sha256_file(self.calib_path))
+
+    def cameras_now(self, robot=False):
+        """What keep.py keeps and compares of the fixed cameras. robot: with the pixels where the robot stands, and those round it that aren't well behind it."""
+        out = {}
+        for cid, (view, med) in self.median_depth.items():
+            p = self.plate[cid]
+            out[cid] = dict(K=view.K, T=view.T, depth=med, spread=self.median_spread[cid], rgb=p["img"], valid=p["valid"], K_rgb=p["K"], T_rgb=p["T"])
+            if robot:
+                cf = next(c for c in self.frames if c.fixed and c.cam.id == cid and len(c.depth_t))
+                rob = self.rr.depth(cf.qd[len(cf.qd) // 2][None], view.T[None], view.K, view.w, view.h)
+                gone = rm.drop(torch.as_tensor(med, device=rob.device)[None], rob, rm.grow_px(view.K, rob, [0.0]))[1]
+                out[cid]["robot"] = (gone | torch.isfinite(rob))[0].cpu().numpy()               # as live.run: beside the arm, what lies well behind it is seen
+        return out
+
+    def keep_old(self):
+        """self.kept: a re-scan's things that are those of the scan before it (keep.py), so that only the others are built."""
+        if self.pair_dir and self.median_depth and self.support is not None and not (self.keys or self.arm_pictures) and set(self.plate) == set(self.median_depth):
+            self.kept = optional("kept things", lambda: kp.take(self.keep_path(), self.cameras_now(True), self.plane, self.log, self.warn), lambda: None, self.warn)
+        if self.kept is not None:
+            self.scores["kept"] = self.kept.summary()
+
+    def keep_new(self):
+        """This scan for the next re-scan: what it compares with is always the newest, a shape's own mesh the first."""
+        if self.pair_dir and self.median_depth and self.fmt != "v0" and set(self.plate) == set(self.median_depth):
+            cams = self.cameras_now()
+            optional("this scan for the re-scans", lambda: kp.save(self.keep_path(), self.out, cams, self.kept), lambda: None, self.warn)
+
     # ------------------------------------------------------------------------------------------------------ wires
     wire_step = tubes = wire_places = pair_dir = None
     wire_arm = ()
+    kept = None         # keep.Kept: what of the full scan before it a re-scan keeps
 
     def for_wires(self, step, *args):
         """One of the next steps, if there are to be wires; whatever goes wrong in it costs the scan its wires alone."""
@@ -2957,6 +3027,11 @@ class Build:
                          max_side=4096)
         vl = self.views()
         labs = self.texture_labels(vl, parts)
+        kept = self.kept.parts if self.kept is not None else []
+        for v in vl if kept else ():
+            lab = labs.get(v["name"])
+            if lab is not None:                     # as round every other thing: its edge is not the table's paint
+                lab[(lab == -1) & (cv2.dilate(np.uint8(self.kept.drawn(v)[1] >= 0), np.ones((2 * LAB_BAND_PX + 1,) * 2, np.uint8)) > 0)] = -2
         # an arm frame nothing could be checked against paints only what no other view sees
         judged = "arm_camera" in self.scores
         hide = self.tubes.hidden if self.tubes is not None else {}
@@ -2970,7 +3045,7 @@ class Build:
         obst_parts = [i for i, p in enumerate(parts) if p["meta"].get("kind") == "obstacle"]
         unions = {f"object_{i}" for i, r in self.results.items() if r.get("union")}
         fit_parts = [i for i in obj_parts if parts[i]["meta"].get("accepted") or parts[i]["name"] in unions]
-        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts], object_parts=obj_parts,
+        rgb, cls, info = tx.bake(atlas, views, [(p["V"], p["F"]) for p in parts + kept], object_parts=obj_parts,
                                  support_parts=sup_parts, obstacle_parts=obst_parts, fitted_parts=fit_parts, log=self.log)
         tpos, tnrm, part_map, _, cov = atlas.texels()
         part_map, cov = part_map.cpu().numpy(), cov.cpu().numpy()
@@ -3054,6 +3129,7 @@ class Build:
             out.append(dict(name=p["name"], label=p["label"], V=o["V"], N=N, UV=UV, F=o["F"], cls=p["cls"][o["src_vert"]],
                             tex=np.ascontiguousarray(tex), cls_tex=np.ascontiguousarray(ctex), optional=False, unlit=True,
                             texel_completed_share=share, meta=p["meta"]))
+        out += kept
         self.scores["texture"] = dict(atlas=[atlas.W, atlas.H], seen_share=round(info["seen_share"], 4),
                                       views=len(views), views_used=sum(1 for x in info["views_used"].values() if x),
                                       wrist_gains={k: [round(g, 3) for g in v] for k, v in info["gains"].items()},
@@ -3127,6 +3203,9 @@ class Build:
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])
         with self.T("mesh"):
             self.mesh()
+        if self.pair_dir:
+            with self.T("kept"):
+                self.keep_old()
         with self.T("arm camera"):
             self.arm_fix()
         self.for_wires(self.place_wires)
@@ -3146,6 +3225,7 @@ class Build:
             fmt, nbytes = export.write(self.out, parts, self.joints(), self.manifest(parts), self.scan_id,
                                        int(self.built.timestamp() * 1000), self.environment, self.fmt, self.log,
                                        captured_utc_ms=self.captured_utc_ms())
+        self.keep_new()
         total = self.T.total()
         self.log(f"recon_scan_build_s {total:.1f} ({', '.join(f'{k} {v:.1f}' for k, v in self.T.s.items())}); "
                  f"{nbytes / 1e6:.2f} MB {fmt}")
@@ -3203,6 +3283,8 @@ class Build:
         """Objects and obstacles by colour and shape ("teal box"); their old ids stay in meta["id"]."""
         n, d = (self.support.n, self.support.d) if self.support is not None else (np.array([0.0, 0.0, 1.0]), 0.0)
         ren = naming.name_parts(parts, n, d, log=self.log)
+        if self.kept is not None:
+            self.kept.settle(parts)
         for dip in (self.scores.get("support") or {}).get("dips", []) or []:
             if isinstance(dip, dict) and dip.get("object") in ren:
                 dip["object"] = ren[dip["object"]]

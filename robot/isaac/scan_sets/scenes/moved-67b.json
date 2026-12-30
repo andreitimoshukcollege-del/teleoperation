@@ -1,0 +1,11 @@
+{
+ "scene": "moved-67b",
+ "set": "moved",
+ "of": "practice-67",
+ "seed": 2912,
+ "changes": [
+  {"name": "ball-1", "what": "taken away"},
+  {"name": "carton-1", "what": "slid", "at": [0.43189, -0.06583], "yaw_deg": 97.17},
+  {"name": "cup-1", "what": "put on", "at": [0.42855, -0.05814], "yaw_deg": -162.68, "on": "carton-1"}
+ ]
+}

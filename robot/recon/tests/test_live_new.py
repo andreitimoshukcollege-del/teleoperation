@@ -1,0 +1,233 @@
+"""New things and people (live.new) on the made-up table of test_live_state: what is put down, held, moved, and the arm's edge."""
+import numpy as np
+import pytest
+
+import synth
+from teleop_recon.live import new, report
+from teleop_recon.live.view import Place, Scene
+from test_live_state import BOX, CAN, EYES, H, K, W, World, part, shift
+
+MUG = (0.42, -0.02, synth.TABLE_Z)
+SIZE = (0.06, 0.05, 0.08)
+
+
+class Bench(World):
+    """World, with things in it that no scan knows."""
+
+    def __init__(self, place=None):
+        super().__init__(place)
+        s = self.states.scene
+        self.finder = new.New(Scene([part("table", synth.plane(y0=-0.2, y1=0.2), "support")] + s.parts[1:]))      # what lies beyond isn't table
+        self.finder.scene = s
+
+    def add(self, name, VF):
+        self.truth.parts.append(part(name, VF, "unknown"))
+
+    def see(self, n=1, **k):
+        """The new things of n more reports, one list each."""
+        out = []
+        for _ in range(n):
+            self.step(**k)
+            cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
+            found, self.person = self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t)
+            out.append(found)
+        return out
+
+    def ready(self):
+        assert not any(self.see(4)) and not self.person
+        return self
+
+
+def ids(reports):
+    return [[x["new_id"] for x in r] for r in reports]
+
+
+def inside(x, P, slack=0.003):
+    V, F = np.array(x["hull"]["vertices"]), np.array(x["hull"]["faces"])
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    return (P @ n.T - np.einsum("ij,ij->i", n, V[F[:, 0]])).max(1) < slack
+
+
+def test_a_thing_put_down_is_new_within_a_second_and_a_half_and_its_hull_is_the_thing():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    r = w.see(12)
+    first = next(i for i, x in enumerate(r) if x)
+    assert first <= 6 and ids(r[first:]) == [[1]] * (12 - first) and not w.person
+    x = r[-1][0]
+    V, _ = synth.box(MUG, SIZE)
+    assert len(x["points"]) <= report.MAX_POINTS and inside(x, V, 0.008).all()
+    H_ = np.array(x["hull"]["vertices"])
+    assert (H_.min(0) > V.min(0) - 0.008).all() and (H_.max(0) < V.max(0) + 0.008).all()
+    assert abs(H_[:, 2].min() - synth.TABLE_Z) < 0.002                          # down to the table
+    line = report.line("0", 0, {"left": 1}, 2, list(w.things.values()), r[-1])
+    report.check(line)
+
+
+def test_it_leaves_the_list_when_it_is_taken_away_and_is_another_one_elsewhere():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    assert ids(w.see(8))[-1] == [1]
+    w.take("mug")
+    assert ids(w.see(4))[-1] == []
+    w.put("mug", shift(0.0, 0.05))
+    assert ids(w.see(8))[-1] == [2]
+
+
+def test_it_keeps_its_number_while_the_arm_is_in_front():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(8)
+    for c in EYES:
+        w.robot[c][:] = True
+    assert ids(w.see(6)) == [[1]] * 6
+
+
+def test_what_moves_is_no_new_thing():
+    w = Bench().ready()
+    w.add("mug", synth.box((0.30, -0.02, synth.TABLE_Z), SIZE))
+    for i in range(12):
+        w.put("mug", shift(0.012 * i, 0))
+        assert not any(w.see())
+
+
+def test_what_hangs_over_the_table_is_no_new_thing():
+    w = Bench().ready()
+    w.add("held", synth.box((MUG[0], MUG[1], synth.TABLE_Z + 0.10), SIZE))
+    assert not any(w.see(12))
+
+
+def test_what_reaches_in_from_outside_is_a_person_and_nothing_new():
+    w = Bench().ready()
+    x, y, z = MUG
+    w.add("arm", synth.box((x, y - 0.17, z), (0.06, 0.36, 0.07)))
+    assert not any(w.see(10)) and w.person
+    w.take("arm")
+    w.see(3)
+    assert not w.person
+
+
+def test_beside_the_robot_it_waits():
+    w = Bench().ready()
+    for c, T in EYES.items():                                   # the robot's mask ends just short of what stands out of it
+        p = T[:3, :3] @ (np.array(MUG) + (0, 0, 0.03)) + T[:3, 3]
+        u = int(K[0, 0] * p[0] / p[2] + K[0, 2])
+        w.robot[c][:, u:] = True
+    w.add("cable", synth.box(MUG, SIZE))
+    assert not any(w.see(10))
+    for c in EYES:
+        w.robot[c][:] = False
+    assert ids(w.see(8))[-1] == [1]
+
+
+def test_a_known_thing_that_moved_is_not_new_while_it_is_missing():
+    w = Bench(lambda *a, **k: None).ready()
+    w.put(CAN, shift(0.0, 0.10))
+    r = ids(w.see(13))
+    assert not any(r)
+    x, = w.see(8)[-1]                                           # nobody found it: something does stand there
+    assert x["new_id"] == 1 and x["could_be"] == [CAN]
+    w.states.place = lambda *a, **k: Place(shift(0.0, 0.10), 1.0, 0.5)
+    r = [(w.things[CAN].state, len(x)) for _ in range(25) for x in w.see()]
+    assert set(r) == {("gone", 1), ("unsure", 1), ("moved", 0)} # found: it isn't said twice, not even once (unsure: until a second look agrees)
+    assert r == sorted(r, key=[("gone", 1), ("unsure", 1), ("moved", 0)].index)
+
+
+def test_a_new_thing_unlike_the_missing_one_is_just_new():
+    w = Bench(lambda *a, **k: None).ready()
+    w.take(CAN)
+    w.add("board", synth.box(MUG, (0.13, 0.08, 0.03)))
+    assert w.see(8)[-1][0]["could_be"] == []
+
+
+def test_a_sheet_seen_from_one_side_gets_a_hull_with_some_thickness():
+    y, z = (x.ravel() for x in np.mgrid[-0.03:0.03:9j, 0:0.08:9j])
+    P = np.c_[np.full(81, 0.4), y, z]
+    for hull, ok in ((report.convex(np.r_[P, P[:1] + (1e-5, 0, 0)]), False), (new._hull(P, 0.0), True)):
+        line = report.line("0", 0, {"left": 1}, 2, [], [report.new_thing(1, P, hull)])
+        if ok:
+            assert 0.003 < np.ptp(hull[0][:, 0]) < 0.006 and report.check(line)
+        else:
+            with pytest.raises(report.ReportError, match="flat"):
+                report.check(line)
+
+
+@pytest.mark.parametrize("size, seen", [((0.008, 0.008, 0.05), False), ((0.05, 0.05, 0.006), False), ((0.03, 0.03, 0.03), True)])
+def test_how_big_a_thing_must_be(size, seen):
+    w = Bench().ready()
+    w.add("bit", synth.box(MUG, size))
+    assert any(w.see(10)) == seen
+
+
+def test_two_parts_of_the_scan_that_left_together_may_be_one_thing():
+    w = Bench(lambda *a, **k: None)
+    for s in (w.truth, w.states.scene):                         # the handle and the head of one tool
+        s.parts += [part("a", synth.box((0.40, -0.02, synth.TABLE_Z), (0.05, 0.05, 0.04))), part("b", synth.box((0.45, -0.02, synth.TABLE_Z), (0.05, 0.05, 0.04)))]
+    w = _again(w)
+    for n in "ab":
+        w.put(n, shift(0.06, -0.10))
+    assert not any(w.see(13))
+    assert ids(w.see(8))[-1] == [1]
+
+
+def _again(w):
+    """The world with the things its scene has now."""
+    from teleop_recon.live import state
+    w.first = {c: w.clean(c) for c in EYES}
+    w.rgb = {c: w.paint(c, 90) for c in EYES}
+    w.rgb_ref = dict(w.rgb)
+    w.states = state.States(w.states.scene, w.states.place)
+    w.finder.scene = w.states.scene
+    return w.ready()
+
+
+def test_what_a_wrongly_placed_thing_leaves_uncovered_is_not_new():
+    # found, but 15 mm short of it
+    w = Bench(lambda i, v, scene, **k: Place(shift(0.0, 0.085), 1.0, 0.5) if scene.parts[i].name == CAN else None).ready()
+    w.put(CAN, shift(0.0, 0.10))
+    r = w.see(14)
+    assert w.things[CAN].state == "moved" and not any(r)
+
+
+def test_a_wire_standing_up_and_a_thin_sheet_are_no_new_things():
+    w = Bench().ready()
+    w.add("wire", synth.box((0.42, -0.02, synth.TABLE_Z), (0.009, 0.009, 0.12)))
+    w.add("sheet", synth.box((0.42, 0.14, synth.TABLE_Z), (0.08, 0.06, 0.0085)))
+    assert not any(w.see(9))
+
+
+def test_it_may_hang_over_the_edge():
+    w = Bench().ready()
+    w.add("board", synth.box((0.42, -0.19, synth.TABLE_Z), (0.10, 0.14, 0.03)))        # 6 cm of it
+    assert ids(w.see(10))[-1] == [1] and not w.person
+
+
+@pytest.mark.parametrize("size, far", [((0.09, 0.06, 0.02), False), ((0.09, 0.06, 0.055), True)])
+def test_a_flat_thing_is_no_thick_one_that_is_missing(size, far):
+    w = Bench(lambda *a, **k: None).ready()                     # the can is 7 cm thick, however it lies
+    w.take(CAN)
+    w.add("bar", synth.box(MUG, size))
+    r = w.see(22)
+    assert (r[-1][0]["could_be"] == [CAN]) == far and any(r[6]) != far
+
+
+def test_what_is_longer_than_a_missing_thing_is_from_corner_to_corner_is_not_that_thing():
+    w = Bench(lambda *a, **k: None)
+    for s in (w.truth, w.states.scene):
+        s.parts.append(part("plate", synth.cylinder((0.42, -0.02, synth.TABLE_Z), 0.05, 0.05, 0.02)))
+    w = _again(w)
+    w.take("plate")
+    w.add("board", synth.box((0.52, -0.10, synth.TABLE_Z), (0.11, 0.11, 0.02)))        # its sides would do
+    assert w.see(8)[-1][0]["could_be"] == []
+
+
+def test_a_crumb_may_be_a_piece_of_a_larger_missing_thing():
+    w = Bench(lambda *a, **k: None).ready()
+    w.take(CAN)
+    w.add("piece", synth.box(MUG, (0.03, 0.03, 0.03)))
+    r = w.see(22)
+    assert not any(r[7]) and r[-1][0]["could_be"] == [CAN]      # nothing at first: the can may yet be found
+    w = Bench(lambda *a, **k: None).ready()
+    w.add("small", synth.box(MUG, (0.03, 0.03, 0.03)))         # nothing is missing: at once
+    assert w.see(8)[-1][0]["could_be"] == []

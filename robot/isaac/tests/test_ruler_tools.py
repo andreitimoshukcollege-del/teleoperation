@@ -40,6 +40,7 @@ def test_different_outlines_are_counted_once():
 
 
 def test_cable_found_within_reach_only():
+    pytest.importorskip("scipy")
     line = [dict(xy=np.stack([np.arange(20.0, 60, 2), np.full(20, 31.0)], 1), c=np.full(20, -20.0), w=np.full(20, 4.0))]
     p = np.stack([np.arange(20.0, 100), np.full(80, 30.0)], 1)
     ok, c, w = rt.cable_figures(p, line, 2.0)

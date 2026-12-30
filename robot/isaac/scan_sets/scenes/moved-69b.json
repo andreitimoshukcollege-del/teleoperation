@@ -1,0 +1,11 @@
+{
+ "scene": "moved-69b",
+ "set": "moved",
+ "of": "practice-69",
+ "seed": 2912,
+ "changes": [
+  {"name": "mallet-1", "what": "turned", "at": [0.387, 0.2296], "yaw_deg": -14.43},
+  {"name": "book-1", "what": "stood up", "at": [0.51247, -0.16834], "yaw_deg": -59.37, "turned_deg": [90.0, 0.0]},
+  {"name": "bottle-1", "what": "new", "thing": {"name": "bottle-1", "asset": "made/bottle", "size_mm": [76.0, 76.0, 187.0], "at": [0.62403, 0.29202], "yaw_deg": -94.0, "look": {"kind": "shapes", "colour": [0.214, 0.392, 0.304], "gloss": "satin"}}}
+ ]
+}

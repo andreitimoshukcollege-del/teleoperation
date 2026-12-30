@@ -1,0 +1,11 @@
+{
+ "scene": "moved-74a",
+ "set": "moved",
+ "of": "practice-74",
+ "seed": 2912,
+ "changes": [
+  {"name": "cup-1", "what": "end for end", "at": [0.572, 0.0309], "yaw_deg": 47.0},
+  {"name": "torch-1", "what": "slid", "at": [0.48892, -0.05144], "yaw_deg": 86.69, "turned_deg": [87.699, 0.0]},
+  {"name": "measure-1", "what": "stood up", "at": [0.45833, -0.12877], "yaw_deg": 8.19, "turned_deg": [0.0, 90.0]}
+ ]
+}

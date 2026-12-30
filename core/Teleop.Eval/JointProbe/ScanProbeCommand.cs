@@ -313,6 +313,10 @@ namespace Teleop.Eval.JointProbe
             return whole ? plan : throw new InvalidDataException($"{path} is no plan");
         }
 
+        /// <summary>The motors of base, shoulder, elbow, wrist and roll.</summary>
+        internal static int[] ArmMotors(RobotArmProfile profile) => new[] { JointRole.BaseYaw, JointRole.Proximal, JointRole.Distal, JointRole.Wrist, JointRole.GripperRotate }
+            .Select(r => (int)profile.Joints[profile.TryGetJointIndex(r)].MotorId).ToArray();
+
         /// <summary>The operator at the headset: the hand in every display frame, a command when the app's rate allows.</summary>
         private sealed class Driver
         {
@@ -332,15 +336,11 @@ namespace Teleop.Eval.JointProbe
             /// <summary>The pose the arm was asked for last.</summary>
             public ArmPose Last => _hand.Last;
 
-            /// <summary>The motors of base, shoulder, elbow, wrist and roll.</summary>
-            public static int[] Arm(RobotArmProfile profile) => new[] { JointRole.BaseYaw, JointRole.Proximal, JointRole.Distal, JointRole.Wrist, JointRole.GripperRotate }
-                .Select(r => (int)profile.Joints[profile.TryGetJointIndex(r)].MotorId).ToArray();
-
-            /// <summary>The operator pinches where the arm is measured to stand: all of <see cref="Arm"/> must be in the link's joints.</summary>
+            /// <summary>The operator pinches where the arm is measured to stand: all of <see cref="ArmMotors"/> must be in the link's joints.</summary>
             public Driver(Session link, RobotArmProfile profile, Action<double> wait)
             {
                 (_link, _wait) = (link, wait);
-                float[] q = Arm(profile).Select(m => (float)link.Joints[m]).ToArray();
+                float[] q = ArmMotors(profile).Select(m => (float)link.Joints[m]).ToArray();
                 _hand = new OperatorHand(profile, new ArmPose(q[0], q[1], q[2], q[3], q[4]));
             }
 
@@ -495,7 +495,7 @@ namespace Teleop.Eval.JointProbe
 
             // 4. The push, as the headset would send it: motion on, the hand in every display frame, a command when the app's rate allows.
             link.MotionOn = true;
-            int[] arm = Driver.Arm(profile);
+            int[] arm = ArmMotors(profile);
             Wait(2, () => arm.All(link.Joints.ContainsKey));
             if (!arm.All(link.Joints.ContainsKey))
             {

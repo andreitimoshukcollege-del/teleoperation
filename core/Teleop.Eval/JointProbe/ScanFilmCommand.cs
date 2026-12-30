@@ -97,7 +97,7 @@ namespace Teleop.Eval.JointProbe
             Row("a thing moved on the real table is set right", $"{moved.Count(Elsewhere)} of {moved.Length}", "one within 30 s", all);
             Wait(5);
 
-            int[] arm = Driver.Arm(profile);
+            int[] arm = ArmMotors(profile);
             if (!Wait(2, () => arm.All(link.Joints.ContainsKey)))
             {
                 Console.Error.WriteLine("scan-film: the arm's joints are not all measured: nothing was sent");

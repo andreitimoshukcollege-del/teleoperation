@@ -169,6 +169,18 @@ def test_on_another_face():
     assert mm < 3 and deg < 1.5
 
 
+def test_a_rounded_box_rests_on_its_six_faces_and_a_can_on_its_ends():
+    """What is scanned has round edges: they are faces of its hull too, and crowded out the ends, on which a thing stands highest."""
+    k = np.arange(400) + 0.5
+    z, a = 1 - 2 * k / 400, np.pi * (1 + 5 ** 0.5) * k
+    ball = np.stack([np.cos(a) * np.sqrt(1 - z * z), np.sin(a) * np.sqrt(1 - z * z), z], 1)
+    half = np.array([0.087, 0.055, 0.043]) - 0.008
+    corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * half
+    rests = place._rests((corners[:, None] + 0.008 * ball).reshape(-1, 3))
+    assert len(rests) == 6 and sorted(np.abs(rests).argmax(1)) == [0, 0, 1, 1, 2, 2] and np.abs(rests).max(1).min() > 0.99
+    assert np.sort(place._rests(can(0.03, 0.12)[0])[:, 2])[[0, -1]] == pytest.approx([-1, 1])      # after all the ways it can lie
+
+
 def test_a_side_that_was_only_guessed_is_known_less_well():
     """It stands on its side now and shows its old bottom: where that is, only the scan's mesh says."""
     slid, turned = (one().look("box", dict(box=T))[0][0] for T in (pose(0.02, -0.1, 0.03, 40), pose(0.02, -0.1, 0.05, 40, 90)))

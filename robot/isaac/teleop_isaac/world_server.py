@@ -2,8 +2,8 @@
 docs/adr/0034 amendment 6).
 
 After each Welcome, which scene runs (WORLD_INFO); each PLACE and RESIZE applied or refused and answered (PLACED); each
-CORRECT, several things at once, answered by CORRECTED where the world is a scan (docs/adr/0041 section 10) and by nothing
-elsewhere; the
+CORRECT, several things at once, and each ADD_THING answered by CORRECTED where the world is a scan (docs/adr/0041 sections
+10 and 11) and by nothing elsewhere; WORLD_INFO names the scan's own things, WORLD also the added ones; the
 objects' sizes at start, on a change and once a second (SIZES); and every ``world_every`` steps where the objects are
 (WORLD). Every message also goes to the renderer's tap. The FR3 bridge serves it on its arm socket, sharing the arm's
 sequence; the JetRover's on a socket of its own.
@@ -56,7 +56,7 @@ class WorldServer:
         return wire.encode_world_info(self.next_sequence(), self.scene_sha, self.object_ids)
 
     def handle(self, kind: int, data: bytes, client) -> bool:
-        """A PLACE, RESIZE or CORRECT from the client, applied or refused and answered; False for any other kind."""
+        """A PLACE, RESIZE, CORRECT or ADD_THING from the client, applied or refused and answered; False for any other kind."""
         if kind == wire.PLACE:
             place = wire.decode_place(data)
             if place is not None:
@@ -89,6 +89,14 @@ class WorldServer:
                 _, request, entries = batch
                 outcome, thing, stands = self.world.correct(entries)
                 self._send(wire.encode_corrected(self.next_sequence(), request, outcome, thing, self.world.model.revision, stands), client)
+            return True
+        if kind == wire.ADD_THING:
+            thing = wire.decode_add_thing(data)
+            if thing is not None and hasattr(self.world, "add_thing"):
+                _, request, object_id, revision, pose, sha256, path = thing
+                outcome, stopped, stands = self.world.add_thing(object_id, revision, pose, sha256, path)
+                self.sizes_due = self.sizes_due or outcome == wire.APPLIED
+                self._send(wire.encode_corrected(self.next_sequence(), request, outcome, stopped, self.world.model.revision, stands), client)
             return True
         return False
 

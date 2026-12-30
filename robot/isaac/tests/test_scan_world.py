@@ -496,3 +496,104 @@ def test_only_the_robots_contacts_are_read_and_nothing_else_costs_anything():
         assert (a.body0, a.body1, a.shape0, a.shape1, a.kind, a.impulse, a.separation) == (names[2], names[1], names[5], names[4], PERSIST, 6.0, -0.001)
         assert b.kind == LOST and b.separation == math.inf
     assert sorted(asked) == [1, 2, 3, 4, 5]
+
+
+# --- a thing the scan never had
+
+
+def added_file(tmp_path, name="new.tscan", half=(0.025, 0.025, 0.025), middle=(0.4, 0.1, LOW), **change):
+    """A one-part file as RobotHost writes it, and its sha256."""
+    sf = scan_world._scan_file()
+    p = [c + s * h for signs in ((-1, -1, -1), (1, 1, 1), (1, -1, 1)) for c, s, h in zip(middle, signs, half)]
+    m = {"physics": {"version": 1, "friction": {"static": 0.6, "dynamic": 0.5, "restitution": 0.0}},
+         "part_meta": {"new": {"kind": "object", "physics": {"movable": True, "pieces": [box(half)], "mass_kg": 0.05, "com": [0, 0, 0]}}}}
+    m.update(change)
+    f = tmp_path / name
+    sf.save(str(f), sf.Scan("new", 2_000_000_000_000, 2_000_000_000_000, [sf.Joint(2, "proximal", 3.0)],
+                            [sf.Part("new", "new", "measured", p, [0, 0, 1] * 3, [0, 0] * 3, [0, 1, 2])], manifest=m))
+    return str(f), hashlib.sha256(f.read_bytes()).digest()
+
+
+def added_world(path):
+    """A world whose stage is made up: bodies come and go in ``Bodies`` alone."""
+    scan = scan_world.load(path)
+    w = scan_world.ScanWorld(scan, "/robot", URDF)
+    w.arm.at = lambda values: far()
+    w._bodies = Bodies(2)
+    w._bodies.v[:] = 0
+    w._put([0, 1], w.model.home)
+    w.body_paths = ["/low", "/high"]
+    w.exchanged = []
+
+    def add(index, pose):
+        assert index == len(w.body_paths)
+        b = w._bodies
+        b.p, b.q, b.v = np.vstack([b.p, pose[:3]]), np.vstack([b.q, pose[3:]]), np.vstack([b.v, np.zeros(6)])
+        w.body_paths.append(f"/new{index}")
+
+    w._add_body, w._exchange = add, w.exchanged.append
+    return w
+
+
+def test_a_thing_is_added_corrected_taken_away_and_out_again_with_reset(path, tmp_path):
+    w = added_world(path)
+    file, sha = added_file(tmp_path)
+    before = w._bodies.p.copy()
+    outcome, stopped, stands = w.add_thing(200, 1, (0.4, 0.1, LOW + 0.001, *UP), sha, file)
+    assert (outcome, stopped) == (wire.APPLIED, 0) and np.array_equal(w._bodies.p[:2], before)
+    assert stands[0][0] == 200 and w.scan.ids == [2, 4, 200] and w.model.added == {2: 1}
+    assert [(o.id, o.flags) for o in w.read()] == [(2, 0), (4, 0), (200, 0)]
+    assert w.correct([(FIX, 200, (0.5, 0.1, LOW, *UP))])[0] == wire.APPLIED and w._bodies.p[2][0] == pytest.approx(0.5)
+    assert w.correct([(AWAY, 200, (0, 0, 0, *UP))])[0] == wire.APPLIED and w.model.away == {2}
+    assert w.correct([(BACK, 200, (0.5, 0.1, LOW, *UP))])[0] == wire.APPLIED and not w.model.away
+    w._bodies.calls.clear()
+    assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED
+    assert w.model.away == {2} and w._bodies.calls == [[0, 1]] and w._bodies.switched[-1] == (2, False)
+    assert w.correct([(BACK, 200, (0.4, 0.1, LOW, *UP))])[0] == wire.APPLIED and not w.model.away  # the body exists already
+
+
+def test_the_next_shape_of_an_added_thing(path, tmp_path):
+    w = added_world(path)
+    file, sha = added_file(tmp_path)
+    assert w.add_thing(200, 1, (0.4, 0.1, LOW, *UP), sha, file)[0] == wire.APPLIED
+    low = LOW - 0.025  # the table
+    flat, flat_sha = added_file(tmp_path, "flat.tscan", half=(0.03, 0.03, 0.01))
+    assert w.add_thing(200, 1, (0.4, 0.1, low + 0.01, *UP), flat_sha, flat)[0] == wire.NOT_MOVABLE  # no higher revision
+    assert w.add_thing(200, 2, (0.4, 0.1, 0.0, *UP), flat_sha, flat)[0] == wire.NOTHING_UNDER
+    assert w.scan.things[2].pieces[0].box[2][2] == pytest.approx(0.025) and w.model.added == {2: 1} and not w.exchanged
+    w._bodies.v[2, 0] = 0.1
+    assert w.add_thing(200, 2, (0.4, 0.1, low + 0.01, *UP), flat_sha, flat)[0] == wire.BUSY
+    w._bodies.v[:] = 0
+    assert w.add_thing(200, 2, (0.4, 0.1, low + 0.01, *UP), flat_sha, flat)[0] == wire.APPLIED
+    assert w.exchanged == [2] and w.model.added == {2: 2} and w.scan.things[2].pieces[0].box[2][2] == pytest.approx(0.01)
+
+
+def test_what_is_not_added(path, tmp_path):
+    w = added_world(path)
+    file, sha = added_file(tmp_path)
+    at = (0.4, 0.1, LOW, *UP)
+    assert w.add_thing(200, 1, at, bytes(32), file)[:2] == (wire.BAD_PART, 200)
+    assert w.add_thing(200, 1, at, sha, str(tmp_path / "none.tscan"))[:2] == (wire.BAD_PART, 200)
+    bare, bare_sha = added_file(tmp_path, "bare.tscan", physics=None)
+    assert w.add_thing(200, 1, at, bare_sha, bare)[0] == wire.BAD_PART
+    text = tmp_path / "text.tscan"
+    text.write_bytes(b"no scan")
+    assert w.add_thing(200, 1, at, hashlib.sha256(b"no scan").digest(), str(text))[0] == wire.BAD_PART
+    assert w.add_thing(5, 1, at, sha, file)[0] == wire.UNKNOWN_OBJECT  # an id of the scan's
+    assert w.add_thing(200, 1, (0.4, 0.1, 0.1, *UP), sha, file)[:2] == (wire.NOTHING_UNDER, 200)
+    w.arm.at = lambda values: {"tip": [scan_world.Piece.of_box((0.4, 0.1, LOW), np.eye(3), (0.01, 0.01, 0.01))]}
+    assert w.add_thing(200, 1, at, sha, file)[0] == wire.OVERLAPS_ARM
+    assert w.scan.ids == [2, 4] and len(w.model.poses) == 2 and not w.model.away and w._bodies.p.shape == (2, 3)
+
+
+def test_an_added_thing_over_the_wire(path, tmp_path):
+    w = added_world(path)
+    file, sha = added_file(tmp_path)
+    sent, seq = [], iter(range(1, 100))
+    s = WorldServer(w, w.scan.sha256, w.scan.ids, lambda m, c: sent.append(m), lambda: next(seq), lambda m: None, 1000, 20, "test", clock_ns=lambda: 77)
+    assert s.handle(wire.ADD_THING, wire.encode_add_thing(1, 0, 9, 200, 1, (0.4, 0.1, LOW, *UP), sha, file), "host")
+    request, outcome, thing, revision, stands = wire.decode_corrected(sent[-1])
+    assert (request, outcome, thing, revision, [i for i, _ in stands]) == (9, wire.APPLIED, 0, 1, [200])
+    s.publish(20, "host", False)
+    assert [o.id for o in wire.decode_world(sent[-1])[5]] == [2, 4, 200]
+    assert list(wire.decode_world_info(s.world_info())[1]) == [2, 4]  # the scan's own

@@ -27,8 +27,9 @@ that adds them. Cables and other parts without a block are drawn on the headset 
   same batch or a later one brings it back, and so does RESET. What stood on a corrected thing and is not in the batch falls.
 
 :class:`ScanModel` is the rules, tested without Isaac; :class:`ScanWorld` makes the prims and offers the bridge and
-``world_server.WorldServer`` what ``world.IsaacWorld`` offers. Bodies are only made before the simulation plays: PhysX puts every
-body back to its authored pose when one is added while it runs.
+``world_server.WorldServer`` what ``world.IsaacWorld`` offers. A thing the scan never had (ADD_THING, ids 200 to 254)
+is added while the simulation runs: PhysX then puts every body back to its authored pose, so all of them are read before and
+written back after. RESET takes such a thing out again: the table is as it was scanned.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import struct
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -53,7 +55,9 @@ MAX_TILT_DEG = 5.0
 MAX_START_M = 0.002
 MAX_PIECES = 32
 MAX_THINGS = 32
-MAX_THING_PLACE = 199  # ids from 200 on are not a thing's
+MAX_THING_PLACE = 199  # ids from 200 on are not a thing's of the scan
+ADDED_IDS = range(200, 255)  # the things the scan never had, each id used once
+MAX_ALL_THINGS = 64  # the scan's and the added ones together
 PAD_FRICTION = (0.6, 0.5)  # static and dynamic, of the gripper's fingers in a scan; the engine's own default is 0.5
 GRAVITY = 9.81
 FINGERS = ("left_finger", "right_finger")
@@ -384,6 +388,47 @@ def _pieces(value, what: str) -> List[Piece]:
     return [_piece(p, f"{what}, piece {k}") for k, p in enumerate(value)]
 
 
+def _part(object_id: int, name: str, part, block: Mapping, friction: Tuple[float, ...], what: str) -> ScanPart:
+    """A solid part as its ``physics`` block has it; ``friction``: where the block has none of its own."""
+    fr = block.get("friction")
+    fr = tuple(_numbers([fr.get("static"), fr.get("dynamic")], 2, f"{what}: the friction")) if fr else friction[:2]
+    p = ScanPart(object_id, name, bool(block.get("movable")), tuple((a + b) / 2 for a, b in zip(part.bbox_min, part.bbox_max)),
+                 _pieces(block.get("pieces"), what), fr)
+    if p.movable:
+        mass = block.get("mass_kg")
+        if not isinstance(mass, (int, float)) or not math.isfinite(mass) or mass <= 0:
+            raise ScanRefused(f"{what} has no mass; write the blocks again: {ADD_BLOCKS}")
+        p.mass = float(mass)
+        p.com = tuple(_numbers(block.get("com"), 3, f"{what}: the centre of mass"))
+        p.start = tuple(_numbers(block.get("start", [0, 0, 0]), 3, f"{what}: the start offset"))
+        if math.dist(p.start, (0, 0, 0)) > MAX_START_M + 1e-5:  # the file's numbers are rounded to 0.01 mm
+            raise ScanRefused(f"{what} starts {math.dist(p.start, (0, 0, 0)) * 1000:.1f} mm from where it was scanned, more than "
+                              f"{MAX_START_M * 1000:g} mm; write the blocks again: {ADD_BLOCKS}")
+    return p
+
+
+def load_added(path: str, sha256: bytes, object_id: int, scan: TableScan) -> ScanPart:
+    """A thing the scan never had, from a file of its own: one movable part with its block. Its friction, where the block says nothing,
+    is the file's, or the scan's."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).digest() != sha256:
+        raise ScanRefused(f"{path} is not the file that was announced: its sha256 differs")
+    file = _scan_file().read_scan(data)
+    whole = file.manifest.get("physics")
+    if not isinstance(whole, dict) or whole.get("version") != BLOCKS_VERSION:
+        raise ScanRefused(f"{path} has no physics blocks of version {BLOCKS_VERSION}")
+    if file.frame != "base_link" or len(file.parts) != 1:
+        raise ScanRefused(f"{path} is in the frame {file.frame!r} with {len(file.parts)} parts, not one part in base_link")
+    part = file.parts[0]
+    block = ((file.manifest.get("part_meta") or {}).get(part.name) or {}).get("physics")
+    if not isinstance(block, dict) or not block.get("movable"):
+        raise ScanRefused(f"{path}: {part.name} has no block of a movable thing")
+    f = whole.get("friction") or {}
+    friction = tuple(_numbers([f.get("static"), f.get("dynamic")], 2, "the friction")) if f else scan.friction[:2]
+    return _part(object_id, part.name, part, block, friction, f"{path}: {part.name}")
+
+
 def load(path: str) -> TableScan:
     """Reads and checks a scan as a world. Raises :class:`ScanRefused` (or the reader's ``ScanFormatError``)."""
     with open(path, "rb") as f:
@@ -423,20 +468,7 @@ def load(path: str) -> TableScan:
                               f"again with its things first")
         if k + 1 > 255:
             raise ScanRefused(f"{what} is part {k} of the file; a solid part must be among the first 255: build the scan again")
-        fr = block.get("friction")
-        fr = tuple(_numbers([fr.get("static"), fr.get("dynamic")], 2, f"{what}: the friction")) if fr else friction[:2]
-        p = ScanPart(k + 1, name, movable, tuple((a + b) / 2 for a, b in zip(part.bbox_min, part.bbox_max)),
-                     _pieces(block.get("pieces"), what), fr)
-        if movable:
-            mass = block.get("mass_kg")
-            if not isinstance(mass, (int, float)) or not math.isfinite(mass) or mass <= 0:
-                raise ScanRefused(f"{what} has no mass; write the blocks again: {ADD_BLOCKS}")
-            p.mass = float(mass)
-            p.com = tuple(_numbers(block.get("com"), 3, f"{what}: the centre of mass"))
-            p.start = tuple(_numbers(block.get("start", [0, 0, 0]), 3, f"{what}: the start offset"))
-            if math.dist(p.start, (0, 0, 0)) > MAX_START_M + 1e-5:  # the file's numbers are rounded to 0.01 mm
-                raise ScanRefused(f"{what} starts {math.dist(p.start, (0, 0, 0)) * 1000:.1f} mm from where it was scanned, more than "
-                                  f"{MAX_START_M * 1000:g} mm; write the blocks again: {ADD_BLOCKS}")
+        p = _part(k + 1, name, part, block, friction, what)
         (things if movable else fixed).append(p)
     if len(things) > MAX_THINGS:
         raise ScanRefused(f"{path} has {len(things)} movable things, more than {MAX_THINGS}; build the scan with fewer")
@@ -513,6 +545,7 @@ class ScanModel:
         self.ground = [*scan.slab, scan.floor()]
         self._shapes: Dict[int, Tuple[Tuple[float, ...], List[Piece]]] = {}
         self.away: Set[int] = set()  # the indices of the things taken away
+        self.added: Dict[int, int] = {}  # the indices of the things the scan never had -> the revision of their shape
         x = np.cross([0.0, 1.0, 0.0], scan.normal)
         x /= np.linalg.norm(x)
         self.across = np.array([x, np.cross(scan.normal, x)])
@@ -660,6 +693,39 @@ class ScanModel:
             there = there + mine
         return wire.APPLIED, 0, out
 
+    def check_added(self, part: ScanPart, revision: int, pose: Sequence[float], arm: Callable[[], Dict[str, List[Piece]]],
+                    touching: Set[Tuple[str, int]], moving: Set[int]) -> Tuple[int, int, Tuple[float, ...]]:
+        """(outcome, the id that stopped it or 0, the pose it gets) for a thing the scan never had, or for the next shape of one; checked as a
+        correction is. When it may stand it is in the model from here on, with its new shape; refused, nothing has changed."""
+        things = self.scan.things
+        if part.id not in ADDED_IDS:
+            return wire.UNKNOWN_OBJECT, part.id, tuple(pose)
+        i = next((k for k, t in enumerate(things) if t.id == part.id), len(things))
+        new = i == len(things)
+        if (new and i >= MAX_ALL_THINGS) or (not new and revision <= self.added[i]):
+            return wire.NOT_MOVABLE, part.id, tuple(pose) if new else self.poses[i]
+        before = None if new else things[i]
+        if new:
+            things.append(part)
+            self.home.append(tuple(pose))
+            self.poses.append(tuple(pose))
+            self.away.add(i)
+        else:
+            things[i] = part
+        self._shapes.pop(i, None)
+        cause = wire.CAUSE_BRING_BACK if i in self.away else wire.CAUSE_CORRECTION
+        outcome, stopped, found = self.check_batch([(cause, part.id, pose)], arm, touching, moving)
+        if outcome == wire.APPLIED:
+            self.added[i] = revision
+            return outcome, 0, found[0][2]
+        self._shapes.pop(i, None)
+        if new:
+            del things[i], self.home[i], self.poses[i]
+            self.away.discard(i)
+            return outcome, stopped, tuple(pose)
+        things[i] = before
+        return outcome, stopped, self.poses[i]
+
     def check(self, cause: int, object_id: int, pose: Sequence[float], arm: Callable[[], Dict[str, List[Piece]]],
               touching: Set[Tuple[str, int]], base: Sequence[str] = ()) -> Tuple[int, int, Tuple[float, ...]]:
         """(outcome, the thing's index or -1, the pose it gets). ``arm``: each link's boxes now; ``touching``: the (link name, id) pairs that touch
@@ -668,7 +734,7 @@ class ScanModel:
             if any(link in FINGERS and i in self.scan.ids for link, i in touching):
                 return wire.ARM_TOUCHING, -1, NO_POSE
             moving = [p for link, pieces in arm().items() if link not in base for p in pieces]
-            if any(nearer(moving, self.shape(i, p), ARM_MARGIN_M) for i, p in enumerate(self.home)):
+            if any(nearer(moving, self.shape(i, p), ARM_MARGIN_M) for i, p in enumerate(self.home) if i not in self.added):
                 return wire.OVERLAPS_ARM, -1, NO_POSE
             return wire.APPLIED, -1, NO_POSE
         pose = tuple(pose)
@@ -763,6 +829,9 @@ class ScanWorld:
         self.contact_tracker = None
         self._physx_sim = None
         self._bodies = None
+        self._stage = None
+        self._pieces_of: Dict[str, List[str]] = {}  # an added body's path -> its pieces' names
+        self._materials: Dict[Tuple[float, float], str] = {}  # (static, dynamic) -> its path
         self.contact_headers = 0  # pairs of shapes in the newest contact report, whoever's
         self._paths: Dict[int, Tuple[str, bool]] = {}  # PhysX's number of a prim: its path, and whether it is the robot's
 
@@ -770,56 +839,81 @@ class ScanWorld:
     fixed_bodies = IsaacWorld.fixed_bodies
     contact_step = IsaacWorld.contact_step
 
-    def build(self, stage, contact_report: bool = True) -> None:
-        """The slab, the floor and the fixed parts as static colliders, each thing as one rigid body; no visuals, on the session layer."""
-        from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
+    def _material(self, stage, friction: Tuple[float, float]):
+        """The material of ``friction`` in ``stage``, made there when it is missing: the same path in every stage."""
+        from pxr import UsdPhysics, UsdShade
 
-        from .clearance_geometry import hull_piece
+        path = self._materials.setdefault(tuple(friction), f"{self.ROOT}/Materials/m{len(self._materials)}")
+        if stage.GetPrimAtPath(path):
+            return UsdShade.Material(stage.GetPrimAtPath(path))
+        mat = UsdShade.Material.Define(stage, path)
+        api = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+        api.CreateStaticFrictionAttr(friction[0])
+        api.CreateDynamicFrictionAttr(friction[1])
+        api.CreateRestitutionAttr(float(self.scan.friction[2]))
+        return mat
+
+    def _offsets(self, prim) -> None:
+        from pxr import PhysxSchema
+
         from .contacts import CONTACT_OFFSET_M, REST_OFFSET_M
 
+        api = PhysxSchema.PhysxCollisionAPI.Apply(prim)
+        api.CreateContactOffsetAttr().Set(CONTACT_OFFSET_M)
+        api.CreateRestOffsetAttr().Set(REST_OFFSET_M)
+        self.offset_colliders += 1
+
+    def _collider(self, stage, path: str, piece: Piece, friction: Tuple[float, float], at: Sequence[float] = (0.0, 0.0, 0.0)) -> str:
+        from pxr import Gf, UsdGeom, UsdPhysics, UsdShade
+
+        from .clearance_geometry import hull_piece
+
+        if piece.box is not None:
+            c, axes, half = piece.box
+            g = UsdGeom.Cube.Define(stage, path)
+            g.CreateSizeAttr(1.0)
+            x = UsdGeom.Xformable(g)
+            x.AddTranslateOp().Set(Gf.Vec3d(*(float(v) for v in c + np.asarray(at))))
+            x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(*quaternion(axes.T)))
+            x.AddScaleOp().Set(Gf.Vec3f(*(float(2 * h) for h in half)))
+        else:
+            h = hull_piece(piece.points)
+            g = UsdGeom.Mesh.Define(stage, path)
+            g.CreatePointsAttr([Gf.Vec3f(*v) for v in h["vertices"]])
+            g.CreateFaceVertexCountsAttr([3] * len(h["faces"]))
+            g.CreateFaceVertexIndicesAttr([i for face in h["faces"] for i in face])
+            g.CreateSubdivisionSchemeAttr("none")
+            UsdGeom.Xformable(g).AddTranslateOp().Set(Gf.Vec3d(*(float(v) for v in at)))
+            UsdPhysics.MeshCollisionAPI.Apply(g.GetPrim()).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
+        prim = g.GetPrim()
+        UsdPhysics.CollisionAPI.Apply(prim)
+        self._offsets(prim)
+        UsdShade.MaterialBindingAPI.Apply(prim).Bind(self._material(stage, friction), UsdShade.Tokens.strongerThanDescendants, "physics")
+        return path
+
+    def _body(self, stage, path: str, index: int, pose: Sequence[float]) -> None:
+        """Thing ``index`` as one rigid body at ``path``, standing at ``pose``."""
+        from pxr import Gf, UsdGeom, UsdPhysics
+
+        t, b = self.scan.things[index], self.model.body_pose(index, pose)
+        x = UsdGeom.Xform.Define(stage, path)
+        x.AddTranslateOp().Set(Gf.Vec3d(*map(float, b[:3])))
+        x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(*map(float, b[3:])))
+        prim = x.GetPrim()
+        UsdPhysics.RigidBodyAPI.Apply(prim)
+        mass = UsdPhysics.MassAPI.Apply(prim)
+        mass.CreateMassAttr(t.mass)
+        mass.CreateCenterOfMassAttr(Gf.Vec3f(*map(float, t.com)))
+        for k, piece in enumerate(t.pieces):
+            self._collider(stage, f"{path}/p{k}", piece, t.friction)
+
+    def build(self, stage, contact_report: bool = True) -> None:
+        """The slab, the floor and the fixed parts as static colliders, each thing as one rigid body; no visuals, on the session layer."""
+        from pxr import PhysxSchema, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
+
+        self._stage = stage
         base = self.fixed_bodies(stage)
         self.base = [b.rsplit("/", 1)[-1] for b in base]
-        materials: Dict[Tuple[float, float], object] = {}
-
-        def material(friction: Tuple[float, float]):
-            if friction not in materials:
-                mat = UsdShade.Material.Define(stage, f"{self.ROOT}/Materials/m{len(materials)}")
-                api = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
-                api.CreateStaticFrictionAttr(friction[0])
-                api.CreateDynamicFrictionAttr(friction[1])
-                api.CreateRestitutionAttr(float(self.scan.friction[2]))
-                materials[friction] = mat
-            return materials[friction]
-
-        def offsets(prim) -> None:
-            api = PhysxSchema.PhysxCollisionAPI.Apply(prim)
-            api.CreateContactOffsetAttr().Set(CONTACT_OFFSET_M)
-            api.CreateRestOffsetAttr().Set(REST_OFFSET_M)
-            self.offset_colliders += 1
-
-        def collider(path: str, piece: Piece, friction: Tuple[float, float], at: Sequence[float] = (0.0, 0.0, 0.0)) -> str:
-            if piece.box is not None:
-                c, axes, half = piece.box
-                g = UsdGeom.Cube.Define(stage, path)
-                g.CreateSizeAttr(1.0)
-                x = UsdGeom.Xformable(g)
-                x.AddTranslateOp().Set(Gf.Vec3d(*(float(v) for v in c + np.asarray(at))))
-                x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(*quaternion(axes.T)))
-                x.AddScaleOp().Set(Gf.Vec3f(*(float(2 * h) for h in half)))
-            else:
-                h = hull_piece(piece.points)
-                g = UsdGeom.Mesh.Define(stage, path)
-                g.CreatePointsAttr([Gf.Vec3f(*v) for v in h["vertices"]])
-                g.CreateFaceVertexCountsAttr([3] * len(h["faces"]))
-                g.CreateFaceVertexIndicesAttr([i for face in h["faces"] for i in face])
-                g.CreateSubdivisionSchemeAttr("none")
-                UsdGeom.Xformable(g).AddTranslateOp().Set(Gf.Vec3d(*(float(v) for v in at)))
-                UsdPhysics.MeshCollisionAPI.Apply(g.GetPrim()).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
-            prim = g.GetPrim()
-            UsdPhysics.CollisionAPI.Apply(prim)
-            offsets(prim)
-            UsdShade.MaterialBindingAPI.Apply(prim).Bind(material(friction), UsdShade.Tokens.strongerThanDescendants, "physics")
-            return path
 
         def ignore_base(path: str) -> None:
             # A contact with a body no joint moves only fights the base's pin.
@@ -832,34 +926,24 @@ class ScanWorld:
             UsdGeom.Scope.Define(stage, f"{self.ROOT}/Materials")
             default = tuple(self.scan.friction[:2])
             for k, piece in enumerate(self.scan.slab):
-                self.surface_paths["table" if k == 0 else f"table{k}"] = collider(f"{self.ROOT}/Fixed/table{k}", piece, default)
-            self.surface_paths["floor"] = collider(f"{self.ROOT}/Fixed/floor", self.scan.floor(), default)
+                self.surface_paths["table" if k == 0 else f"table{k}"] = self._collider(stage, f"{self.ROOT}/Fixed/table{k}", piece, default)
+            self.surface_paths["floor"] = self._collider(stage, f"{self.ROOT}/Fixed/floor", self.scan.floor(), default)
             for p in self.scan.fixed:
                 for k, piece in enumerate(p.pieces):
-                    self.fixed_paths[collider(f"{self.ROOT}/Fixed/{prim_name(f'o{p.id}', p.name)}_{k}", piece, p.friction, p.middle)] = p.id
+                    self.fixed_paths[self._collider(stage, f"{self.ROOT}/Fixed/{prim_name(f'o{p.id}', p.name)}_{k}", piece, p.friction, p.middle)] = p.id
             for path in (*self.surface_paths.values(), *self.fixed_paths):
                 ignore_base(path)
             wanted = []
             for i, t in enumerate(self.scan.things):
                 path = f"{self.ROOT}/Things/{prim_name(f'o{t.id}', t.name)}"
                 wanted.append(path)
-                b = self.model.body_pose(i, self.model.home[i])
-                x = UsdGeom.Xform.Define(stage, path)
-                x.AddTranslateOp().Set(Gf.Vec3d(*map(float, b[:3])))
-                x.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(1.0, 0.0, 0.0, 0.0))
-                prim = x.GetPrim()
-                UsdPhysics.RigidBodyAPI.Apply(prim)
-                mass = UsdPhysics.MassAPI.Apply(prim)
-                mass.CreateMassAttr(t.mass)
-                mass.CreateCenterOfMassAttr(Gf.Vec3f(*map(float, t.com)))
-                for k, piece in enumerate(t.pieces):
-                    collider(f"{path}/p{k}", piece, t.friction)
+                self._body(stage, path, i, self.model.home[i])
             for prim in Usd.PrimRange(stage.GetPrimAtPath(self.robot_path)):
                 # The robot's colliders and links as IsaacWorld.build sets them: what counts as a touch is measured from the offsets.
                 if prim.HasAPI(UsdPhysics.CollisionAPI):
-                    offsets(prim)
+                    self._offsets(prim)
                     if "finger" in str(prim.GetPath())[len(self.robot_path):]:
-                        UsdShade.MaterialBindingAPI.Apply(prim).Bind(material(PAD_FRICTION), UsdShade.Tokens.strongerThanDescendants, "physics")
+                        UsdShade.MaterialBindingAPI.Apply(prim).Bind(self._material(stage, PAD_FRICTION), UsdShade.Tokens.strongerThanDescendants, "physics")
                         self.pad_colliders += 1
                 # Only the links ask for PhysX's report: a pair is in it when either body asks. With the things asking too, all their
                 # pieces' contacts with the table came along whenever they were awake, and reading 95 of them took 0.4 ms of a 1 ms step.
@@ -958,6 +1042,8 @@ class ScanWorld:
         return {(links[k] if k < len(links) else "", o) for k, o in self.contact_tracker.touching()} if self.contact_tracker else set()
 
     def _moving(self) -> Set[int]:
+        if self._bodies is None:
+            return set()
         v, w = (np.asarray(x.numpy() if hasattr(x, "numpy") else x).reshape(-1, 3) for x in self._bodies.get_velocities())
         fast = (np.linalg.norm(v, axis=1) > MOVING[0]) | (np.linalg.norm(w, axis=1) > MOVING[1])
         return {int(i) for i in np.nonzero(fast)[0]} - self.model.away
@@ -990,6 +1076,112 @@ class ScanWorld:
         ids = dict.fromkeys(o for _, o, _ in entries if o in self.scan.ids)
         return outcome, stopped, [(o, m.poses[self.scan.ids.index(o)]) for o in ids]
 
+    def add_thing(self, object_id: int, revision: int, pose: Sequence[float], sha256: bytes, path: str) -> Tuple[int, int, List[Tuple[int, Tuple[float, ...]]]]:
+        """A thing the scan never had, solid from the next step on, or the next shape of one (ADR 0041 section 11): :meth:`correct`'s answer.
+        One that moves or that the arm touches keeps its shape (BUSY, ARM_TOUCHING): ask again."""
+        began = time.monotonic_ns()
+        m = self.model
+        part, i = None, self.scan.ids.index(object_id) if object_id in self.scan.ids else -1
+        try:
+            part = load_added(path, sha256, object_id, self.scan)
+            for p in part.pieces:
+                p.faces()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error) as e:
+            print(f"[scan] thing {object_id} cannot be used: {e}", flush=True)
+        if part is None:
+            outcome, stopped, at = wire.BAD_PART, object_id, None
+        else:
+            self.read()
+            outcome, stopped, at = m.check_added(part, revision, pose, lambda: self.arm.at(self.joint_values()), self._touching(), self._moving())
+        checked = time.monotonic_ns()
+        if outcome == wire.APPLIED:
+            if i < 0:
+                i = len(self.scan.things) - 1
+                self._add_body(i, at)
+                m.away.discard(i)
+            else:
+                self._exchange(i)
+                self._switch([i] if i in m.away else [], True)
+                self._put([i], [at])
+            m.poses[i] = at
+            if self.contact_tracker is not None:
+                self.contact_tracker.objects[self.body_paths[i]] = object_id
+                self.contact_tracker.forget(object_id)
+            m.revision += 1
+        # The 1 kHz loop waits for this: the figure of docs/metrics.md, "Pause for an added thing".
+        print(f"[scan] thing {object_id} revision {revision} ({len(part.pieces) if part else 0} pieces): outcome {outcome}, worked out in "
+              f"{(checked - began) / 1e6:.1f} ms, carried out in {(time.monotonic_ns() - checked) / 1e6:.1f} ms", flush=True)
+        return outcome, stopped, [(object_id, m.poses[i])] if i >= 0 else []
+
+    def _side_stage(self):
+        """An empty stage with the paths things stand under: a body is written there and copied over in one go, so that PhysX never sees
+        half of one."""
+        from pxr import Usd, UsdGeom
+
+        side = Usd.Stage.CreateInMemory()
+        UsdGeom.SetStageMetersPerUnit(side, 1.0)
+        UsdGeom.SetStageUpAxis(side, UsdGeom.Tokens.z)
+        for path in ("/World", self.ROOT, f"{self.ROOT}/Things"):
+            UsdGeom.Xform.Define(side, path)
+        UsdGeom.Scope.Define(side, f"{self.ROOT}/Materials")
+        return side
+
+    def _copy(self, side, path: str) -> None:
+        from pxr import Sdf
+
+        if not Sdf.CopySpec(side.GetRootLayer(), path, self._stage.GetSessionLayer(), path):
+            raise RuntimeError(f"{path} could not be copied into the running stage")
+
+    def _copy_materials(self, side) -> None:
+        for path in self._materials.values():
+            if side.GetPrimAtPath(path) and not self._stage.GetPrimAtPath(path):
+                self._copy(side, path)
+
+    def _add_body(self, index: int, pose: Sequence[float]) -> None:
+        """One body more in the running simulation. PhysX reads it in by putting every other body back to the pose the stage has for it, at
+        rest (the arm it leaves alone): so all of them are read before and written back after, before a step is made."""
+        from isaacsim.core.experimental.prims import RigidPrim
+
+        t = self.scan.things[index]
+        path = f"{self.ROOT}/Things/{prim_name(f'o{t.id}', t.name)}"
+        side = self._side_stage()
+        self._body(side, path, index, pose)
+        self._copy_materials(side)
+        held = None
+        if self._bodies is not None:
+            held = [np.array(x.numpy() if hasattr(x, "numpy") else x) for x in (*self._bodies.get_world_poses(), *self._bodies.get_velocities())]
+        self._copy(side, path)
+        self._physx_sim.flush_changes()
+        if held is not None:
+            self._bodies.set_world_poses(positions=held[0], orientations=held[1])
+            self._bodies.set_velocities(held[2], held[3])
+        self.body_paths.append(path)
+        self._bodies = RigidPrim(self.body_paths)  # the order of the model's things; the one before stays valid
+        self._pieces_of[path] = [f"p{k}" for k in range(len(t.pieces))]
+
+    def _exchange(self, index: int) -> None:
+        """The pieces under a body for those of its next shape; the body itself stays, and so does everything else."""
+        from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+        t, path = self.scan.things[index], self.body_paths[index]
+        side = self._side_stage()
+        UsdGeom.Xform.Define(side, path)
+        revision = self.model.added[index]
+        names = [f"r{revision}_{k}" for k in range(len(t.pieces))]
+        for name, piece in zip(names, t.pieces):
+            self._collider(side, f"{path}/{name}", piece, t.friction)
+        self._copy_materials(side)
+        with Usd.EditContext(self._stage, self._stage.GetSessionLayer()):
+            for name in self._pieces_of[path]:
+                self._stage.RemovePrim(f"{path}/{name}")
+            for name in names:
+                self._copy(side, f"{path}/{name}")
+            mass = UsdPhysics.MassAPI(self._stage.GetPrimAtPath(path))
+            mass.GetMassAttr().Set(t.mass)
+            mass.GetCenterOfMassAttr().Set(Gf.Vec3f(*map(float, t.com)))
+        self._physx_sim.flush_changes()
+        self._pieces_of[path] = names
+
     def place(self, cause: int, object_id: int, pose: Sequence[float]) -> Tuple[int, Tuple[float, ...]]:
         """Applies or refuses one placement, or RESET (object 0): (outcome, the thing's pose now; no pose for object 0)."""
         self.read()
@@ -1001,10 +1193,13 @@ class ScanWorld:
                   f"{(time.monotonic_ns() - began) / 1e6:.1f} ms", flush=True)
         if outcome == wire.APPLIED:
             if i < 0:
-                self._switch(sorted(self.model.away), True)
-                if self.scan.things:
-                    self._put(range(len(self.scan.things)), self.model.home)
-                self.model.poses = list(self.model.home)
+                # As it was scanned: what the scan never had is out of the simulation until a correction brings it back.
+                scanned = [k for k in range(len(self.scan.things)) if k not in self.model.added]
+                self._switch(sorted(set(self.model.added) - self.model.away), False)
+                self._switch(sorted(self.model.away - set(self.model.added)), True)
+                if scanned:
+                    self._put(scanned, [self.model.home[k] for k in scanned])
+                self.model.poses = [self.model.poses[k] if k in self.model.added else p for k, p in enumerate(self.model.home)]
                 if self.contact_tracker is not None:
                     self.contact_tracker.clear()
             else:

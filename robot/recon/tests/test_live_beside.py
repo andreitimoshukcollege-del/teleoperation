@@ -98,7 +98,11 @@ def test_it_stays_gone_until_the_answer_and_the_answer_counts():
         w.step()
     assert w.things[CAN].state == "gone" and b.asked == [(CAN_AT, True)]        # asked once
     b.result = Place(TO, 1.0, 0.5)
-    assert w.step()[CAN] == "moved" and np.allclose(w.things[CAN].place.T, TO)
+    assert w.step()[CAN] == "unsure" and np.allclose(w.states.found[2].T, TO)
+    for _ in range(6):                                          # asked again, and the same (a box beside it may be asked for first: no)
+        b.result = Place(TO, 1.0, 0.5) if b.task else None
+        w.step()
+    assert w.things[CAN].state == "moved" and b.asked.count((CAN_AT, True)) == 2 and w.things[BOX].state == "there"
 
 
 def test_an_answer_about_a_thing_that_came_back_is_dropped():

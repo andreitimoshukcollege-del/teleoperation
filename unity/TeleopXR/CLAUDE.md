@@ -489,7 +489,8 @@ and a GPU with Vulkan video encoding (this PC: RTX 4060 Laptop).
 2. `just install-galaxy` installs it over USB (`just install-galaxy sim` the sim app).
 3. `just push-galaxy-config` points the app at the robot's current LAN address without a
    rebuild. Use `just push-galaxy-config auto false` the first time you try the controls: the
-   virtual arm moves and the real one doesn't. It finds the robot itself (`just robot-ip`); pass an address to override. It pushes a
+   virtual arm moves and the real one doesn't. It finds the robot itself (`just robot-ip`); pass an address to override.
+   `copy=<address>` as the last word names a simulated copy that runs beside the robot (docs/adr/0041 section 8). It pushes a
    full `jetrover_connection.json` override to the app's files directory; restart the app
    afterwards.
 4. The headset must be on the robot's network, or run Tailscale. **It finds the robot itself at

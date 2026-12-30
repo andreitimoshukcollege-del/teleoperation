@@ -203,7 +203,7 @@ isaac-relay-firewall ports="6000,6002,6003,6006,6008,6009":
 unity-world-jetrover-xr:
     just _unity-batch TeleopXR Teleop.XR.Editor.XrJetRoverWorldSetup.Run
 
-# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. With `moved` (docs/adr/0041; a JSON: {"arm": [yaw, shoulder, elbow, wrist, roll in rad, gripper 0 to 1], "parts": [{"name", "position": [x,y,z], "rotation": [w,x,y,z]}]}, each pose the part's bounding-box middle in base_link) it skips all that and plays a simulation that has those parts there through the app's own code (a world status with the file's sha256 and world frames, ScanWorldTwin, the card's SIMULATION label): five views, 09-by-hand (a ray from the eye drags a thing 15 cm: its see-through copy), 06-stopped once the frames have ended, and the label close up at the headset's pixel density (07, 08). It fails unless every part stands where the frames have it, another file's simulation moves nothing, the label says the right words and is seen, and each moved part alone keeps its hatching, is whole outside the bench volume and faint at a control, and unless by hand a fixed part cannot be taken, the copy is where the ray has it, the thing stays, and letting go asks for one move. Nothing is saved to the scene. Close that project's editor first
+# Load a headset scan file (docs/recon-scan-format.md) into unity/TeleopXR's JetRover scene the way the app does (ReconSceneBridge) and render it: first every state of the scene card and its buttons (states/: a new place, the first scan, building, receiving, the first scan fading in, the scene, scene changed, a re-scan, a calibration warning, the new scan crossfading in over old (the scan before it; the same file when old is not given) with its notice, failed, auto, hidden, no link; each from the operator's eye, the card close up, and an overview for the scenes; states.txt says which is which), then five views of the scan: the operator's default view, closer over the table, an overview, the SCAN switch and the console. Checks the scan's frame: fails unless Teleop.RobotArm's FK puts the gripper within 10 mm and 1 deg of the scan's own check points with its joint offsets. The arm is posed at the first check point's reading, with a magenta sphere where the scan puts the wrist pivot for it. Also times the operator's view at 2048x2048 with the scan shown and hidden (timing.txt: this PC's GPU, an editor stand-in for recon_render_ms, not the headset's). PNGs and timing.txt go to the Windows temp folder (teleop-recon\<time>\) and, when out is given, are copied there. With `moved` (docs/adr/0041; a JSON: {"arm": [yaw, shoulder, elbow, wrist, roll in rad, gripper 0 to 1], "parts": [{"name", "position": [x,y,z], "rotation": [w,x,y,z]}]}, each pose the part's bounding-box middle in base_link) it skips all that and plays a simulation that has those parts there through the app's own code (a world status with the file's sha256 and world frames, ScanWorldTwin, the card's SIMULATION label): five views, 09-by-hand (a ray from the eye drags a thing 15 cm: its see-through copy), 06-stopped once the frames have ended, and the label close up at the headset's pixel density (07, 08). It fails unless every part stands where the frames have it, another file's simulation moves nothing, the label says the right words and is seen, and each moved part alone keeps its hatching, is whole outside the bench volume and faint at a control, and unless by hand a fixed part cannot be taken, the copy is where the ray has it, the thing stays, and letting go asks for one move. It also checks the simulated copy beside the robot (section 8 there) with two scripted hosts, one line `beside: row ...: PASS` or `FAIL` for each of six situations and pictures 20-beside-*. Nothing is saved to the scene. Close that project's editor first
 [group('headset (Galaxy XR)')]
 unity-preview-recon-xr file out="" old="" moved="":
     #!/usr/bin/env bash
@@ -551,14 +551,16 @@ install-galaxy app="robot":
     just _adb devices -l
     just _adb install -r "$(wslpath -m "$apk")"
 
-# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`.
+# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. `app=sim` refuses it.
 [group('headset (Galaxy XR)')]
-push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot":
+push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot" copy="":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{motion}}" in true|false) ;; *) echo "error: motion must be true or false, got '{{motion}}'" >&2; exit 1 ;; esac
     case "{{discover}}" in true|false) ;; *) echo "error: discover must be true or false, got '{{discover}}'" >&2; exit 1 ;; esac
     just _galaxy-app-id "{{app}}" > /dev/null
+    copy="{{copy}}"; copy="${copy#copy=}"
+    [ "{{app}}" = robot ] || [ -z "$copy" ] || { echo "error: app={{app}} takes no copy: only the robot's app has a simulated copy beside the robot" >&2; exit 1; }
     # The sim app must never be pointed at the real robot: it needs the GPU machine's address, and never discovers.
     if [ "{{app}}" = sim ]; then
         case "{{host}}" in auto|"") echo "error: app=sim needs the Isaac host's address (the GPU machine): just push-galaxy-config <address> true false sim" >&2; exit 1 ;; esac
@@ -578,19 +580,32 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
     esac
     tmp=$(mktemp --suffix=.json)
     trap 'rm -f "$tmp"' EXIT
-    python3 - "$tmp" "$host" "{{motion}}" "{{discover}}" <<'PY'
-    import json, sys
+    python3 - "$tmp" "$host" "{{motion}}" "{{discover}}" "$copy" <<'PY'
+    import ipaddress, json, sys
     cfg = json.load(open("unity/Teleop.Bridge/Runtime/Resources/jetrover_connection.json", encoding="utf-8"))
     cfg["RemoteHost"] = sys.argv[2]
     cfg["ConfirmHardwareMotion"] = sys.argv[3] == "true"
     # false: the address given is the only one (the Isaac JetRover, docs/adr/0034): a real robot nearby is never found instead.
     cfg["DiscoverRobot"] = sys.argv[4] == "true"
+    # The app reads it the same way (JetRoverBeside.TryReadHost) and refuses the robot's own; here it is said before the push.
+    copy = sys.argv[5].strip()
+    if copy:
+        address, colon, base = copy.partition(":")
+        try:
+            address = str(ipaddress.IPv4Address(address))
+            base = int(base) if colon else 6000
+            if not 1 <= base <= 65533: raise ValueError
+        except ValueError:
+            sys.exit(f"error: copy must be an IPv4 address or address:port base, got '{copy}'")
+        if address == cfg["RemoteHost"] and base + 2 == cfg["JointRemotePort"]:
+            sys.exit(f"error: copy={copy} is the robot's own address")
+    cfg["CopyHost"] = copy
     json.dump(cfg, open(sys.argv[1], "w"), indent=2)
     PY
     dest=/sdcard/Android/data/$(just _galaxy-app-id "{{app}}")/files
     just _adb shell mkdir -p "$dest"
     just _adb push "$(wslpath -m "$tmp")" "$dest/jetrover_connection.json"
-    echo "Galaxy XR app ({{app}}) now targets $host, hardware motion {{ if motion == "true" { "ON" } else { "OFF (virtual arm only)" } }}, discovery {{ if discover == "true" { "on" } else { "OFF (this address only)" } }}; restart the app to pick it up."
+    echo "Galaxy XR app ({{app}}) now targets $host, hardware motion {{ if motion == "true" { "ON" } else { "OFF (virtual arm only)" } }}, discovery {{ if discover == "true" { "on" } else { "OFF (this address only)" } }}${copy:+, a simulated copy at $copy}; restart the app to pick it up."
 
 # Put a scene scan on the Galaxy XR without a rebuild (docs/adr/0040 amendment 3): pushes file, a headset scan file (docs/recon-scan-format.md, TSCN), to the app's files/recon/current.tscan. The running app notices the new file within about a second and swaps it in (the old one stays drawn if the new one is refused); SCAN on the bench shows and hides it, with its age and any joint-offset warning. app=robot (the default) or app=sim. Pushed to a temporary name and renamed, so the app never reads half a file
 [group('headset (Galaxy XR)')]

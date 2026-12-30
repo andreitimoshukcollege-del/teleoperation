@@ -97,7 +97,8 @@ namespace Teleop.XR.Editor
             Debug.Log($"{Tag} beside: {row}: the faint robot changes {faint} pixels of the picture, the solid copy {solid}");
             if (faint < 500) Bad($"the faint robot is hardly seen: it changes {faint} pixels");
             if (solid < 2000) Bad($"the solid copy is hardly seen: it changes {solid} pixels");
-            CheckSeeThrough(cam, run.Faint.gameObject, run.Solid.gameObject, Png("1-see-through"), Bad);
+            foreach (ArmAppearance look in Object.FindObjectsByType<ArmAppearance>(FindObjectsInactive.Exclude))
+                CheckSeeThrough(cam, look.gameObject, Png(look.gameObject == run.Faint.gameObject ? "1-see-through" : "1-see-through-target"), Bad);
             run.CheckCommands(true, Bad);
             Done();
 
@@ -195,9 +196,10 @@ namespace Teleop.XR.Editor
         /// What is behind the faint arm shows through it: a plain wall put up right behind it must change most of the pixels the arm is
         /// drawn in. An arm drawn solid hides the wall, so none of them change.
         /// </summary>
-        private static void CheckSeeThrough(Camera cam, GameObject faint, GameObject other, string png, Action<string> bad)
+        private static void CheckSeeThrough(Camera cam, GameObject faint, string png, Action<string> bad)
         {
             const float MostOfIt = 0.8f;
+            const int Alone = 31; // a layer nothing is on: the arm and the wall are the whole picture
             const int Changed = 12; // of 255, the sum over the three colours: over the renderer's own rounding
             Vector3 eye = Views[0].From, middle = Middle(faint), ahead = (middle - eye).normalized;
             Bounds all = faint.GetComponentsInChildren<Renderer>().Select(r => r.bounds).Aggregate((a, b) => { a.Encapsulate(b); return a; });
@@ -226,9 +228,14 @@ namespace Teleop.XR.Editor
             }
 
             bool Other(Color32 a, Color32 b) => Math.Abs(a.r - b.r) + Math.Abs(a.g - b.g) + Math.Abs(a.b - b.b) > Changed;
-            other.SetActive(false); // the solid arm may stand before the faint one
+            Dictionary<GameObject, int> layers = faint.GetComponentsInChildren<Transform>(true).ToDictionary(t => t.gameObject, t => t.gameObject.layer);
+            int mask = cam.cullingMask;
+            cam.cullingMask = 1 << Alone;
+            wall.layer = Alone;
+            foreach (GameObject part in layers.Keys) part.layer = Alone;
             Color32[] arm = Take(true, false), without = Take(false, false), walled = Take(true, true, png);
-            other.SetActive(true);
+            foreach (KeyValuePair<GameObject, int> was in layers) was.Key.layer = was.Value;
+            cam.cullingMask = mask;
             faint.SetActive(true);
             Object.DestroyImmediate(wall);
             Object.DestroyImmediate(paint);
@@ -241,16 +248,15 @@ namespace Teleop.XR.Editor
             }
 
             float share = of == 0 ? 0f : through / (float)of;
-            Debug.Log($"{Tag} beside: 1 together: behind the faint arm a wall shows through {through} of its {of} pixels, {share * 100f:F0} %");
-            if (share < MostOfIt) bad($"the faint arm is not see-through: what is behind it shows in {share * 100f:F0} % of its pixels, expected {MostOfIt * 100f:F0}");
+            Debug.Log($"{Tag} beside: 1 together: behind '{faint.name}' a wall shows through {through} of its {of} pixels, {share * 100f:F0} %");
+            if (share < MostOfIt) bad($"'{faint.name}' is not see-through: what is behind it shows in {share * 100f:F0} % of its pixels, expected {MostOfIt * 100f:F0}");
         }
 
-        /// <summary>The see-through look an arm takes at the app's start, which edit mode does not run. The scene is never saved with it.</summary>
+        /// <summary>The see-through look that the robot's arm and the operator's target arm take at the app's start, which edit mode does not run. The scene is never saved with it.</summary>
         private static void MakeFaint(JetRoverArmRig arm)
         {
-            ArmAppearance look = arm.GetComponent<ArmAppearance>();
-            if (look == null) throw new InvalidOperationException($"'{arm.name}' has no {nameof(ArmAppearance)}");
-            look.Apply();
+            if (arm.GetComponent<ArmAppearance>() == null) throw new InvalidOperationException($"'{arm.name}' has no {nameof(ArmAppearance)}");
+            foreach (ArmAppearance look in Object.FindObjectsByType<ArmAppearance>(FindObjectsInactive.Include)) look.Apply();
         }
 
         private static Vector3 Middle(GameObject arm)

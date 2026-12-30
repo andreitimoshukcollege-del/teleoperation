@@ -38,7 +38,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, tripod, wirekeep, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -2451,6 +2451,28 @@ class Build:
         self.warnings.append(f"[{name}] {text}")
 
     # ------------------------------------------------------------------------------------------------------ parts
+    def join_same(self, parts, dips):
+        """A part inside another one is the same thing (twice.py): it goes, and its outlines and what stood on it are the
+        other's. Changes parts and dips; the seeds stay as they are, for their faces are taken."""
+        for name, of, share in twice.find(parts):
+            i, k = (int(x.split("_")[1]) for x in (name, of))
+            self.log(f"[{name}] {share:.2f} of it lies inside {of}: the same thing, no part of its own")
+            under = next(p["meta"]["stands_on"] for p in parts if p["name"] == name)
+            parts[:] = [p for p in parts if p["name"] != name]
+            dips[:] = [x for x in dips if x[2] != name]
+            for p in parts:
+                if p["meta"]["stands_on"] == name:
+                    p["meta"]["stands_on"] = of if p["name"] != of else under if under != of else "support"
+            es = self.masks.setdefault(k, [])
+            for e in self.masks.pop(i, []):
+                o = next((o for o in es if o["view"] is e["view"]), None)
+                if o is None:
+                    es.append(e)
+                elif e["ok"] and o["ok"]:
+                    o["mask"], o["raw"] = o["mask"] | e["mask"], o["raw"] | e["raw"]
+                    if o.get("sharp") is not None:
+                        o["sharp"] = o["sharp"] | (e["mask"] if e.get("sharp") is None else e["sharp"])
+
     def parts_geometry(self):
         """[(part dict without texture)]: support, objects (shape or measured), the rest of the scene."""
         parts = []
@@ -2534,6 +2556,7 @@ class Build:
                 parts.append(dict(name=f"object_{s.id}", label=f"object {s.id} (measured mesh)", V=V, F=F,
                                   cls=cls, texel=TEXEL["object"], basis=None, meta=meta))
                 taken |= foot
+        self._optional("the same thing twice", self.join_same, parts, dips)
         parts.sort(key=lambda p: int(p["name"].split("_")[1]))
         kept = self.kept.parts if self.kept is not None else []     # they have their paint, and join the parts after texture()
         if kept:

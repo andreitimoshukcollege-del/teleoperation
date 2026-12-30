@@ -482,9 +482,10 @@ closed at once (and logged). A camera that is not `streaming` answers nothing, a
 picture at a time and hands on new colour between two, so the operator's video waits for one packing at most.
 
 **Between two machines** (30 December 2026: this service playing a recording on one, the live scan on another, through ssh over a
-link with a round trip of about 90 ms; five minutes, not in `results/`, so not citable): a picture was on its way for 90 ms
-(median; 95 % within 189 ms), and both cameras together took 1.4 MB a second, at 3.8 pictures a second each. The reader's clock estimate can be wrong by half the round trip, here 45 ms, and so can that
-time.
+link with a round trip of about 90 ms; five minutes, not in `results/`, so not citable): a picture waited
+144 ms to be asked for and was on its way for 49 ms (medians; 95 % within 297 and 137 ms), and both cameras together took 1.7 MB a
+second, at 4.7 pictures a second each. The reader's clock estimate can be wrong by half the round trip, here 45 ms, and so can these
+times.
 
 **`status`** adds per camera `depth_tap_clients`, `depth_tap_sent`, `depth_tap_unstamped` and `depth_tap_cost_us` (packing and
 handing over one picture, mean CPU time).

@@ -124,7 +124,7 @@ followed.
 
 What stands on the table and isn't a part of the scan. It is listed once it has stood still for at least three pairs of
 pictures. It is at least about 12 mm long or wide and 10 mm high. One that could be a thing that has just gone missing waits
-up to about 3 s for its number.
+about 3 s for its number, and longer while the search for that thing hasn't answered yet: it looks for one thing after the other.
 
 | Field | Meaning |
 |---|---|

@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Teleop.Core.Reconstruction;
 using Teleop.RobotArm.World;
+using Teleop.RobotHost.Live;
 using Teleop.RobotHost.Recon;
 
 namespace Teleop.RobotHost.World
@@ -37,8 +38,10 @@ namespace Teleop.RobotHost.World
 
         public const string AddBlocks = "python -m teleop_recon physics <scan.tscan> -o <new.tscan> (in robot/recon)";
 
-        private ScanWorldFile(string path, WorldScene scene, byte[] sha256)
+        private ScanWorldFile(string path, WorldScene scene, byte[] sha256, ReconScan scan)
         {
+            Parts = LiveReportReader.Parts(scan);
+            ManifestJson = scan.ManifestJson;
             Path = path;
             Scene = scene;
             Sha256 = sha256;
@@ -47,6 +50,10 @@ namespace Teleop.RobotHost.World
         public string Path { get; }
         public WorldScene Scene { get; }
         public byte[] Sha256 { get; }
+
+        /// <summary>Every part of the file, solid or not, as the live scan's reports name them.</summary>
+        public LiveScanPart[] Parts { get; }
+        public string ManifestJson { get; }
 
         /// <summary>Reads and checks the scan. Throws <see cref="ScanWorldException"/>, whatever is wrong with it.</summary>
         public static ScanWorldFile Load(string path, string robotProfile)
@@ -77,7 +84,7 @@ namespace Teleop.RobotHost.World
             }
 
             using JsonDocument manifest = JsonDocument.Parse(scan.ManifestJson);
-            return new ScanWorldFile(path, Read(path, scan, manifest.RootElement, robotProfile), SHA256.HashData(bytes));
+            return new ScanWorldFile(path, Read(path, scan, manifest.RootElement, robotProfile), SHA256.HashData(bytes), scan);
         }
 
         /// <summary>

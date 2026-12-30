@@ -17,6 +17,7 @@ using Teleop.RobotHost.Recording;
 using Teleop.RobotHost.Relay;
 using Teleop.RobotHost.Time;
 using Teleop.RobotHost.ArmServer;
+using Teleop.RobotHost.Live;
 using Teleop.RobotHost.World;
 using Teleop.RobotArm.World;
 
@@ -252,6 +253,8 @@ namespace Teleop.RobotHost
             // A world beside the arm (docs/adr/0034 decision 7, J4): the scene file, which the Isaac bridge runs too, served on
             // its world socket over the arm-server wire's world messages. RobotHost decides where objects go (WorldHost).
             WorldHost? world = null;
+            // The live scan's reports, by which a scanned table is corrected (docs/adr/0041 section 9): off without --live-reports.
+            LiveSceneHost? live = null;
             ArmServerClient? worldServer = null;
             if ((a.ScenePath != null || scanWorld != null) && jointTransport != null)
             {
@@ -287,10 +290,16 @@ namespace Teleop.RobotHost
                 worldServer.ContactsSink = (sensed, contacts) =>
                 {
                     if (recorder != null && recorder.IsActive) recorder.Record(SessionLines.WorldContacts(clock.NowTicks, sensed, contacts.Span));
+                    live?.OnContacts(sensed, contacts.Span);
                 };
                 Console.WriteLine(scanWorld != null
                     ? $"[world] scan '{scene.Name}' ({worldPath}, sha256 {ScanWorldFile.Short(sceneSha)}): {scene.Objects.Length} movable things, simulated in {worldServer.Description}"
                     : $"[world] scene '{scene.Name}' ({worldPath}): {scene.Objects.Length} objects, layouts from seed {sceneSeed}, placed in {worldServer.Description}");
+                if (a.LiveReports != null && scanWorld != null)
+                {
+                    live = LiveSceneHost.Start(a, world, scanWorld, worldServer, () => clock.NowTicks, clock.TicksPerSecond,
+                        (file, line) => { if (recorder != null && recorder.IsActive) recorder.RecordBeside(file, line); }, Console.WriteLine);
+                }
             }
 
             // Takes of named scenarios from the headset's RECORD button (docs/adr/0033).
@@ -797,6 +806,7 @@ namespace Teleop.RobotHost
                     if (world != null)
                     {
                         worldServer!.Poll(now);
+                        live?.Tick(now);
                         world.Tick(now, subscribed, operatorMode != "on", sendSide);
                     }
                 }
@@ -818,6 +828,8 @@ namespace Teleop.RobotHost
             }
 
             scenarios?.Stop("RobotHost is stopping");
+            live?.Stop(clock.NowTicks);
+            live?.Dispose();
             worldServer?.Dispose();
             commandGate?.Dispose();
             sigterm?.Dispose();

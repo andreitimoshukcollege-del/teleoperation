@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
@@ -94,12 +95,14 @@ namespace Teleop.RobotHost.Recording
         private bool _fileAuto;
         private long _records;
         private string? _failedDirectory;
+        private readonly Dictionary<string, FileStream?> _beside = new Dictionary<string, FileStream?>(StringComparer.Ordinal);
         private int _manualGeneration;
 
         private readonly struct Item
         {
-            public Item(int generation, string? line, AutoSessionSpec? open, string? closeReason)
+            public Item(int generation, string? line, AutoSessionSpec? open, string? closeReason, string? beside = null)
             {
+                Beside = beside;
                 Generation = generation;
                 Line = line;
                 Open = open;
@@ -110,6 +113,9 @@ namespace Teleop.RobotHost.Recording
             public string? Line { get; }
             public AutoSessionSpec? Open { get; }
             public string? CloseReason { get; }
+
+            /// <summary>The file beside the log that the line goes into; null: the log.</summary>
+            public string? Beside { get; }
         }
 
         public SessionRecorder(string controlPath, long ticksPerSecond, int capacity = DefaultCapacity, double pollSeconds = 0.5,
@@ -161,7 +167,15 @@ namespace Teleop.RobotHost.Recording
         /// Queues one record line (no newline). Called from the main loop: never blocks, never does
         /// I/O. Nothing is kept while no session is open.
         /// </summary>
-        public void Record(string line)
+        public void Record(string line) => Enqueue(line, null);
+
+        /// <summary>
+        /// Queues one line for a file of its own in the session's folder (<c>corrections.jsonl</c>), as <see cref="Record"/> does for the
+        /// log. It is closed with the log, before the session is completed; a file that cannot be written costs only itself.
+        /// </summary>
+        public void RecordBeside(string fileName, string line) => Enqueue(line, fileName);
+
+        private void Enqueue(string line, string? beside)
         {
             if (!_active) return;
             int generation = _activeGeneration;
@@ -172,7 +186,7 @@ namespace Teleop.RobotHost.Recording
                 return;
             }
 
-            _queue.Enqueue(new Item(generation, line, null, null));
+            _queue.Enqueue(new Item(generation, line, null, null, beside));
             _signal.Set();
         }
 
@@ -276,6 +290,7 @@ namespace Teleop.RobotHost.Recording
                     {
                         lastFlush = DateTime.UtcNow;
                         Guard(() => _file!.Flush());
+                        FlushBeside();
                     }
                 }
                 catch (Exception e)
@@ -376,7 +391,8 @@ namespace Teleop.RobotHost.Recording
                     Interlocked.Decrement(ref _queued);
                     if (_file != null && item.Generation == _fileGeneration)
                     {
-                        if (Emit(item.Line)) _records++;
+                        if (item.Beside != null) EmitBeside(item.Beside, item.Line);
+                        else if (Emit(item.Line)) _records++;
                     }
                 }
                 else if (item.Open != null)
@@ -681,6 +697,7 @@ namespace Teleop.RobotHost.Recording
 
         private void Release()
         {
+            CloseBeside();
             try
             {
                 _file?.Dispose();
@@ -710,6 +727,61 @@ namespace Teleop.RobotHost.Recording
             byte[] data = Encoding.ASCII.GetBytes(line + "\n");
             _hash!.AppendData(data);
             return Guard(() => _file!.Write(data, 0, data.Length));
+        }
+
+        private void EmitBeside(string name, string line)
+        {
+            if (_directory == null) return;
+            try
+            {
+                if (!_beside.TryGetValue(name, out FileStream? file))
+                {
+                    _beside[name] = null; // until it is open
+                    _beside[name] = file = new FileStream(Path.Combine(_directory, name), FileMode.Append, FileAccess.Write, FileShare.Read);
+                }
+
+                file?.Write(Encoding.UTF8.GetBytes(line + "\n"));
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                DropBeside(name, e);
+            }
+        }
+
+        private void FlushBeside()
+        {
+            foreach (string name in new List<string>(_beside.Keys))
+            {
+                try
+                {
+                    _beside[name]?.Flush();
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    DropBeside(name, e);
+                }
+            }
+        }
+
+        private void DropBeside(string name, Exception e)
+        {
+            _log($"[record] {name} in {_directory} is not written any further: {e.Message}");
+            FileStream? file = _beside.TryGetValue(name, out FileStream? open) ? open : null;
+            _beside[name] = null; // not tried again in this session
+            try
+            {
+                file?.Dispose();
+            }
+            catch (Exception again) when (again is IOException || again is UnauthorizedAccessException)
+            {
+            }
+        }
+
+        private void CloseBeside()
+        {
+            FlushBeside();
+            foreach (FileStream? file in _beside.Values) file?.Dispose();
+            _beside.Clear();
         }
 
         private bool Guard(Action write, bool reportFailure = true)

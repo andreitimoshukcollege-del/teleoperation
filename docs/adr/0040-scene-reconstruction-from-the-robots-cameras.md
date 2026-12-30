@@ -3888,7 +3888,7 @@ about five a second.
 **2. The tables.** Twelve simulated tables were scanned and recorded again twice each after a change. In these 24 recordings
 42 things of the scan were moved, turned or slid, 8 were taken away and 9 came. 65, 66, 67, 69, 74 and 75 were there while it
 was built. 77 to 82 were opened once it stood, on 29 December; the repairs since then were made with them, so they are known
-tables now.
+tables now. Six more, 83 to 88, were opened once on 30 December, with the code as it is now, and count as known from then on.
 - *Right* is a place within 10 mm and 5 degrees. *Right with the others* means that `pose` or one of `other_poses` is.
 - 7 of the 42 were only turned half round in place and fill the same space as before. All 7 stay `there`: seen from outside
   nothing changed. They are counted on their own; the other 35 stand elsewhere or otherwise than before.
@@ -3896,7 +3896,21 @@ tables now.
 **3. The fair figures: tables seen for the first time.**
 - **77 to 82, on 29 December: of 21 changed things 7 right with the others (4 by `pose` alone) and 5 wrong.** 4 were refused.
   5 stayed `there`, 4 of them turned in place. Of 4 things taken away 3 were told `gone`. No false `moved` or `gone`.
-- FAIR-83-88: to be filled in
+- **83 to 88, on 30 December, in real time: of 18 things that stand elsewhere or otherwise 10 right with the others (5 by `pose`
+  alone), 5 wrong, 3 refused.** The replay: 10 (6), 5 and 3, with the same five wrong. Two more were turned half round in place
+  and stayed `there`.
+  - The wrong ones: a stand 20 mm and half a turn off (its scanned part is 53 mm too short), a cloth 14 to 18 mm and half a
+    turn, a tape measure 8 to 10 mm, a screwdriver 170 degrees, and a ball in the right place but turned by 36 degrees. None
+    was more than twice as far off as it claimed.
+  - 3 of 4 things taken away were told `gone`. **The fourth, a phone, was told `moved`, 588 mm away:** another thing was
+    taken for it.
+  - Nothing that nobody touched was told `moved` or `gone`, also not in 12 untouched recordings (3018 pairs). But one part of
+    the scan that is no thing of its own was told `gone`: a third of it lies in a tape that was moved.
+  - 4 of 5 new things were told; a ball was missed. 10 false `new` ones, 1 of them without `could_be`, for 2 s.
+  - **All five targets set the evening before were missed:** no false `moved` or `gone` (missed by one); at most 1 wrong (5
+    were); all taken away and all new told; a wrong start does no harm (item 7); the re-scan (item 9).
+- **Against 77 to 82 a little more is right and as much is wrong:** 10 of 18 instead of 7 of 17, and 5 wrong each time. What
+  the repairs gained on the known tables shows only weakly on new ones.
 
 **4. The known tables, with the code as it is now.** The 35 things that stand elsewhere or otherwise:
 
@@ -3907,7 +3921,7 @@ tables now.
 
 - Of 8 things taken away 7 were told `gone`, in both. The eighth, a plate (75), stays `unsure`.
 - No false `moved` or `gone` in either. The replay also had 31 recordings of tables nobody touched (7966 pairs): none there.
-- One wrong place in real time was more than twice as far off as its claimed error: a cup (77), 13.2 mm off, claimed 6.4 mm.
+- In real time a cup (77) was 13.2 mm off and claimed 6.4 mm.
 
 **5. What was wrong, and the rule now.**
 - **Two things could be told into the same spot.** Now a thing has one place and a place one thing. What is found just over
@@ -3942,6 +3956,8 @@ never a reason to look.
 - With a start at the true place (replay) 23 of the 35 are right by `pose` alone instead of 16. With the others it stays at 25,
   and at 4 wrong.
 - **With a start at a wrong place one more place is wrong: 5 instead of 4** (a sponge on 75, half a turn off). 24 are right.
+- On 83 to 88 5 were wrong without a start, 6 with a right one, 6 with a poor one and 5 with a neighbour's place. **So a start
+  helps to choose the end, and does not make wrong places fewer.**
 
 **8. New things (`new.py`, `finish.py`).** In real time all 9 things that came were told, each without
 `could_be`. So was one moved thing the scan doesn't have.
@@ -3955,23 +3971,39 @@ never a reason to look.
 builds itself is poorer than what the full scan built. Now what still stands keeps its shape and paint, what moved takes them
 along to its new place, and only the rest is built. Of a moved thing's ends that look alike, the depth of the still decides;
 before, the one that had turned least was taken.
-- @@RESCAN
+
+Things right after a change, in every way (size, surface, place and turn):
+
+| tables | re-scan before `keep.py` | 29 December, evening | now | their full scans |
+|---|---|---|---|---|
+| 83 to 88, seen for the first time | 7 of 86 | - | 19 of 86 | 24 of 88 |
+| 77 to 82 | 23 of 82 | 40 of 82 | 38 of 82 | 40 of 84 |
+| 65 to 75 | 17 of 87 | 33 of 87 | 33 of 87 | 38 of 90 |
+
+- **It is no better than the full scan under it, and on new tables a little poorer.** The last rules made it no better either: 71 of 169 on the
+  known tables, 73 the evening before.
+- None of the 9 new things on the known tables is right.
+- All 8 things taken away on the known tables are gone. On 83 to 88 the phone that was taken away still stands in the re-scan.
+  Nothing that was put elsewhere there is left at its old place.
 - A re-scan takes 18 s alone on the machine; before it were 38 s. A full scan takes 60 s.
 
 **10. A full scan is as it was,** except for the things scanned twice (item 5). Before that rule every array of every part was
 the same to the last bit as without the live scan, on five recordings of the lab and two of the simulated tables.
 
 **11. What is still wrong or open.**
-- **4 places are wrong.** In replay all 4 are on table 77, 10 to 16 mm off: a bottle in both recordings, a carton and a cup.
-  That scan has its cameras 5.5 to 6.8 mm out of place. In real time one of the bottles is refused instead, and a sponge on 75
-  is told half a turn wrong, with no other end named that fits.
+- **Wrong places: 5 of 18 on tables seen for the first time** (item 3), spread over four tables.
+- **On the known tables 4 places are wrong.** In replay all 4 are on table 77, 10 to 16 mm off: a bottle in both
+  recordings, a carton and a cup. That scan has its cameras 5.5 to 6.8 mm out of place. In real time one bottle is refused
+  instead, and a sponge on 75 is half a turn wrong.
 - **Three things are refused because the scan has their shape wrong,** by 10 to 65 mm: a carton (69) and a torch (74, both
   recordings).
 - Heights: of the 28 places that are right or wrong in real time, the middle of the thing is 0.9 mm too high or low in the
   median, at most 8.5 mm (the carton on 77). Of several ends the nearest is counted.
 - A letter that lies on something flat is pulled down to the table. A box turned by 10 degrees in place counts as near its old
   place.
-- A thing taken away can stay `unsure` (item 4).
+- A thing taken away can stay `unsure` (item 4) or be told `moved` when another thing is taken for it (item 3).
 - A moved thing can show up as `new` without `could_be` (item 8).
-- Boards, bottles and cloths are not built right enough, in a full scan either.
+- **The full scan's shapes are the limit.** On 83 to 88 12 of 44 things were right in every way; on 77 to 82 it was about half.
+  The worst edge of a thing was 7.2 mm off in the median, and more than 20 mm for 8 of 42. All four long screwdrivers were cut
+  short (by 18 to 137 mm), both stands too low (53 and 61 mm), a plate was 110 mm too long. 2 things were missing.
 - There is no live camera source yet, and nothing has run at the robot.

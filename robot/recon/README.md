@@ -200,25 +200,27 @@ environment.
 
 **What to expect.** A place is *right* within 10 mm and 5 degrees. *Right with the others* means that `pose` or one of
 `other_poses` is. The words are those of docs/metrics.md, "The live scan"; more figures are in amendment 20.
-- **On six tables seen for the first time (77 to 82, 29 December), of 21 changed things 7 were right with the others and 5
-  wrong.** 4 were refused, and 5 stayed `there`, 4 of them only turned half round in place. Nothing that stood still was told
-  `moved` or `gone`.
-- FAIR-83-88: to be filled in
-- On all twelve test tables, which are known by now, 35 things stood elsewhere or otherwise than before. In real time 24 were
-  right with the others (20 by `pose` alone), 4 wrong, 5 refused, and 2 stayed `there`. With every search waited for: 25 (16),
-  4, 4 and 2. Again nothing that stood still was told `moved` or `gone`.
+- **On six tables seen for the first time (83 to 88, 30 December, in real time), of 18 things put elsewhere or otherwise 10
+  were right with the others (5 by `pose` alone), 5 wrong and 3 refused.** Of 4 things taken away 3 were told `gone`, and one
+  was told `moved`, 588 mm away. Of 5 new things 4 were told. No thing that nobody touched was told `moved` or `gone`, but one
+  part of the scan was that is no thing of its own. These figures missed every target set for them.
+- On six others (77 to 82, 29 December, before the last repairs) 7 of 17 were right with the others and 5 wrong.
+- On the twelve tables it was repaired with, which flatter it, 35 things stood elsewhere or otherwise than before. In real
+  time 24 were right with the others (20 by `pose` alone), 4 wrong, 5 refused, and 2 stayed `there`. With every search
+  waited for: 25 (16), 4, 4 and 2. Nothing that stood still was told `moved` or `gone`.
 
 **What it can't do.**
-- **A given place can be wrong.** In real time 4 of the 35 were: 3 by 10 to 13 mm, one of these more than twice the
-  error it claimed, and one by half a turn.
-- **It often gives no place.** Then the thing is `unsure`: 5 of the 35. The commonest cause is that the scan has the thing's
-  shape wrong.
+- **A given place can be wrong.** On tables seen for the first time 5 of 18 were: by 8 to 20 mm, by half a turn, or both,
+  and a ball only by its turn. On the known tables one was more than twice as far off as it claimed.
+- **It often gives no place.** Then the thing is `unsure`: 3 of the 18, and 5 of the 35 on the known tables, there mostly
+  because the scan has the thing's shape wrong.
 - **`pose` alone is often the wrong end.** A reader has to look at `other_poses`.
 - **A thing turned half round in place, so that it fills the same space, stays `there`.** So can a small move: under about
   6 mm, or a turn no larger than the search itself may be off.
 - **A round thing's turn about its own axis isn't seen.** The report says so with `free_axis`, also for a mug whose handle the
   scan lacks.
-- **A thing taken away can stay `unsure`:** 1 of 8 did.
+- **A thing taken away can stay `unsure`** (1 of 8 on the known tables), **or be told `moved`** when another thing is taken for
+  it (1 of 4 on 83 to 88).
 - **`new` can be false.** Most false ones say which known thing they could be (`could_be`), not all.
 - **The finished parts of new things were not right** in the test: none of three (a board in two halves, a bottle and a
   cloth too low or too short). A build of the whole recording had the same faults.
@@ -230,8 +232,9 @@ environment.
 
 **A re-scan keeps what hasn't changed** (`keep.py`). A full scan with `--pair-dir` leaves there its file and what each Femto
 saw. A later re-scan with the same calibration runs the same check: what still stands keeps its shape and paint, what moved
-takes them along, and only the rest is built. It takes 18 s alone on the machine (before: 38 s), a full scan 60 s. Its other
-figures are in amendment 20.
+takes them along, and only the rest is built. It takes 18 s alone on the machine (before: 38 s), a full scan 60 s. On
+tables seen for the first time 19 of 86 things were right after a change, in the full scans under it 24 of 88. More in
+amendment 20.
 
 ## Environment
 

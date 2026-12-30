@@ -69,6 +69,7 @@ namespace Teleop.RobotHost.Tests.Live
             private readonly Queue<(uint, PlaceOutcome, byte, ObjectPose[])> _corrected = new();
             private long _state;
             private bool _fresh;
+            private byte _revision; // of the one added thing
 
             public bool HasWorld => true;
             public ReadOnlySpan<byte> SceneSha256 => Sha;
@@ -117,8 +118,16 @@ namespace Teleop.RobotHost.Tests.Live
                 Assert.Equal(sha256.ToArray(), System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
                 byte id = pose.Id;
                 int had = Things.FindIndex(t => t.Id == id);
+                if (had >= 0 && revision <= _revision)
+                {
+                    _corrected.Enqueue((request, PlaceOutcome.NotMovable, id, Array.Empty<ObjectPose>())); // as the bridge: it has that shape
+                    return true;
+                }
+
+                if (Answer == PlaceOutcome.Applied) _revision = revision;
                 if (Answer == PlaceOutcome.Applied && had < 0) Things.Add(pose);
                 else if (Answer == PlaceOutcome.Applied) Things[had] = pose; // its next shape
+                if (Silent) return true;
                 _corrected.Enqueue((request, Answer, 0, Answer == PlaceOutcome.Applied ? new[] { pose } : Array.Empty<ObjectPose>()));
                 return true;
             }
@@ -585,6 +594,22 @@ namespace Teleop.RobotHost.Tests.Live
             rig.Run(1500);
             Assert.Equal(2, rig.Sim.Added[^1].Revision); // refused, the revision was never used
             Near(middle + new Vector3(0.05f, 0, 0), rig.Sim.Added[^1].Pose);
+            Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public void AFinishedShapeWhoseAnswerWasLost_IsNotShiftedTwice()
+        {
+            Rig rig = Finishing(FinishedBox(0.06f, 0.04f, 0.09f, out Vector3 middle), 60);
+            rig.Run(1000);
+            Assert.Single(rig.Sim.Added);
+            rig.Sim.Silent = true;
+            for (int i = 0; i < 40 && rig.Sim.Added.Count < 2; i++) rig.Run(100);
+            rig.Sim.Silent = false;
+            rig.Run(8000);
+            Assert.True(rig.Sim.Added.Count >= 3, "it was not asked again");
+            Assert.All(rig.Sim.Added.Skip(1), a => Assert.Equal(2, a.Revision));
+            Near(middle, rig.Sim.Things[^1]);
             Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
         }
 

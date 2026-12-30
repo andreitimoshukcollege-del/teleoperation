@@ -133,6 +133,9 @@ namespace Teleop.RobotHost.Live
             public long Asked = long.MinValue;
             public byte Revision = FirstRevision;
             public int Refusals;
+
+            /// <summary>An answer never came: the simulation may have this shape already.</summary>
+            public bool Unanswered;
         }
 
         /// <summary>A thing the scan never had, as this host gave it to the simulation (docs/adr/0041 section 11).</summary>
@@ -586,7 +589,8 @@ namespace Teleop.RobotHost.Live
         private void SettleShape(byte id, PlaceOutcome? outcome, string why)
         {
             if (!_finished.TryGetValue(id, out Finishing? next) || next.Thing == null || !_added.TryGetValue(id, out Added? rough)) return;
-            if (outcome == PlaceOutcome.Applied)
+            // It refuses a revision that it has: then the answer was lost, not the shape, and the thing must not be shifted a second time.
+            if (outcome == PlaceOutcome.Applied || (outcome == PlaceOutcome.NotMovable && next.Unanswered))
             {
                 (next.Thing.InState, next.Thing.Present) = (rough.InState, rough.Present);
                 _added[id] = next.Thing;
@@ -597,7 +601,8 @@ namespace Teleop.RobotHost.Live
                 return;
             }
 
-            if (outcome != null) next.Revision--; // refused, it still has the shape before; without an answer it may have this one
+            next.Revision--; // the next question has the same number
+            next.Unanswered |= outcome == null;
             // One that moves or is touched comes to rest again; what else is in the way may stay for good.
             if (outcome is PlaceOutcome.Busy or PlaceOutcome.ArmTouching or PlaceOutcome.OverlapsArm) return;
             if (++next.Refusals == ShapeRefusals) Say($"the simulation did not take the finished shape of new thing {id} ({why}), {ShapeRefusals} times: the rough one stays");

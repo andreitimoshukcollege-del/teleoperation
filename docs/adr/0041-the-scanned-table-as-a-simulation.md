@@ -395,11 +395,14 @@ PhysX reads in an added body it puts *every other* rigid body back to its writte
   simulation let that time go. What is sent meanwhile, a hand's move and RESET too, waits for those turns and is then carried out in the
   order sent.
 - **Take away.** The body is switched off, never deleted: deleting a body that a view holds breaks all views.
-- **Rough hull to finished part.** RobotHost asks the bridge to exchange the pieces under the same body. Each shape has its own
+- **Rough hull to finished part.** RobotHost sends the finished shape under the same id with a higher revision. The bridge adds it as
+  a whole new body and switches the rough one off for good, between the same two steps; a thing that is away stays away.
+  (Exchanging the pieces under the same body stopped the whole bridge: the views hold them.) Each shape has its own
   offset from the point the reports speak of, so what was right stays where it is. While the thing moves or is touched it asks
   again each second; a shape refused five times for its place, or whose file is missing or wrong, is given up and the rough one
   stays. The headset keeps the old shape until the new file is there (at most 10 s) and changes shape and place in the same
-  picture. The bridge's side is checked in Isaac (`scan_add_check.py`); RobotHost's request from a report only with a made-up
+  picture. The bridge's side ran in Isaac on two tables without losing a view
+  (`scan_add_check.py`; a thing that never comes to rest, like a can in a ring just as wide, keeps its rough shape); RobotHost's request from a report only with a made-up
   simulation, because no live scan run so far builds finished shapes.
 
 **To the headset.** The message tag `0x97` lists the extra parts: id, revision, whether it is there now, size, sha256. More than

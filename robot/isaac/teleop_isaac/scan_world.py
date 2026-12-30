@@ -32,7 +32,7 @@ that adds them. Cables and other parts without a block are drawn on the headset 
 :class:`ScanModel` is the rules, tested without Isaac; :class:`ScanWorld` makes the prims and offers the bridge and
 ``world_server.WorldServer`` what ``world.IsaacWorld`` offers. A thing the scan never had (ADD_THING, ids 200 to 254)
 is added while the simulation runs: PhysX then puts every body back to its authored pose, so all of them are read before and
-written back after.
+written back after. Its next shape is a new body too, and the one before is switched off.
 """
 
 from __future__ import annotations
@@ -845,8 +845,7 @@ class ScanWorld:
         self._physx_sim = None
         self._bodies = None
         self._stage = None
-        self._made = None  # what _prepare made for the thing that is being added: (stage, the body's path, its pieces' names)
-        self._pieces_of: Dict[str, List[str]] = {}  # an added body's path -> its pieces' names
+        self._made = None  # what _prepare made for the thing that is being added: (stage, the body's path)
         self._materials: Dict[Tuple[float, float], str] = {}  # (static, dynamic) -> its path
         self.contact_headers = 0  # pairs of shapes in the newest contact report, whoever's
         self._paths: Dict[int, Tuple[str, bool]] = {}  # PhysX's number of a prim: its path, and whether it is the robot's
@@ -1119,7 +1118,7 @@ class ScanWorld:
         part, i = None, self.scan.ids.index(object_id) if object_id in self.scan.ids else -1
         try:
             part = load_added(path, sha256, object_id, self.scan)
-            for _ in self._prepare(part, i, revision):
+            for _ in self._prepare(part, revision):
                 now = time.monotonic_ns()
                 if now - turn >= PREPARE_NS:
                     prepared, longest = prepared + now - turn, max(longest, now - turn)
@@ -1144,9 +1143,7 @@ class ScanWorld:
                 self._add_body(i, at)
                 m.away.discard(i)
             else:
-                self._exchange(i)
-                self._switch([i] if i in m.away else [], True)
-                self._put([i], [at])
+                self._exchange(i, at)  # one that is away stays away
             m.poses[i] = at
             if self.contact_tracker is not None:
                 self.contact_tracker.objects[self.body_paths[i]] = object_id
@@ -1160,23 +1157,17 @@ class ScanWorld:
               f"at most {longest / 1e6:.1f} ms of it at once; answered after {(end - began) / 1e6:.1f} ms", flush=True)
         return outcome, stopped, [(object_id, m.poses[i])] if i >= 0 else []
 
-    def _prepare(self, part: ScanPart, index: int, revision: int) -> Iterator[None]:
-        """The body of a new thing (``index`` < 0), or the pieces of the next shape of thing ``index``, on a stage of its own, piece by piece."""
-        from pxr import UsdGeom
-
+    def _prepare(self, part: ScanPart, revision: int) -> Iterator[None]:
+        """The body of a new thing, or of a thing's next shape, on a stage of its own, piece by piece. The revision in its path keeps it apart
+        from the bodies of the shapes before, which stay in the stage."""
         side = self._side_stage()
-        new = index < 0
-        path = f"{self.ROOT}/Things/{prim_name(f'o{part.id}', part.name)}" if new else self.body_paths[index]
-        if new:
-            self._bare_body(side, path, part, NO_POSE)
-        else:
-            UsdGeom.Xform.Define(side, path)
-        names = [f"p{k}" if new else f"r{revision}_{k}" for k in range(len(part.pieces))]
-        for name, piece in zip(names, part.pieces):
+        path = f"{self.ROOT}/Things/{prim_name(f'o{part.id}_r{revision}', part.name)}"
+        self._bare_body(side, path, part, NO_POSE)
+        for k, piece in enumerate(part.pieces):
             yield
             piece.faces()
-            self._collider(side, f"{path}/{name}", piece, part.friction)
-        self._made = side, path, names
+            self._collider(side, f"{path}/p{k}", piece, part.friction)
+        self._made = side, path
 
     def _side_stage(self):
         """An empty stage with the paths things stand under: a body is written there and copied over in one go, so that PhysX never sees
@@ -1203,12 +1194,13 @@ class ScanWorld:
                 self._copy(side, path)
 
     def _add_body(self, index: int, pose: Sequence[float]) -> None:
-        """One body more in the running simulation. PhysX reads it in by putting every other body back to the pose the stage has for it, at
-        rest (the arm it leaves alone): so all of them are read before and written back after, before a step is made."""
+        """One body more in the running simulation, from now on the body of thing ``index``. PhysX reads it in by putting every other body
+        back to the pose the stage has for it, at rest (the arm it leaves alone): so all of them are read before and written back after,
+        before a step is made."""
         from isaacsim.core.experimental.prims import RigidPrim
         from pxr import Gf
 
-        side, path, names = self._made
+        side, path = self._made
         prim, b = side.GetPrimAtPath(path), self.model.body_pose(index, pose)
         prim.GetAttribute("xformOp:translate").Set(Gf.Vec3d(*map(float, b[:3])))
         prim.GetAttribute("xformOp:orient").Set(Gf.Quatd(*map(float, b[3:])))
@@ -1221,26 +1213,19 @@ class ScanWorld:
         if held is not None:
             self._bodies.set_world_poses(positions=held[0], orientations=held[1])
             self._bodies.set_velocities(held[2], held[3])
-        self.body_paths.append(path)
+        self.body_paths[index:index + 1] = [path]
         self._bodies = RigidPrim(self.body_paths)  # the order of the model's things; the one before stays valid
-        self._pieces_of[path] = names
 
-    def _exchange(self, index: int) -> None:
-        """The pieces under a body for those of its next shape; the body itself stays, and so does everything else."""
-        from pxr import Gf, Usd, UsdPhysics
-
-        t, (side, path, names) = self.scan.things[index], self._made
-        self._copy_materials(side)
-        with Usd.EditContext(self._stage, self._stage.GetSessionLayer()):
-            for name in self._pieces_of[path]:
-                self._stage.RemovePrim(f"{path}/{name}")
-            for name in names:
-                self._copy(side, f"{path}/{name}")
-            mass = UsdPhysics.MassAPI(self._stage.GetPrimAtPath(path))
-            mass.GetMassAttr().Set(t.mass)
-            mass.GetCenterOfMassAttr().Set(Gf.Vec3f(*map(float, t.com)))
-        self._physx_sim.flush_changes()
-        self._pieces_of[path] = names
+    def _exchange(self, index: int, pose: Sequence[float]) -> None:
+        """The next shape of thing ``index`` as a whole new body at ``pose``, and the body before it switched off for good, in one turn: no
+        step sees both or neither. The old one's prims stay: deleting a shape that a view holds makes every view invalid, the arm's too."""
+        before, old = self._bodies, self.body_paths[index]
+        self._add_body(index, pose)
+        before.set_enabled_rigid_bodies([False], indices=[index])
+        if index in self.model.away:
+            self._bodies.set_enabled_rigid_bodies([False], indices=[index])
+        if self.contact_tracker is not None:
+            self.contact_tracker.objects.pop(old, None)
 
     def place(self, cause: int, object_id: int, pose: Sequence[float]) -> Tuple[int, Tuple[float, ...]]:
         """Applies or refuses one placement, or RESET (object 0): (outcome, the thing's pose now; no pose for object 0)."""

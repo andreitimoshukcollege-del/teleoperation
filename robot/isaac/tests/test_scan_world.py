@@ -532,7 +532,7 @@ def added_world(path):
         b.p, b.q, b.v = np.vstack([b.p, pose[:3]]), np.vstack([b.q, pose[3:]]), np.vstack([b.v, np.zeros(6)])
         w.body_paths.append(f"/new{index}")
 
-    w._add_body, w._exchange, w._prepare = add, w.exchanged.append, lambda part, index, revision: iter(part.pieces)
+    w._add_body, w._exchange, w._prepare = add, lambda index, pose: (w.exchanged.append(index), w._put([index], [pose])), lambda part, revision: iter(part.pieces)
     return w
 
 
@@ -592,7 +592,7 @@ def test_reset_goes_to_the_homes(path):
 def test_what_is_made_ready_is_spread_over_turns_and_the_change_is_the_last(path, tmp_path, monkeypatch):
     monkeypatch.setattr(scan_world, "PREPARE_NS", 0)
     w = added_world(path)
-    w._prepare = lambda part, index, revision: iter(range(5))
+    w._prepare = lambda part, revision: iter(range(5))
     file, sha = added_file(tmp_path)
     work, turns = w.adding(200, 1, (0.4, 0.1, LOW, *UP), sha, file), 0
     while True:
@@ -633,6 +633,137 @@ def test_the_next_shape_of_a_thing_that_a_hand_moved_keeps_its_home(path, tmp_pa
     assert w.add_thing(200, 2, (0.55, 0.205, LOW - 0.015, *quarter), flat_sha, flat)[0] == wire.APPLIED
     assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED
     assert np.allclose(w.read()[2].pose, (0.405, 0.1, LOW - 0.015, *UP), atol=2e-4)
+
+
+class Engine:
+    """PhysX as far as a change of the running stage goes: bodies by path, and views that all become invalid when a shape is deleted."""
+
+    def __init__(self):
+        self.bodies, self.shapes, self.valid, self.flushed = {}, set(), True, 0  # path -> [position, turn, velocity, on]
+
+    def flush_changes(self):
+        self.flushed += 1
+
+    def copy(self, side, path):
+        self.shapes |= {p for p in side.shapes if p.startswith(path)}
+        if path in side.bodies:
+            assert path not in self.bodies, "the body is in the stage already"
+            for b in self.bodies.values():
+                b[0], b[2] = np.zeros(3), np.zeros(6)  # as PhysX does: back to where the stage has them
+            self.bodies[path] = [*side.bodies[path], np.zeros(6), True]
+
+    def RemovePrim(self, path):  # noqa: N802
+        self.valid = self.valid and path not in self.shapes
+        self.shapes.discard(path)
+
+    def GetSessionLayer(self):  # noqa: N802
+        return None
+
+    def GetPrimAtPath(self, path):  # noqa: N802
+        return path
+
+    def seen(self):
+        """What the next step would see: the bodies that are on."""
+        return {p for p, b in self.bodies.items() if b[3]}
+
+    def view(self, paths):
+        engine, paths = self, list(paths)
+
+        def of(indices):
+            assert engine.valid, "Simulation view object is invalidated"
+            return [engine.bodies[paths[i]] for i in (range(len(paths)) if indices is None else indices)]
+
+        class View:
+            def get_world_poses(self):
+                return np.array([b[0] for b in of(None)]), np.array([b[1] for b in of(None)])
+
+            def get_velocities(self):
+                v = np.array([b[2] for b in of(None)])
+                return v[:, :3], v[:, 3:]
+
+            def set_world_poses(self, positions, orientations, indices=None):
+                for b, p, q in zip(of(indices), positions, orientations):
+                    b[0], b[1] = np.array(p), np.array(q)
+
+            def set_velocities(self, linear, angular, indices=None):
+                for b, v, w in zip(of(indices), linear, angular):
+                    b[2] = np.hstack([v, w])
+
+            def set_enabled_rigid_bodies(self, enabled, indices):
+                for b, on in zip(of(indices), enabled):
+                    b[3] = on
+
+        return View()
+
+
+class SideStage:
+    """The stage a body is written on before it is copied."""
+
+    def __init__(self):
+        self.bodies, self.shapes = {}, set()
+
+    def GetPrimAtPath(self, path):  # noqa: N802
+        from types import SimpleNamespace as N
+
+        return N(GetAttribute=lambda name: N(Set=lambda v: self.bodies[path].__setitem__(0 if name.endswith("translate") else 1, np.array(v))))
+
+
+@pytest.fixture
+def running(path, monkeypatch):
+    """A world whose bodies are an Engine's: ScanWorld's own adding and exchanging, with only USD's writing made up."""
+    import sys
+    from unittest import mock
+
+    pxr, prims, engine = mock.MagicMock(), mock.MagicMock(), Engine()
+    pxr.Gf.Vec3d = pxr.Gf.Quatd = lambda *v: v
+    prims.RigidPrim = engine.view
+    monkeypatch.setitem(sys.modules, "pxr", pxr)
+    for name in ("isaacsim", "isaacsim.core", "isaacsim.core.experimental"):
+        monkeypatch.setitem(sys.modules, name, mock.MagicMock())
+    monkeypatch.setitem(sys.modules, "isaacsim.core.experimental.prims", prims)
+    w = scan_world.ScanWorld(scan_world.load(path), "/robot", URDF)
+    w.arm.at = lambda values: far()
+    w._stage = w._physx_sim = w.engine = engine
+    w._side_stage = SideStage
+    w._bare_body = lambda side, path, part, pose: side.bodies.__setitem__(path, [np.zeros(3), np.array(UP)])
+    w._collider = lambda side, path, piece, friction: side.shapes.add(path)
+    w._copy, w._copy_materials = engine.copy, lambda side: None
+    w.body_paths = ["/low", "/high"]
+    for i, p in enumerate(w.body_paths):
+        b = w.model.body_pose(i, w.model.home[i])
+        engine.bodies[p] = [np.array(b[:3]), np.array(b[3:]), np.zeros(6), True]
+    w._bodies = engine.view(w.body_paths)
+    w.enable_contacts(["left_finger"], 0.001)
+    return w
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_the_next_shape_is_a_new_body_and_no_view_is_lost(running, tmp_path, away):
+    w, e = running, running.engine
+    arm = e.view(["/low"])  # another view of the same simulation, as the arm's is
+    file, sha = added_file(tmp_path)
+    flat, flat_sha = added_file(tmp_path, "flat.tscan", half=(0.03, 0.03, 0.01))
+    stands = (0.4, 0.1, LOW - 0.015, *UP)
+    assert w.add_thing(200, 1, (0.4, 0.1, LOW, *UP), sha, file)[0] == wire.APPLIED
+    rough = w.body_paths[2]
+    if away:
+        assert w.correct([(AWAY, 200, (0, 0, 0, *UP))])[0] == wire.APPLIED
+    others = [e.bodies[p][0].copy() for p in w.body_paths[:2]]
+    for revision in (2, 3):
+        assert w.add_thing(200, revision, stands, flat_sha, flat)[0] == wire.APPLIED
+        arm.get_velocities()  # raises when the views are invalid
+        assert e.seen() == {"/low", "/high"} | (set() if away else {w.body_paths[2]})
+    now = w.body_paths[2]
+    assert w.scan.ids == [2, 4, 200] and len(w.body_paths) == 3 and now != rough and rough in e.bodies
+    assert w.contact_tracker.objects[now] == 200 and rough not in w.contact_tracker.objects
+    assert all(np.array_equal(e.bodies[p][0], x) for p, x in zip(w.body_paths, others))
+    assert [o.flags for o in w.read()] == [0, 0, wire.FLAG_PARKED if away else 0] and w.read()[2].pose == pytest.approx(stands, abs=1e-4)
+    # From here on the thing is the new body: brought back or corrected, moved by RESET, taken away.
+    assert w.correct([(BACK if away else FIX, 200, (0.5, *stands[1:]))])[0] == wire.APPLIED
+    assert e.seen() == {"/low", "/high", now} and e.bodies[now][0][0] == pytest.approx(0.5)
+    e.bodies[now][0] += (0.05, 0.0, 0.0)
+    assert w.place(wire.CAUSE_RESET, 0, scan_world.NO_POSE)[0] == wire.APPLIED and e.bodies[now][0][0] == pytest.approx(0.5)
+    assert w.correct([(AWAY, 200, (0, 0, 0, *UP))])[0] == wire.APPLIED and e.seen() == {"/low", "/high"}
 
 
 def test_what_is_not_added(path, tmp_path):

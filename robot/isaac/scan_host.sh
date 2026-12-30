@@ -3,7 +3,7 @@
 # physics, and RobotHost serving the same file to the headset. The one way to start the two together: just isaac-scan-host uses it on the
 # GPU machine, and so does the check of the whole chain (scan_chain_check.sh). Run it on the machine that has Isaac Sim.
 #
-#   scan_host.sh start <scan.tscan> [--folder F] [--sessions S] [--build B] [--port-base 6000] [--live-reports R ...]
+#   scan_host.sh start <scan.tscan> [--folder F] [--sessions S] [--build B] [--port-base 6000] [--tap SOCKET] [--live-reports R ...]
 #                      [--live recording --live-from D --live-after D2 | --live robot --live-source user@host [--live-from D]]
 #   scan_host.sh stop [--folder F]
 #   scan_host.sh status [--folder F]
@@ -18,6 +18,7 @@
 # start  Refuses, with what to do, when it is already running, when one of its UDP ports is taken, and when the scan cannot be simulated
 #        (no blocks, or blocks of another version). Returns once both are up; they go on in the background.
 # stop   Stops only the processes that start wrote down. RobotHost first: it closes its recording.
+# --tap  A Unix datagram socket that gets a copy of the arm's joints and of every world frame from the bridge (second_table.sh draws its pictures from it).
 # F holds what belongs to one start: the scan as it is served, the sockets, both logs and the process ids.
 # The ports are those of a robot, counted from the base: +0 pose, +2 joints, +5 discovery, +6 scan, +10 observer.
 set -euo pipefail
@@ -30,11 +31,11 @@ usage() { sed -n 6,9p "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
 what=$1; shift
 scan=""
 if [ "$what" = start ]; then [ $# -ge 1 ] || usage; scan=$1; shift; fi
-folder=$HOME/isaacsim/scan-host; sessions=$HOME/data/sessions/jetrover-isaac-scan; build=$HOME/isaacsim/robothost-scan; base=6000; live=()
+folder=$HOME/isaacsim/scan-host; sessions=$HOME/data/sessions/jetrover-isaac-scan; build=$HOME/isaacsim/robothost-scan; base=6000; live=(); tap=()
 kind=""; look=()                                          # the live scan: which pictures, and scan_live_run.py's arguments
 while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || usage
-    case "$1" in --folder) folder=$2 ;; --sessions) sessions=$2 ;; --build) build=$2 ;; --port-base) base=$2 ;;
+    case "$1" in --folder) folder=$2 ;; --sessions) sessions=$2 ;; --build) build=$2 ;; --port-base) base=$2 ;; --tap) tap=(--tap "$2") ;;
         --live-reports|--corrector|--own-changes|--command-delay-ms|--live-start-after|--live-scan-sha|--live-starts) live+=("$1" "$2") ;;
         --live) case "$2" in recording|robot) kind=$2 ;; *) die "--live is recording or robot, not '$2'" ;; esac ;;
         --live-from|--live-after|--live-source|--live-joints) look+=("--${1#--live-}" "$2") ;; *) usage ;; esac
@@ -136,7 +137,7 @@ dotnet build -c Release -v q -nologo "$repo/core/Teleop.RobotHost/Teleop.RobotHo
 trap 'say "start failed: stopping what was started" >&2; stop_all' EXIT
 pin=(); [ "$(nproc)" -lt 24 ] || pin=(taskset -c 2-5)     # the bridge's cores, as in just isaac-jetrover-host
 setsid nohup env -C "$here" "${pin[@]}" "$python" -m teleop_isaac.jetrover_bridge --scan "$served" --socket "$relay" --client-socket "$relay.robothost" \
-    --world-socket "$relay.world" --feedback physics --record-control "$sessions/.active" > "$folder/bridge.log" 2>&1 < /dev/null 9>&- &
+    --world-socket "$relay.world" --feedback physics --record-control "$sessions/.active" "${tap[@]}" > "$folder/bridge.log" 2>&1 < /dev/null 9>&- &
 bridge=$!; sleep 0.2; echo "bridge $bridge $(began $bridge)" >> "$folder/pids"
 say "the Isaac bridge starts (pid $bridge, log $folder/bridge.log)"
 if [ -n "$kind" ]; then      # it loads while Isaac does; it looks at nothing before RobotHost is there

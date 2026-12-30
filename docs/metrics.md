@@ -747,6 +747,33 @@ rays decide, at more than 10 degrees from grazing, and then the robot hides noth
 - **A changed limit makes a new figure.** The JSON holds the distances and the limits used, so that older results can be
   looked at with other limits.
 
+### The live scan
+
+The live scan (`teleop_recon/live/`, docs/adr/0040 amendment 20) says of each thing of a scan whether it still stands where
+the scan has it. It is measured on recordings of simulated tables. A table is scanned, then some things are moved, turned,
+taken away or added, and the fixed cameras run again. The simulator's list of these changes is the truth, and the live scan
+never reads it. Each thing in each recording is one case. Where nothing else is said, its **last report** of the recording
+counts. The scripts that count are not in the repo.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| place `right` | count | moved things whose `pose` puts their middle within 10 mm and their turn within 5 degrees of the truth. Of a round thing only the tilt of its axis is asked for |
+| place right with `other_poses` | count | the same, when `pose` or one of `other_poses` is right. It holds for a reader who knows roughly where the thing is and takes the nearest. Always beside `right`, never instead of it |
+| place `wrong` | count | moved things with a given pose that is not right, by either count. It is the worst case: a refusal costs nothing, a wrong place moves a thing to where it isn't |
+| `other end` | count | of the wrong ones by `pose` alone, those whose middle is right and whose shape stands as the true one does (90 % of its surface within 6 mm), so that only front and back are exchanged |
+| `refused`, `not noticed` | count | moved things that end as `gone`, `hidden` or `unsure`, so without a pose, and those that still end as `there` |
+| more off than it claims | count | given places more than 10 mm off that claim an `error_mm` of less than half of that. Of `pose` and `other_poses` the best one is judged |
+| within two claimed errors | 0 to 1 | the share of given places whose error is at most twice `error_mm`, and the same for `error_deg`. Both are one sigma, so 0.95 is honest and less is too sure |
+| false `moved`, false `gone` | count | how often a thing that nobody touched changes to `moved` or `gone`, in **any** report. Counted in the recordings where nothing was changed and among the untouched things of the others, and told apart |
+| `new`: true, false | count | the ids that show up in `new` in any report: true ones lie on an added thing, false ones on none. False ones that lack `could_be` in some report stand beside them, because a reader can wait with a thing that could be a known one |
+| finished part | count, s | the added things that get a part of their own, how many of these are right as an object is right above, and the seconds from the recording's first report to the first one with the part |
+| reports a second, longest gap | 1/s, s | with the pictures coming at the pace they were taken and the searches running beside: reports by the time they took, and the longest time between two that follow each other |
+
+- **A start is told with the figure.** The finder can be given a pose to begin with, as a simulation would. Its figures with
+  no start, a right, a poor and a wrong one stand side by side, because a wrong start must not make a wrong place look right.
+- **A re-scan after a change** is judged as a scan is above, against the scene as it is after the change. Things that stayed,
+  moved, came or were taken away are counted apart. Beside it stands how many parts are kept at a place their thing has left.
+
 ### Made-up books and the label's picture
 
 Checks of single steps of the build (docs/adr/0040 amendment 12), made with scripts that are not in the repo.

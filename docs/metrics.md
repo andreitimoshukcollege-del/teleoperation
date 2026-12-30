@@ -834,3 +834,24 @@ scan hide is not drawn (that camera's own tripod is left out). "Not judged" are 
   repeatability do.
 - **Traces have an error of their own:** the same cable traced twice differed by 1.0 px at the median in a fixed camera's
   picture, and by 0.2 to 0.4 px in an arm-camera picture.
+
+**Pushable things** (docs/adr/0041; `scan_chain_check.sh` with `EVERY_THING=1`, `things.json`): what share of a scanned, simulated table's
+movable things an operator can push. A hand target moves up, over, down beside the thing and against it, at one speed for all tables. It
+goes through the headset app's own clutch and collision-aware IK, with the app's settings and rate, and RobotHost judges every command.
+
+| Metric | Unit | Definition |
+|---|---|---|
+| pushable things | count / count | the things moved 30 mm or more and not fallen in at least one try, over all movable things of the scan. Only a push really made in Isaac through RobotHost counts, never a plan. At most two tries for each thing, from different sides, each on the table as scanned (RESET between) |
+
+Every other thing has one reason. For a thing without a plan it is what stopped the tries that got furthest (the arm beside the thing
+at all, then clear of everything there, then on the whole way), and most of those:
+
+- **out of reach**: no pose of the arm puts the closed fingers beside the thing and 30 mm on, or only one outside a joint's range.
+- **own chassis in the way**: the arm would touch the robot's own body there or on the way.
+- **too near the floor**: the thing is so low or flat that the arm beside it comes under the floor of the robot's own collision model, which the app and RobotHost keep it off.
+- **neighbour in the way**: something else on the table is in the way of the arm, or right behind the thing.
+- **slides under 30 mm** and **falls instead**: tried in Isaac. The first also when the arm was stopped on its way (the probe's line says so). Fallen is tilted over 30 degrees while the middle rose or sank over 5 mm,
+  or the middle sunk over 20 mm. A ball that rolls has not fallen.
+
+It says what a searched set of straight pushes can do, so it is a lower bound of what a person can: other finger angles, curved ways and
+clearing a neighbour away first are not tried.

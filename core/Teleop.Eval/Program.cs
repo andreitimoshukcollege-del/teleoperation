@@ -63,6 +63,8 @@ namespace Teleop.Eval
                     return JointProbe.WorldProbeCommand.Run(args);
                 case "scan-probe":
                     return JointProbe.ScanProbeCommand.Run(args);
+                case "hand-path":
+                    return JointProbe.HandPathCommand.Run(args);
                 case "udp-relay":
                     return Net.UdpRelayCommand.Run(args);
                 case "discover-robot":
@@ -77,7 +79,7 @@ namespace Teleop.Eval
                         "usage: verify | audit | sweep | replay | compare | gen-golden | gen-trace | gen-trainer-golden | " +
                         "clocksync-check | move-arm | build-profile | import-urdf | fit-capsules | catalog | joint-predict-bench | " +
                         "headset-replay | joint-probe | arm-power | joint-drive | chain-drive | chain-teleop-probe | chain-ik-stress | " +
-                        "world-probe | scan-probe | udp-relay | discover-robot");
+                        "world-probe | scan-probe | hand-path | udp-relay | discover-robot");
                     return 64;   // EX_USAGE
             }
         }

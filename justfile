@@ -5477,7 +5477,7 @@ isaac-scan-host scan:
 isaac-scan-stop:
     ssh -o ConnectTimeout=10 "{{gpu_host}}" 'bash ~/repos/isaac/robot/isaac/scan_host.sh stop'
 
-# The whole chain of a scanned table without a headset (robot/isaac/scan_chain_check.sh), on the GPU machine: starts what isaac-scan-host starts, on ports from 6300 so that a running twin is not disturbed, and lets a stand-in for the headset fetch the scan, push a thing and ask for RESET. The last line is PASS or FAIL; about 2 min. Logs and figures stay in ~/analysis/scan-chain/<time> there
+# The whole chain of a scanned table without a headset (robot/isaac/scan_chain_check.sh), on the GPU machine: starts what isaac-scan-host starts, on ports from 6300 so that a running twin is not disturbed, and lets a stand-in for the headset fetch the scan, push a thing the way the app does and ask for RESET. The last line is PASS, FAIL, or NOTHING TO PUSH (exit 3) when no thing of that table is in a hand's reach; about 3 min. Logs and figures stay in ~/analysis/scan-chain/<time> there
 [group('isaac')]
 isaac-scan-check scan:
     @just _isaac-scan "{{scan}}" '"$repo/robot/isaac/scan_chain_check.sh" "$scan" "$HOME/analysis/scan-chain/$(date +%Y%m%dT%H%M%S)"'

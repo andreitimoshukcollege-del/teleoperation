@@ -1,6 +1,5 @@
 """What scan_world_check.py works out without Isaac: where it pushes, and how exactly a thing must be back after RESET."""
 
-import copy
 import math
 
 import numpy as np
@@ -36,14 +35,6 @@ def test_flat_sides_of_a_turned_box():
     piece = scan_world.Piece.of_box((0, 0, 0), np.eye(3), (0.03, 0.02, 0.025))
     sides = check.flat_sides([piece.moved(turn, np.zeros(3))], UP)
     assert sorted(round(math.degrees(math.atan2(u[1], u[0]))) for u in sides) == [-150, -60, 30, 120]
-
-
-def test_only_things_the_scan_has_inside_each_other_may_be_further_off(tmp_path):
-    m = copy.deepcopy(manifest())
-    m["part_meta"]["low"]["physics"]["notes"] = {"overlap_mm": 23.5}
-    m["part_meta"]["high"]["physics"]["notes"] = {"overlap_mm": 9.9}
-    limits = check.limits_after_reset(write(tmp_path / "a.tscan", m))
-    assert (limits[2], limits[4]) == (0.3, 0.1)
 
 
 def test_the_push_of_the_check_is_the_first_of_all(tmp_path):

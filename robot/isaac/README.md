@@ -138,8 +138,15 @@ them is refused with the command that adds them. `scan_world.py` builds it; the 
 `python scan_world_check.py <scan.tscan>...` (Isaac's Python, from this folder) runs the real bridge with each scan: everything
 stands still for 5 s, the arm pushes a thing 30 mm or more, RESET is refused against a finger and then puts everything back;
 at last a thing is moved by hand from under what stands on it, which only falls, and RESET puts all back. It
-fails when no finger was on a thing at any RESET, and when the bridge gave up more than 50 ms in a minute. It wants the machine to
-itself, and prints how busy that was (`machine_load`).
+fails when a thing is more than 0.5 mm from its place in the first frame after a RESET, when no finger was on a thing at any RESET,
+and when the bridge gave up more than 50 ms in a minute. It wants the machine to itself, and prints how busy that was (`machine_load`).
+
+`scan_chain_check.sh <scan.tscan> <empty folder>` (`just isaac-scan-check`) checks the whole chain with RobotHost and a stand-in for the
+headset. `scan_chain_plan.py` works out hand paths beside the table's things; `Teleop.Eval scan-probe` drives them live through the app's own
+clutch and IK (`OperatorHand.cs`: the app's settings, in that one place), and RobotHost judges every command as it does the app's. It
+asks for one thing pushed 30 mm. Where no thing is in a hand's reach its last line is NOTHING TO PUSH (exit 3), no pass and no fail.
+With `EVERY_THING=1` it pushes every thing it can, with RESET between, and `things.json` says what came of each
+(`docs/metrics.md`, section 12, "pushable things").
 
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 

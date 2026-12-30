@@ -49,4 +49,5 @@ runs. What you did is in `~/data/sessions/jetrover-isaac-scan` on the lab's mach
 3. **The scan is there but nothing moves, or no SIMULATION on the card.** The app is older than this mode (step 1), or the simulation stopped
    (SIMULATION STOPPED): `just isaac-scan-stop`, then step 3 again. Its logs: `~/isaacsim/scan-host/bridge.log` and `host.log` there.
 
-To check everything but the headset: `just isaac-scan-check scan-physics.tscan`, about 2 minutes, last line PASS or FAIL.
+To check everything but the headset: `just isaac-scan-check scan-physics.tscan`, about 3 minutes, last line PASS or FAIL,
+or NOTHING TO PUSH when none of the table's things is in the arm's reach (the rest was then checked, the push not).

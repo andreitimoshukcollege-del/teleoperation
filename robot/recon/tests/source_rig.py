@@ -3,14 +3,16 @@ that only has the joint observer. Not collected by pytest: it needs a GPU, a sca
 
     python tests/source_rig.py same    --out DIR <table> [--right-ms MS] [--wobble-deg D]    A: the answers are the ones from the disk
     python tests/source_rig.py compare --out DIR --scan FILE                                A's comparison once more
-    python tests/source_rig.py serve | far --dir SOCKETS ...                                C with a network between the two
+    python tests/source_rig.py serve   --out DIR --before STILL --after STILL [--address A]  C, where the cameras are: says "ready", DIR and port
+    python tests/source_rig.py over    --out DIR --scan FILE --calib FILE --before STILL --source USER@HOST:DIR --joints HOST:PORT
+                                       [--cut hold:60:10 --cut end:100:10]                  C, on another machine: the live scan, by its own ssh
     python tests/source_rig.py calm    --out DIR <table> [--change-in cut|joints]            B, first: nothing goes wrong, real time
     python tests/source_rig.py faults  --out DIR <table> [--change-in cut|joints]            B: a relay before femtod makes the faults
     python tests/source_rig.py judge   DIR(calm) DIR(faults)                                 B: says pass or fail
     python tests/source_rig.py times   DIR                                                   how old a report is, and of what
 
 <table>: --scan FILE --calib FILE --before STILL --after STILL [--takes-root DIR] --truth-before DIR --truth-after DIR
-($NAMES in them are filled in from the environment). calm and faults need the same options, so that they play the same recording.
+($NAMES and * in them are filled in). calm and faults need the same options, so that they play the same recording.
 """
 import argparse
 import csv
@@ -150,10 +152,10 @@ class Femtod:
 class RobotHost(threading.Thread):
     """The joint observer's port: a recording's readings, each when it is due in the replay."""
 
-    def __init__(self):
+    def __init__(self, address="127.0.0.1"):
         super().__init__(daemon=True)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind((address, 0))
         self.sock.settimeout(0.01)
         self.port, self.asked, self.silent, self.lines = self.sock.getsockname()[1], threading.Event(), False, []
         self.start()
@@ -300,6 +302,23 @@ def plan(change_in):
     return out, next(b for n, b, _ in out if n == {"cut": "all cut", "joints": "joints"}[change_in]) + 5, at
 
 
+def watch(path, seen, over):
+    """When each report is there, by this clock and not the live scan's: into seen, until over."""
+    while not os.path.exists(path):
+        if over.is_set():
+            return
+        time.sleep(0.01)
+    with open(path, encoding="utf-8") as f:
+        while True:
+            last = over.is_set()
+            for x in f.read():
+                if x == "\n":
+                    seen.append(time.monotonic_ns())
+            if last:
+                return
+            time.sleep(0.005)
+
+
 def play(a, out, rec, info, faults=(), every=False, tail=None, relayed=True):
     """The live scan on the played recording; writes live.jsonl, source.jsonl, live.log and run.json into out."""
     work = tempfile.mkdtemp(prefix="sr-")
@@ -312,19 +331,7 @@ def play(a, out, rec, info, faults=(), every=False, tail=None, relayed=True):
                                           "--source-log", out + "/source.jsonl", *(["--every-picture"] if every else [])),
                                 stdout=log, stderr=log, cwd=os.path.dirname(HERE))
 
-    def watch():                                                        # when each report is there, by this clock and not the live scan's
-        while not os.path.exists(out + "/live.jsonl"):
-            time.sleep(0.01)
-        with open(out + "/live.jsonl", encoding="utf-8") as f:
-            while True:
-                last = over.is_set()
-                for x in f.read():
-                    if x == "\n":
-                        seen.append(time.monotonic_ns())
-                if last:
-                    return
-                time.sleep(0.005)
-    watcher = threading.Thread(target=watch, daemon=True)
+    watcher = threading.Thread(target=watch, args=(out + "/live.jsonl", seen, over), daemon=True)
     watcher.start()
     while not host.asked.wait(0.2):
         if proc.poll() is not None:
@@ -664,87 +671,88 @@ def judge(calm, faulty):
 
 
 # ---- over a network --------------------------------------------------------------------------------------------------
-# "serve" where the cameras are, "far" where the live scan is. One ssh carries the depth sockets and joints.sock between DIR here and
-# DIR there; the observer speaks UDP, which ssh doesn't carry, so its packets go through joints.sock, each behind its length.
-
-def packets(stream, udp, to):
-    """Hands packets on both ways until the stream ends."""
-    peer = [to]
-
-    def out():
-        try:
-            while True:
-                b = exactly(stream, struct.unpack("<H", exactly(stream, 2))[0])
-                if peer[0]:
-                    udp.sendto(b, peer[0])
-        except OSError:
-            pass
-    threading.Thread(target=out, daemon=True).start()
-    try:
-        while True:
-            b, peer[0] = udp.recvfrom(4096)
-            stream.sendall(struct.pack("<H", len(b)) + b)
-    except OSError:
-        pass
-
-
-def udp_socket():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 0))
-    return s
-
+# "serve" where the cameras are, "over" where the live scan is: it is given user@host as at the robot and makes its own ssh; the joints
+# come over UDP, as from RobotHost.
 
 def serve(a):
-    """The cameras' and the robot's side: plays the recording once somebody asks for the joints."""
-    rec, host, door = a.out + "/rec", RobotHost(), socket.socket(socket.AF_UNIX)
-    info = record(rec, [(a.before, 5.0), (a.after, a.seconds)], 4000 * S, a.right_ms)
+    """The cameras' and the robot's side: plays the recording once somebody asks for the joints. Its times go into serve.json."""
+    base = tempfile.mkdtemp(prefix="sr-")
+    folder, rec, host = base + "/f", base + "/rec", RobotHost(a.address)
+    info = record(rec, [(a.before, a.before_seconds), (a.after, a.seconds)], 4000 * S, a.right_ms)
     exe = femtod(a.femtod)
-    door.bind(a.dir + "/joints.sock")
-    door.listen(4)
-
-    def accept():
-        while True:
-            threading.Thread(target=packets, args=(door.accept()[0], udp_socket(), ("127.0.0.1", host.port)), daemon=True).start()
-    threading.Thread(target=accept, daemon=True).start()
-    print("ready", flush=True)
-    if not host.asked.wait(900):
-        print("nobody asked for the joints in 15 minutes")
+    os.makedirs(folder)
+    print("ready", folder, host.port, flush=True)
+    if not host.asked.wait(600):
+        print("nobody asked for the joints in 10 minutes")
+        shutil.rmtree(base, ignore_errors=True)
         return 1
-    fd = Femtod(exe, a.dir, rec)
+    fd = Femtod(exe, folder, rec)
     shift = fd.shift()
+    with open(a.out + "/serve.json", "w") as f:
+        json.dump(dict(shift=shift, real_minus_mono=time.time_ns() - time.monotonic_ns(), **info), f)
     host.follow(rec, shift)
     time.sleep(max(shift + info["last"] - time.monotonic_ns(), 0) / S + 3)
-    print(json.dumps({c["label"]: c.get("depth_tap_sent") for c in fd.status()["cameras"]}))
+    print(json.dumps({c["label"]: {k: v for k, v in c.items() if k.startswith("depth_tap")} for c in fd.status()["cameras"]}))
     fd.stop()
-    shutil.rmtree(rec, ignore_errors=True)
+    shutil.copy(folder + ".log", a.out + "/femtod.log")
+    shutil.rmtree(base, ignore_errors=True)
     return 0
 
 
-def far(a):
-    """The live scan's side: runs it until the pictures have ended for 6 s."""
-    udp, stream, end = udp_socket(), socket.socket(socket.AF_UNIX), time.monotonic() + 60
-    while stream.connect_ex(a.dir + "/joints.sock"):
-        if time.monotonic() > end:
-            print("no joints.sock")
-            return 1
-        time.sleep(0.5)
-    threading.Thread(target=packets, args=(stream, udp, None), daemon=True).start()
-    log, begun, size = a.out + "/source.jsonl", time.monotonic(), 0
-    with open(a.out + "/live.log", "w") as f:
-        proc = subprocess.Popen(live_argv(a, a.out + "/live.jsonl", "--source", a.dir, "--joints", f"127.0.0.1:{udp.getsockname()[1]}", "--source-log", log),
-                                stdout=f, stderr=f, cwd=os.path.dirname(HERE))
-    grown = begun
-    while proc.poll() is None and time.monotonic() - grown < (6 if size else 90) and time.monotonic() - begun < 200:
-        time.sleep(0.2)
-        now = os.path.getsize(log) if os.path.exists(log) else 0
-        if now > size:
-            size, grown = now, time.monotonic()
+def over(a):
+    """The live scan's side: runs it until the pictures have ended for 25 s. A cut is KIND:BEGIN:SECONDS, from the first report on. hold: its
+    ssh is stopped, as if the network had gone; end: its ssh is killed, and a new one fails until the time is over."""
+    bin_, out, seen, ended, cuts, happened = tempfile.mkdtemp(prefix="sr-bin-"), a.out, [], threading.Event(), [], []
+    for c in a.cut or []:
+        kind, *t = c.split(":")
+        if kind not in ("hold", "end") or len(t) != 2:
+            raise SystemExit(f"--cut {c}: hold or end:BEGIN:SECONDS")
+        cuts.append((kind, *map(float, t)))
+    with open(bin_ + "/ssh", "w") as f:
+        f.write(f'#!/bin/sh\n[ -e {bin_}/no ] && {{ echo "refused by the rig" >&2; exit 255; }}\nexec {shutil.which("ssh")} "$@"\n')
+    os.chmod(bin_ + "/ssh", 0o755)
+    with open(out + "/live.log", "w") as f:
+        proc = subprocess.Popen(live_argv(a, out + "/live.jsonl", "--source", a.source, "--joints", a.joints, "--source-log", out + "/source.jsonl"),
+                                stdout=f, stderr=f, cwd=os.path.dirname(HERE), env={**os.environ, "PATH": bin_ + ":" + os.environ["PATH"]})
+    threading.Thread(target=watch, args=(out + "/live.jsonl", seen, ended), daemon=True).start()
+
+    def wait(until):                                                    # False: the live scan has ended
+        while time.monotonic() < until and proc.poll() is None:
+            time.sleep(0.05)
+        return proc.poll() is None
+    begun = time.monotonic()
+    while not seen and time.monotonic() - begun < 600 and wait(time.monotonic() + 0.1):
+        pass
+    for kind, begin, seconds in cuts if seen else []:
+        if not wait(seen[0] / S + begin):
+            break
+        pid = int(subprocess.run(["pgrep", "-P", str(proc.pid), "-x", "ssh"], capture_output=True, text=True, check=True).stdout)
+        if kind == "end":
+            open(bin_ + "/no", "w").close()
+        b = time.monotonic_ns()
+        os.kill(pid, signal.SIGSTOP if kind == "hold" else signal.SIGKILL)
+        wait(time.monotonic() + seconds)
+        if kind == "end":
+            os.unlink(bin_ + "/no")
+        else:
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except ProcessLookupError:                                  # the live scan ended meanwhile, and its ssh with it
+                pass
+        happened.append(dict(name=kind, begin=b, end=time.monotonic_ns()))
+    while seen and time.monotonic() - seen[-1] / S < 25 and wait(time.monotonic() + 0.2):
+        pass
     early = proc.poll() is not None
     if not early:
         proc.send_signal(signal.SIGINT)
     code = proc.wait(60)
-    print(open(a.out + "/live.log").read()[-1500:])
-    return code or int(early) or (times(a.out) if size else 1)
+    ended.set()
+    time.sleep(0.1)
+    with open(out + "/run.json", "w") as f:
+        json.dump(dict(faults=happened, seen=seen, exit=code, ended_early=early, real_minus_mono=time.time_ns() - time.monotonic_ns()), f)
+    shutil.rmtree(bin_, ignore_errors=True)
+    print(open(out + "/live.log").read()[-3000:])
+    return times(out) or code or int(early) or int(len(happened) != len(cuts))
 
 
 def times(d):
@@ -759,24 +767,49 @@ def times(d):
                     ("service to sent", [v["sent_ns"] - v["received_ns"] for v, _ in E]), ("sent to arrival", [v["arrived_ns"] - v["sent_ns"] for v, _ in E]),
                     ("arrival to handed on", [v["handed_on_ns"] - v["arrived_ns"] for v, _ in E]), ("handed on to report", [r - v["handed_on_ns"] for v, r in E])):
         print(f"{what:22} median {np.median(x) / 1e6:6.0f} ms, 95th percentile {np.percentile(x, 95) / 1e6:6.0f} ms")
-    print(f"{len(L)} reports in {span:.0f} s, {sum(v['bytes'] for v, _ in E) / span / 1e6:.2f} MB a second")
+    at = [L[0]["report_ns"], *(e["report_ns"] for e in L)]
+    print(f"{len(L)} reports in {span:.0f} s ({sum(len(e['cameras']) > 1 for e in L)} with both cameras), {sum(v['bytes'] for v, _ in E) / span / 1e6:.2f} MB a second in the reported pictures, "
+          f"longest silence {np.diff(at).max() / S:.2f} s, oldest picture {max(r - v['depth_ns'] for v, r in E) / S:.2f} s")
+    if not os.path.exists(d + "/run.json"):
+        return 0
+    with open(d + "/run.json", encoding="utf-8") as f:
+        run = json.load(f)
+    if len(run["seen"]) != len(L):
+        print(f"{len(run['seen'])} reports seen, {len(L)} in the source's log: the faults are not measured")
+        return 1
+    for x in run["faults"]:                                              # by this machine's clock; the ages by the live scan's idea of the robot's
+        after = [(s, e) for s, e in zip(run["seen"], L) if s >= x["end"]]
+        if not after:
+            print(f"{x['name']}: no report after it")
+            return 1
+        both = next((s for s, e in after if len(e["cameras"]) > 1), None)
+        gap = max(b - a for a, b in zip(run["seen"], run["seen"][1:]) if b > x["begin"] and a < x["end"])
+        first = after[0][1]
+        print(f"{x['name']} for {(x['end'] - x['begin']) / S:.1f} s: longest silence {gap / S:.2f} s; the first report {(after[0][0] - x['end']) / S:.2f} s after its end, its oldest "
+              f"picture {(first['report_ns'] - min(v['depth_ns'] for v in first['cameras'].values())) / S:.2f} s old; both cameras "
+              + ("never" if both is None else f"{(both - x['end']) / S:.2f} s after its end"))
     return 0
 
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = a.add_subparsers(dest="do", required=True)
-    for name in ("same", "calm", "faults", "serve", "far"):
+    for name in ("same", "calm", "faults", "serve", "over"):
         p = sub.add_parser(name)
         for x in ("--scan", "--calib", "--before", "--after", "--truth-before", "--truth-after", "--out"):
-            p.add_argument(x, required=name != "serve" or x in ("--before", "--after", "--out"))
-        if name in ("serve", "far"):
-            p.add_argument("--dir", required=True, help="the folder of the sockets on this side")
+            p.add_argument(x, required=x in dict(serve=("--before", "--after", "--out"), over=("--scan", "--calib", "--before", "--out")).get(name, (x,)))
+        if name == "serve":
+            p.add_argument("--address", default="127.0.0.1", help="where the joints are asked for: this machine's address on the network between the two")
+            p.add_argument("--before-seconds", type=float, default=5.0, help="of the unchanged table")
+        if name == "over":
+            p.add_argument("--source", required=True, help="user@host:DIR, DIR as serve says it")
+            p.add_argument("--joints", required=True, help="HOST:PORT, the port as serve says it")
+            p.add_argument("--cut", action="append", metavar="hold|end:BEGIN:SECONDS", help="the live scan's own ssh stands still, or ends")
         for x in ("--takes-root", "--femtod"):
             p.add_argument(x)
         p.add_argument("--right-ms", type=float, help="the right camera's stamps this much after the left's; without it, as they were recorded")
         p.add_argument("--wobble-deg", type=float, default=0.0, help="same: the joints read this much more and less, so that a wrong moment shows")
-        p.add_argument("--seconds", type=float, default=17.0, help="same: of the changed table")
+        p.add_argument("--seconds", type=float, default=17.0, help="same, serve: of the changed table")
         p.add_argument("--change-in", choices=("cut", "joints"), default="cut", help="in which fault the table changes")
     p = sub.add_parser("compare")
     p.add_argument("--out", required=True)
@@ -791,15 +824,15 @@ def main():
     if a.do == "times":
         return times(a.dir)
     for k, v in vars(a).items():
-        if isinstance(v, str) and "$" in v:
+        if isinstance(v, str) and ("$" in v or "*" in v):
             hit = glob.glob(os.path.expandvars(v))
             setattr(a, k, hit[0] if len(hit) == 1 else os.path.expandvars(v))
     a.out = os.path.abspath(a.out)
     os.makedirs(a.out, exist_ok=True)
     if a.do == "compare":
         return compare(a)
-    if a.do in ("serve", "far"):
-        return serve(a) if a.do == "serve" else far(a)
+    if a.do in ("serve", "over"):
+        return serve(a) if a.do == "serve" else over(a)
     return same(a) if a.do == "same" else realtime(a, a.do == "faults")
 
 

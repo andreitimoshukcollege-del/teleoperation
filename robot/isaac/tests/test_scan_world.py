@@ -182,7 +182,7 @@ def test_reset_is_refused_by_a_finger_or_an_arm_in_the_way(path):
 def test_placing_one_thing(path):
     m = scan_world.ScanModel(scan_world.load(path))
 
-    def place(object_id, x, y, z, arm=far, touching=(), cause=wire.CAUSE_HEADSET, q=(1.0, 0.0, 0.0, 0.0)):
+    def place(object_id, x, y, z, arm=far, touching=(), cause=wire.CAUSE_LAYOUT, q=(1.0, 0.0, 0.0, 0.0)):
         return m.check(cause, object_id, (x, y, z, *q), arm, set(touching))[0]
 
     assert place(4, 0.4, 0.1, -0.1755) == wire.APPLIED  # on the table: a hair into it is resting on it
@@ -191,12 +191,67 @@ def test_placing_one_thing(path):
     assert place(4, 0.26, 0.0, -0.15) == wire.OVERLAPS_OBJECT  # in the other box
     assert place(4, *MIDDLES["post"]) == wire.OVERLAPS_OBJECT
     assert place(4, 0.4, 0.1, -0.17, arm=at(0.4, 0.1, -0.17)) == wire.OVERLAPS_ARM
-    assert place(4, 0.4, 0.1, -0.17, touching=[("wrist_link", 4)]) == wire.ARM_TOUCHING
+    assert place(4, 0.4, 0.1, -0.17, touching=[("wrist_link", 4)], cause=wire.CAUSE_HEADSET) == wire.ARM_TOUCHING
     assert place(4, 0.4, 0.1, -0.17, q=(2.0, 0.0, 0.0, 0.0)) == wire.INVALID_POSE
     assert place(4, 9.0, 0.1, -0.17) == wire.OUTSIDE_REGION
     assert place(3, 0.4, 0.1, -0.17) == wire.NOT_MOVABLE
     assert place(9, 0.4, 0.1, -0.17) == place(0, 0.4, 0.1, -0.17) == wire.UNKNOWN_OBJECT
     assert place(4, 0.4, 0.1, -0.17, cause=wire.CAUSE_PARK) == wire.NOT_MOVABLE
+
+
+def test_a_thing_from_the_hand_stands_on_what_is_there(path):
+    m = scan_world.ScanModel(scan_world.load(path))
+
+    def put(object_id, x, y, z=0.1, arm=far, turn=0.0, touching=()):
+        q = (math.cos(turn / 2), 0.0, 0.0, math.sin(turn / 2))
+        outcome, i, pose = m.check(wire.CAUSE_HEADSET, object_id, (x, y, z, *q), arm, set(touching))
+        assert pose[:2] == (x, y) and pose[3:] == pytest.approx(q)
+        if outcome == wire.APPLIED:
+            m.poses[i] = pose
+        return outcome, pose[2]
+
+    s = START[2]  # 'high' is held 1 mm above its pose
+    assert put(4, 0.4, 0.1) == (wire.APPLIED, pytest.approx(-0.175 - s, abs=1e-6))  # the free table, whatever z the hand had
+    assert put(4, 0.4, 0.1, z=-0.5)[1] == pytest.approx(-0.175 - s, abs=1e-6)
+    assert put(4, 0.26, 0.01, turn=0.5)[1] == pytest.approx(-0.125 - s, abs=1e-6)  # on the other box, though it is not over its middle
+    assert put(4, 0.5, -0.1)[1] == pytest.approx(-0.175 - s, abs=1e-6)
+    assert put(2, 0.51, -0.1)[1] == pytest.approx(-0.125, abs=1e-6)  # onto the one that stood on it: the second of two moves sees the first
+    assert put(4, 0.5, 0.1)[1] == pytest.approx(-0.175 - s, abs=1e-6)
+    assert put(2, 0.5 + 2 * HALF[0] - 0.001, 0.1)[1] == pytest.approx(-0.175, abs=1e-6)  # 1 mm into its neighbour's side: beside it, not on it
+    assert put(2, 0.5 + 2 * HALF[0] - 0.003, 0.1)[1] == pytest.approx(-0.125, abs=1e-6)  # 3 mm: on it
+    assert put(4, *MIDDLES["post"][:2])[1] == pytest.approx(-0.125 - s, abs=1e-6)  # a fixed part carries too
+    before = list(m.poses)
+    assert put(4, 0.4, 0.1, arm=at(0.4, 0.1, -0.17))[0] == wire.OVERLAPS_ARM
+    assert put(4, 0.4, 0.1, touching=[("wrist_link", 4)])[0] == wire.ARM_TOUCHING
+    assert put(4, 9.0, 0.1)[0] == wire.OUTSIDE_REGION
+    assert put(3, 0.4, 0.1)[0] == wire.NOT_MOVABLE  # a fixed part stays
+    assert m.poses == before
+
+
+def test_a_thing_goes_into_an_opening_only_where_the_pieces_leave_one(tmp_path):
+    m = manifest()
+    wall = 0.005  # an open bin: four walls and a bottom; 'high' (60 x 40 x 50 mm) fits into it
+    m["part_meta"]["low"]["physics"]["pieces"] = [box((0.06, 0.05, wall / 2), (0, 0, -0.0225)), box((wall / 2, 0.05, 0.025), (0.0575, 0, 0)),
+                                                  box((wall / 2, 0.05, 0.025), (-0.0575, 0, 0)), box((0.06, wall / 2, 0.025), (0, 0.0475, 0)),
+                                                  box((0.06, wall / 2, 0.025), (0, -0.0475, 0))]
+    model = scan_world.ScanModel(scan_world.load(write(tmp_path / "bin.tscan", m)))
+    x, y, _ = MIDDLES["low"]
+    up = (1.0, 0.0, 0.0, 0.0)
+    assert model.set_down(1, (x, y, 0.0, *up))[2] == pytest.approx(-0.2 + wall + HALF[2] - START[2], abs=1e-6)  # on its bottom
+    assert model.set_down(1, (x + 0.04, y, 0.0, *up))[2] == pytest.approx(-0.15 + HALF[2] - START[2], abs=1e-6)  # on its rim
+    m["part_meta"]["low"]["physics"]["pieces"] = [box((0.06, 0.05, 0.025))]  # the same bin as one hull: closed, so on top of it
+    model = scan_world.ScanModel(scan_world.load(write(tmp_path / "hull.tscan", m)))
+    assert model.set_down(1, (x, y, 0.0, *up))[2] == pytest.approx(-0.15 + HALF[2] - START[2], abs=1e-6)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_shifts_that_are_blocked_are_those_gap_finds(seed):
+    rng = np.random.default_rng(seed)
+    a, b = (Piece(rng.uniform(-0.05, 0.05, (12, 3)) + rng.uniform(-0.02, 0.02, 3)) for _ in range(2))
+    for depth, span in zip((0.002, 0.0), scan_world.blocked(a, b, (0.002, 0.0))):
+        for s in np.linspace(-0.15, 0.15, 61):
+            deep = gap(a.moved(np.eye(3), np.array([0, 0, s])), b) < -depth
+            assert deep == (span is not None and span[0] < s < span[1])
 
 
 class Bodies:

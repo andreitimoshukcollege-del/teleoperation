@@ -26,11 +26,14 @@ In the lab, leave out `just isaac-relay` and give step 4 the lab machine's addre
 - The relay prints "headset at ..." for 6002 and 6006, then a line of counts every 5 seconds, up and down.
 - The scan arrives (a few MB: some seconds), its card says SIMULATION, and things move when the arm pushes them.
 - Robot on, then pinch to drive, as always. The camera displays stay empty: no cameras run.
+- With the robot **off** you can move a thing with your own hand (switched on, a pinch drives the arm): point at it, pinch, drag its
+  see-through copy, let go. It comes down upright as it was scanned, on the table or on top of what stands there, and may tip or fall if it
+  does not stand well; what stood on it falls.
+- An open thing (a cup, a bin) is often closed in the simulation: what you let go over it then stays on its rim instead of falling in.
 - The button that is NEW LAYOUT elsewhere is RESET here: everything goes back to where it was scanned, also with the robot on. It is
   refused, and says why, while the arm is where a thing has to go: move the arm away and press again.
-- Things can be moved by hand only while the robot is switched off in the app (switched on, a pinch drives the arm): pinch a thing to
-  take it, let go to put it down. When the simulation refuses a move or RESET, the thing stays and the SIMULATION label says why for
-  3 seconds, for example THE ARM IS IN THE WAY.
+- When the simulation refuses a move or RESET, the thing stays and the SIMULATION label says why for 3 seconds, for example THE ARM IS
+  IN THE WAY.
 
 ## Stop
 

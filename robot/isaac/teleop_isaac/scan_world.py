@@ -17,6 +17,9 @@ that adds them. Cables and other parts without a block are drawn on the headset 
   place. The arm stays where it is.
 - **PLACE of one thing** puts it at rest at exactly the pose asked for (it then falls onto what is under it). Refused where it would
   stand in the arm, another thing, a fixed part, the table or the floor.
+- **PLACE from the headset** (a thing moved by hand): x, y and the turn are as asked, the height is worked out here
+  (:meth:`ScanModel.set_down`): the lowest from the table upwards where the thing is free, so onto what stands there. Physics has it
+  from then on. Refused only by the arm, a pose that is not valid, and where there is no floor.
 
 :class:`ScanModel` is the rules, tested without Isaac; :class:`ScanWorld` makes the prims and offers the bridge and
 ``world_server.WorldServer`` what ``world.IsaacWorld`` offers. Bodies are only made before the simulation plays: PhysX puts every
@@ -29,6 +32,7 @@ import hashlib
 import math
 import os
 import sys
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -95,9 +99,8 @@ class Piece:
         return Piece(self.points @ R.T + t, None, (normals @ R.T, edges @ R.T))
 
 
-def gap(a: Piece, b: Piece) -> float:
-    """How far two convex pieces are apart (m), at least; negative: how deep one is in the other, at most (the least shift
-    along a face's normal or an edge pair's that parts them)."""
+def _spans(a: Piece, b: Piece) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The directions that can part two convex pieces, and how far each piece reaches along them (its points on the directions)."""
     (na, ea), (nb, eb) = a.faces(), b.faces()
     d = [na, nb]
     if len(ea) * len(eb) <= 4000:
@@ -105,8 +108,32 @@ def gap(a: Piece, b: Piece) -> float:
         d.append(c[np.linalg.norm(c, axis=1) > 1e-3])
     d = np.concatenate(d)
     d = d / np.linalg.norm(d, axis=1, keepdims=True)
-    pa, pb = a.points @ d.T, b.points @ d.T
+    return d, a.points @ d.T, b.points @ d.T
+
+
+def gap(a: Piece, b: Piece) -> float:
+    """How far two convex pieces are apart (m), at least; negative: how deep one is in the other, at most (the least shift
+    along a face's normal or an edge pair's that parts them)."""
+    _, pa, pb = _spans(a, b)
     return float(np.maximum(pb.min(0) - pa.max(0), pa.min(0) - pb.max(0)).max())
+
+
+def blocked(a: Piece, b: Piece, depths: Sequence[float]) -> List[Optional[Tuple[float, float]]]:
+    """For each of ``depths``: between which two shifts of ``a`` along z :func:`gap` finds it deeper than that in ``b``; None: at no shift."""
+    d, pa, pb = _spans(a, b)
+    c, low, high = d[:, 2], pb.min(0) - pa.max(0), pb.max(0) - pa.min(0)
+    out: List[Optional[Tuple[float, float]]] = []
+    for depth in depths:
+        # Deeper than that at shift s when low + depth < s * c < high - depth in every direction.
+        lo, hi = low + depth, high - depth
+        level = np.abs(c) < 1e-9
+        if np.any(lo >= hi) or np.any(level & ((lo >= 0) | (hi <= 0))) or level.all():
+            out.append(None)
+            continue
+        ends = np.sort(np.stack([lo[~level] / c[~level], hi[~level] / c[~level]]), axis=0)
+        first, last = float(ends[0].max()), float(ends[1].min())
+        out.append((first, last) if first < last else None)
+    return out
 
 
 def nearer(a: Sequence[Piece], b: Sequence[Piece], margin: float) -> bool:
@@ -387,35 +414,73 @@ class ScanModel:
         R = rotation(b[3:])
         return [p.moved(R, np.asarray(b[:3])) for p in self.scan.things[index].pieces]
 
+    def set_down(self, index: int, pose: Sequence[float]) -> Tuple[float, ...]:
+        """``pose`` at the lowest height, from the table's level upwards, where thing ``index`` is no more than OVERLAP_M in anything
+        but the arm. What it then stands on, it touches: the 2 mm are for what it grazes at its sides."""
+        mine = self.shape(index, pose)
+        n = self.scan.normal
+        s = -(min(float((p.points @ n).min()) for p in mine) + self.scan.d) / float(n[2])
+        others = [q for k, p in enumerate(self.poses) if k != index for q in self.shape(k, p)] + self.still + self.ground
+        lo, hi = (np.array([f(q.points) for q in others]) for f in (lambda v: v.min(0), lambda v: v.max(0)))
+        pairs = []  # (from which shift, to which their boxes meet, the thing's piece, the other's)
+        for p in mine:
+            a, b = p.points.min(0), p.points.max(0)
+            pairs += [(lo[k, 2] - b[2], hi[k, 2] - a[2], p, others[k]) for k in np.nonzero(np.all((a[:2] <= hi[:, :2]) & (b[:2] >= lo[:, :2]), axis=1))[0]]
+        pairs.sort(key=lambda pair: -pair[1])  # the highest first: what decides is found early, and the rest never looked at
+        spans: Dict[int, List[Optional[Tuple[float, float]]]] = {}
+
+        def above(s: float) -> Optional[float]:
+            """The next shift worth trying when the thing is in something at ``s``; None when it is free there."""
+            for k, (first, last, p, other) in enumerate(pairs):
+                if first < s < last:
+                    if k not in spans:
+                        spans[k] = blocked(p, other, (OVERLAP_M, 0.0))
+                    deep = spans[k][0]
+                    if deep is not None and deep[0] < s < deep[1]:
+                        return deep[1]
+            return None
+
+        while (higher := above(s)) is not None:
+            s = higher
+        up = max((v[1][1] for v in spans.values() if v[0] is not None and s < v[1][1] <= s + 1.5 * OVERLAP_M), default=s)
+        if above(up) is None:
+            s = up
+        return (pose[0], pose[1], pose[2] + s, *pose[3:7])
+
     def check(self, cause: int, object_id: int, pose: Sequence[float], arm: Callable[[], Dict[str, List[Piece]]],
-              touching: Set[Tuple[str, int]], base: Sequence[str] = ()) -> Tuple[int, int]:
-        """(outcome, the thing's index or -1). ``arm``: each link's boxes now; ``touching``: the (link name, id) pairs that touch
+              touching: Set[Tuple[str, int]], base: Sequence[str] = ()) -> Tuple[int, int, Tuple[float, ...]]:
+        """(outcome, the thing's index or -1, the pose it gets). ``arm``: each link's boxes now; ``touching``: the (link name, id) pairs that touch
         now; ``base``: the links no joint moves."""
         if object_id == 0 and cause == wire.CAUSE_RESET:
             if any(link in FINGERS and i in self.scan.ids for link, i in touching):
-                return wire.ARM_TOUCHING, -1
+                return wire.ARM_TOUCHING, -1, NO_POSE
             moving = [p for link, pieces in arm().items() if link not in base for p in pieces]
             if any(nearer(moving, self.shape(i, p), ARM_MARGIN_M) for i, p in enumerate(self.home)):
-                return wire.OVERLAPS_ARM, -1
-            return wire.APPLIED, -1
+                return wire.OVERLAPS_ARM, -1, NO_POSE
+            return wire.APPLIED, -1, NO_POSE
+        pose = tuple(pose)
         if object_id not in self.scan.ids:
-            return (wire.NOT_MOVABLE if any(p.id == object_id for p in self.scan.fixed) else wire.UNKNOWN_OBJECT), -1
+            return (wire.NOT_MOVABLE if any(p.id == object_id for p in self.scan.fixed) else wire.UNKNOWN_OBJECT), -1, pose
         i = self.scan.ids.index(object_id)
         if cause == wire.CAUSE_PARK:
-            return wire.NOT_MOVABLE, i  # a scan's things are all on the table: there is no shelf
+            return wire.NOT_MOVABLE, i, pose  # a scan's things are all on the table: there is no shelf
         if not is_valid(pose):
-            return wire.INVALID_POSE, i
+            return wire.INVALID_POSE, i, pose
         if cause == wire.CAUSE_HEADSET and any(o == object_id for _, o in touching):
-            return wire.ARM_TOUCHING, i
+            return wire.ARM_TOUCHING, i, pose
         if max(abs(pose[0]), abs(pose[1])) > FLOOR_HALF_M - 0.5:
-            return wire.OUTSIDE_REGION, i  # no floor there
-        mine = self.shape(i, pose)
-        others = [q for k, p in enumerate(self.poses) if k != i for q in self.shape(k, p)]
-        if nearer(mine, others + self.still + self.ground, -OVERLAP_M):
-            return wire.OVERLAPS_OBJECT, i
+            return wire.OUTSIDE_REGION, i, pose  # no floor there
+        if cause == wire.CAUSE_HEADSET:
+            pose = self.set_down(i, pose)
+            mine = self.shape(i, pose)
+        else:
+            mine = self.shape(i, pose)
+            others = [q for k, p in enumerate(self.poses) if k != i for q in self.shape(k, p)]
+            if nearer(mine, others + self.still + self.ground, -OVERLAP_M):
+                return wire.OVERLAPS_OBJECT, i, pose
         if nearer(mine, [p for pieces in arm().values() for p in pieces], ARM_MARGIN_M):
-            return wire.OVERLAPS_ARM, i
-        return wire.APPLIED, i
+            return wire.OVERLAPS_ARM, i, pose
+        return wire.APPLIED, i, pose
 
     def start_touches(self, arm: Mapping[str, List[Piece]], base: Sequence[str]) -> List[str]:
         """``link on part`` for every link that stands in or against something at the start."""
@@ -673,7 +738,11 @@ class ScanWorld:
         self.read()
         links = self.links
         touching = {(links[k] if k < len(links) else "", o) for k, o in self.contact_tracker.touching()} if self.contact_tracker else set()
-        outcome, i = self.model.check(cause, object_id, pose, lambda: self.arm.at(self.joint_values()), touching, self.base)
+        began = time.monotonic_ns()
+        outcome, i, pose = self.model.check(cause, object_id, pose, lambda: self.arm.at(self.joint_values()), touching, self.base)
+        if cause == wire.CAUSE_HEADSET and i >= 0:  # the 1 kHz loop waits for this: said, so that a stretch behind real time has its cause
+            print(f"[scan] '{self.scan.things[i].name}' put down by hand at z {pose[2]:.4f}: outcome {outcome}, worked out in "
+                  f"{(time.monotonic_ns() - began) / 1e6:.1f} ms", flush=True)
         if outcome == wire.APPLIED:
             if i < 0:
                 if self.scan.things:

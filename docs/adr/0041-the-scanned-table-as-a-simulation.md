@@ -278,9 +278,13 @@ The live scan only says what it measures. One report holds:
 
 It runs on the copy's machine, so its clock is the clock of the copy's host. It already follows the robot's clock, to
 take the arm out of the pictures. So the copy's host needs no clock sync with the robot. The live scan holds the one
-slot of the robot's observer port; Watch (ADR 0040) uses that slot today, so the two cannot run together. That is the plan:
-today its runner beside the simulation (`robot/isaac/scan_live_beside.py`) takes pictures from recordings only
-(`--source recording`); a source from the cameras is not built.
+slot of the robot's observer port; Watch (ADR 0040) uses that slot today, so the two cannot run together.
+
+One command starts all three (`just isaac-scan-host <scan> live=recording|robot`, docs/scan-sim-practice.md): the simulation, RobotHost and
+the live scan, whose pictures come from two recordings of the table (`robot/isaac/scan_live_beside.py`) or from the robot's two
+fixed cameras (`robot/isaac/scan_live_cameras.py`, ADR 0040 amendment 21). If the live scan ends by itself, the simulation goes on and
+the headset says so (section 12); if the simulation or RobotHost ends, the live scan is stopped. This ran with recordings,
+and with a program in the cameras' place; never at the robot.
 
 Reports arrive as JSON lines over a local socket, pinned by a golden file that both languages read. When a network is
 emulated, they pass the same delay as everything else from the robot's side: the cameras stand there.

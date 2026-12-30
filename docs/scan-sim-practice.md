@@ -87,9 +87,35 @@ What you would see in the headset:
   takes a thing out of your hand: that waits until you let go. Your move, your push and RESET are never refused because of it.
 - **A thing taken up** from the real table: it goes from the simulation at once, and stays faint at its old place with "taken up" over
   it, for 10 seconds or until it is found.
-- **A new thing** comes as a rough shape and stands still (after 4 to 5 seconds in the runs). One that could be a thing the live
-  scan has lost sight of is not shown.
+- **A new thing** comes as a rough shape in the colours the cameras saw (after 4 to 5 seconds in the runs). One that may be a thing the
+  live scan has lost sight of is only an outline with "new?" over it: you see it, but the arm and the other things go through it.
+- **How old all this is:** a second label, above SIMULATION, says "LAST LOOK AT THE REAL TABLE 0.4 S AGO". It turns amber from 2 seconds and
+  red from 5. "LIVE SCAN STOPPED: THE REAL TABLE MAY HAVE CHANGED" means what it says; the simulation goes on.
+- **A thing in grey with dark stripes:** for 2 seconds or more the live scan couldn't tell where the real one is (hidden, or it isn't sure).
 - You can't move an added thing by hand yet.
+
+## The first day in the lab
+
+**Only made-up tables have been through this, with programs in the place of the robot and of the headset.** Every step below is a first time.
+Stop at the first one that doesn't give what it should, and keep its files. The sim app commands only the simulated arm; the real one
+moves in step 1 and must then stay still.
+
+1. **The live scan alone:** "The first day at the robot" in `robot/recon/README.md`, steps 1 to 5: the camera service, a fresh scan (it moves the
+   arm), five minutes with nothing touched, one box pushed. Go on only if nothing that stood still was called moved.
+2. **The simulation alone:** `just recon-physics scan.tscan scan-physics.tscan`, then steps 3 and 4 of "Each time", without `just isaac-relay`.
+   Look: does the scan lie on the real table? Do the arm's pushes look right? Is it smooth? RESET puts everything back.
+3. **Both:** `just isaac-scan-stop`, stop the scene watch, then `just isaac-scan-host scan-physics.tscan live=robot`. Note the seconds it
+   says at "ready after" (38 with a program in the cameras' place). Two minutes with nothing touched: the label stays white, nothing pulses,
+   no thing turns grey that both cameras see, no "new?".
+4. **Move one box** 10 cm on the real table and take your hand away. It pulses yellow and stands at the new place. Count the seconds (2 to 8 in
+   the runs), and compare the place with the real one.
+5. **Take it away,** then put it back: gone at once with "taken up", back a few seconds later.
+6. **Put something new** on the table: it comes in its own colours. With another thing missing at that moment it may be only "new?".
+7. **Pull one side camera's USB cable** for 10 seconds: the simulation goes on, what only that camera sees turns grey, and it recovers by itself.
+   Read `~/isaacsim/scan-host/live.log`.
+8. **Push things with the arm, then RESET:** each goes to where the real one stands now, not to where it was scanned.
+
+Write down for each step what you saw and the time: the session's files (below) have the rest.
 
 ## Stop
 
@@ -104,8 +130,9 @@ runs. What you did is in `~/data/sessions/jetrover-isaac-scan` on the lab's mach
    machine). "already running": `just isaac-scan-stop` first. No physics blocks: `just recon-physics`. Not on GitHub: push the commit.
 3. **The scan is there but nothing moves, or no SIMULATION on the card.** The app is older than this mode (step 1), or the simulation stopped
    (SIMULATION STOPPED): `just isaac-scan-stop`, then step 3 again. Its logs: `~/isaacsim/scan-host/bridge.log` and `host.log` there.
-4. **A change on the real table is not put right** (with the live scan). It is unsure about that thing; nothing says so yet. Two of six
-   new things never appeared in the runs, and of nine moved ones five stayed at the old place or ended wrong.
+4. **A change on the real table is not put right** (with the live scan). Often the thing turns grey: the live scan isn't sure about it. On 24
+   recorded changes of made-up tables 21 of 42 moved things ended at the right place, 17 stayed at the old one and 4 ended wrong; of 9 new
+   things 8 came, and 3 more that weren't there. None of the 116 things nobody touched was moved.
 
 To check everything but the headset: `just isaac-scan-check scan-physics.tscan`, about 3 minutes, last line PASS or FAIL,
 or NOTHING TO PUSH (exit 3) when none of the table's things is in the arm's reach (the rest was then checked, the push not).

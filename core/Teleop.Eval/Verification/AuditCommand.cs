@@ -283,6 +283,7 @@ namespace Teleop.Eval.Verification
             ("Teleop.Core.Contracts.IPlayoutPolicy`1", "PlayoutPolicies"),
             ("Teleop.Core.Contracts.IAutonomyArbiter", "Arbiters"),
             ("Teleop.Core.Contracts.INetworkForecaster", "NetworkForecasters"),
+            ("Teleop.Core.Contracts.ISceneCorrector", "SceneCorrectors"),
         };
 
         private static void RunRegistryCompletenessCheck(string sourceDir, string dllPath, List<string> findings)

@@ -10,7 +10,7 @@ namespace Teleop.Core.Contracts
     /// scan only says what it measures, and it can be wrong; the simulation only says whether a thing can stand somewhere.
     /// The decision between the two is made here and nowhere else. Implementations live in <c>Correction/</c>.
     ///
-    /// Contract every implementation owes its callers (<c>snap</c>, the baseline that shows what goes wrong, breaks 1 to 3
+    /// Contract every implementation owes its callers (<c>snap</c>, the baseline that shows what goes wrong, breaks 1 and 2
     /// on purpose and says so):
     /// <list type="number">
     /// <item><b>A late picture counts for nothing.</b> A report counts for a thing only if its picture was taken later than

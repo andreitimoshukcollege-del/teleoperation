@@ -39,8 +39,9 @@ SHIFT_PX = 4         # judge: a fixed camera's outline may lie this far off, for
 STAND_MM = 4.0       # farther than this from what it stands on, the union is another object
 PROBE_MM, HELD = 4.0, 0.05      # held(): of what the outlines lose by a size this far off, at least HELD must remain
 LEAST_MM = 0.05      # ... and they must lose this much (mean over the views), or what remains is held against it
-PATCH_MM, RIM_MM = 4.5, 0.6     # judge: the thickest patch in a fixed camera that only the solids or only the mask may
-                     # cover, and how far apart their outlines may lie on average
+PATCH_MM, RIM_MM = 6.5, 1.3     # judge: the thickest patch in a fixed camera that only the solids or only the mask may
+# cover, and the mean width of all such rims. Measured with the TRUE shapes of simulated tables where a mask is good
+# (IoU over .93, 124 outlines): 94 and 96 of 100 lie within, half at 2.9 and 0.5; unions that are wrong had rims of 1.8 and more
 FAR_MM, FORM_MM = 10.0, 0.25    # judge: the left-out depth's form may fit the solids so much worse than the hull
 RIVAL, APART_MM = 2 * COST, 3.0  # two: another shape with a score this near counts, and may lie this far off (95 %)
 SEARCHES, PACE = 8, 0.7         # ... of so many searches and inmost()'s, each with so much of the steps
@@ -432,12 +433,51 @@ def mesh_of(m, L, h=1.0):
     return V / 1000 + L.C, np.ascontiguousarray(F)
 
 
-def held(m, L):
+def level(m, L, high):
+    """(m, which of its sizes): its top set at the height high (mm) that the arm camera's depth measured, for all solids that
+    reach it; the outlines of a low thing seen from the side hold its height least. As it is without high, where the top
+    is no face, or where the two are too far apart to be one surface."""
+    up = np.einsum("kji,j->ki", m.R, L.n)
+    k, a = np.arange(m.K), abs(up).argmax(1)
+    top = m.c @ L.n + L.h + m.e[k, a]
+    of = np.flatnonzero(top > top.max() - STAND_MM)
+    if high is None or abs(high - top.max()) > 2 * STAND_MM or set(of) & m.ball or abs(up[of, a[of]]).min() < 0.996:
+        return m, ()
+    c, e = m.c.copy(), m.e.copy()
+    c[of], e[of, a[of]] = c[of] + (high - top.max()) / 2 * L.n, e[of, a[of]] + (high - top.max()) / 2
+    return m.but(c=c, e=e.clip(THIN_MM)), tuple(6 * of + 3 + a[of])
+
+
+def buried(m):
+    """(m, ends) for held(): the ends (solid, axis, side) that are hidden in the other solids, all but a rim that a probe
+    could move, or stand against them or come out flush with them. Each is put into the middle of all the places where
+    it is hidden, so that held() finds the same wherever the search had put it; what was tied to it is so no more."""
+    flat, ends = np.stack(np.meshgrid(*[np.linspace(-1, 1, 7)] * 2, indexing="ij"), -1).reshape(-1, 2), []
+    for k, a, s in itertools.product(sorted(set(range(m.K)) - m.ball) if m.K > 1 else (), range(3), (1, -1)):
+        rest = np.arange(m.K) != k
+        rest = Solids(m.c[rest], m.e[rest], m.r[rest], m.R[rest])
+        end = np.insert(flat, a, s, 1) * (m.e[k] - m.r[k] * (np.arange(3) != a))
+        hid = lambda t: rest.distance(m.c[k] + (end + s * t * np.eye(3)[a]) @ m.R[k].T).max() < PROBE_MM / 2
+        if not hid(0):
+            continue
+        on, back = (next(t for t in itertools.count(1) if not hid(u * t) or t > 2 * m.e[k, a]) - 1 for u in (1, -1))
+        if back + THIN_MM > 2 * m.e[k, a]:                                      # all of it is hidden
+            continue
+        d, t = np.zeros((2, m.K, 3)), (on - back) / 2                           # of the middle and the half size
+        d[0, k, a], d[1, k, a] = s / 2, 1 / 2
+        m = m.but(c=m.c + t * np.einsum("kij,kj->ki", m.R, d[0]), e=m.e + t * d[1],
+                  A=m.A[abs(m.A @ np.concatenate(d, 1).ravel()) < 1e-6])
+        ends.append((k, a, s))
+    return m, ends
+
+
+def held(m, L, known=()):
     """(size, share): the size of a solid (mm) that the outlines hold least. Each is made PROBE_MM longer and shorter,
     and everything else, the cameras' corrections too, is fitted again around it: share is how much of what the
-    outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing."""
+    outlines had lost is lost still. A length that only goes deeper into another solid counts for nothing, nor do the sizes known by other means."""
+    m, ends = buried(m)
     N, x, size, probes, hold = np.eye(6 * m.K) - np.linalg.pinv(m.A) @ m.A, m.x().ravel(), [], [], []
-    for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2):
+    for i in (i for i in np.flatnonzero(np.arange(6 * m.K) % 6 > 2) if i not in known):
         d = N[i] / N[i, i]                                                      # with all that is tied to it
         for s in (0.5, -0.5) if not any(np.allclose(d, h) for h in hold) else ():
             c, e = np.split((x + s * PROBE_MM * d).reshape(-1, 6), 2, 1)
@@ -446,7 +486,8 @@ def held(m, L):
     m, *raw = refine([m] + probes, L, 0)
     m, *probes = refine([m] + probes, L, 60, 0.8, hold=[np.zeros(6 * m.K)] + hold)
     face = np.array([q for q in itertools.product(np.linspace(-1, 1, 5), repeat=3) if np.abs(q).max() == 1])
-    skin = lambda m: (m.c[:, None] + np.einsum("nj,kj,kij->kni", face, m.e, m.R)).reshape(-1, 3)
+    seen = np.array([[all(q[a] != s for j, a, s in ends if j == k) for q in face] for k in range(m.K)])
+    skin = lambda m: (m.c[:, None] + np.einsum("nj,kj,kij->kni", face, m.e, m.R))[seen]
     cost = [max(float((p.miss - m.miss) @ L.w / max((q.miss - m.miss) @ L.w, LEAST_MM * L.w.sum())), 0.0)
             if max(m.distance(skin(p)).max(), p.distance(skin(m)).max()) > PROBE_MM / 4 else np.inf
             for p, q in zip(probes, raw)]
@@ -533,15 +574,23 @@ def describe(m):
     return " + ".join(f"ball {2 * m.e[k, 0]:.1f}" if k in m.ball else "box " + size[k] for k in range(m.K)) + " mm"
 
 
-def fit_union(mesh, sil, dep, plane, carve, start=0):
+def search(mesh, L, start=0):
+    """The unions of solids found for a hull's mesh, one of each search."""
+    return solve(mesh, L, [*range(start, start + SEARCHES), None], PACE) if len(L.sil) < 4 else solve(mesh, L, [start])
+
+
+def fit_union(mesh, sil, dep, plane, carve, start=0, high=None, keep=None):
     """(mesh, why): the union of solids to put in the place of an object's hull mesh (V m, F), or None and the reason.
     sil, dep: as hull.carve takes them; plane (n, d): what the object stands on; carve(names of views) -> the hull
-    without these, or None; start: the seed of the random starts. Everything runs from fixed seeds."""
+    without these, or None; start: the seed of the random starts; high: its height (m) by the arm's depth;
+    keep: a list that gets what was found, taken or not. Everything runs from fixed seeds."""
     L = Looks(sil, dep, mesh, plane)
     few = len(L.sil) < 4
     if few and L.fixed.sum() < 2:
         return None, f"{len(L.sil)} outlines, too few to leave some out"
-    found = solve(mesh, L, [*range(start, start + SEARCHES), None], PACE) if few else solve(mesh, L, [start])
+    found = search(mesh, L, start)
+    if keep is not None:
+        keep += found
     found = [m for m in found if not (few and m.flat)]
     if not found:
         return None, "every search ends with a solid as thin as it may be"
@@ -556,15 +605,19 @@ def fit_union(mesh, sil, dep, plane, carve, start=0):
     if few:
         ok, why = two(m, others, L)
         return mesh_of(m.but(c=m.c - low * L.n), L) if ok else None, f"{what}, set {-low:+.1f} mm; {why}"
-    size, share = held(m, L)
+    m = m.but(c=m.c - low * L.n)
+    top, known = level(m, L, high and 1000 * high)
+    size, share = held(m, L, known)     # of the union where the outlines fit best: with another top they would trade
+    if known:                           # its error for the other sizes
+        m, what = top, what + f", {1000 * high:.1f} mm high by the arm's depth"
     if share < HELD:
         return None, f"{what}: the outlines do not hold its size {size:.1f} mm ({share:.3f} of {HELD})"
-    m = m.but(c=m.c - low * L.n)
     ok, why = judge(m, L, mesh, carve)
     return mesh_of(m, L) if ok else None, f"{what}, set {-low:+.1f} mm; size held {share:.2f}; {why}"
 
 
-def fit_and_screen(mesh, sil, dep, plane, carve, screen):
-    """fit_union(), and screen() where it is taken: the arm frames whose masks are bad, as the box fit has them."""
-    got, why = fit_union(mesh, sil, dep, plane, carve)
-    return got, why, [] if got is None else screen()
+def fit_and_screen(mesh, sil, dep, plane, carve, screen, high=None):
+    """fit_union(), screen() where it is taken (the arm frames whose masks are bad, as the box fit has them), and all it found."""
+    found = []
+    got, why = fit_union(mesh, sil, dep, plane, carve, high=high, keep=found)
+    return got, why, [] if got is None else screen(), found

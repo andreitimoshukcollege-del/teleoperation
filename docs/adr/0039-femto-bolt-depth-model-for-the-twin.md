@@ -619,15 +619,37 @@ cameras show; and a scene can have that day's grain and blur.
 where the day ties none. On practice-10, which was meant to have none, the outlines of its things are enough to hold on to. The
 copies lost a little as well: a white strip on the real table is gone from both, and a round mark from the one of 3 December.
 
-Two groups of six tables were made after the repair, drawn the same way with other seeds:
+Three groups of six tables were made after the repair, drawn the same way with other seeds:
 
 | Group | Cameras that tie nothing | Most pictures one camera ties | Limits (3 to 6 of 12; 95 %) |
 |---|---|---|---|
 | `practice-41` to `practice-46` | 3 of 12 | 165 of 181 (91 %) | kept, the first one just so |
 | `practice-47` to `practice-52` | 1 of 12 | 175 of 181 (97 %) | **both missed** |
+| `practice-53` to `practice-58` | 0 of 12 | 175 of 181 (97 %) | **both missed** |
 
-Over both, 4 of 24 cameras tie nothing, against 3 of our own 8: made-up tables still match more easily than our days. What a table
-ties can't be ordered in advance yet: of the four that were to tie nothing one does, one ties with one camera and two with both.
+Over the three, 4 of 36 cameras tie nothing, against 3 of our own 8: made-up tables still match more easily than our days. What a table
+ties can't be ordered in advance yet: of the six that were to tie nothing one does, one ties with one camera and four with both.
+
+**A fourth group, `practice-59` to `practice-64`, was chosen by its ties.** Tables that are hard for the arm camera were wanted for a test:
+at least two of the six with a fixed camera that ties nothing (fewer than 4 pictures), and at least 3 such cameras of 12. The six were
+drawn like the others; then one of the two plain tables at a time was drawn again with the next seed that keeps the group's evenings
+wide enough, and it took the place only if more cameras then tied nothing. Nothing but the ties was looked at. In the first six no
+camera tied nothing. Nine more tables were made and counted (three for `practice-61`, six for `practice-64`), and one took a place. The
+time set for it then ran out with **1 of 12** cameras, on one table: **the limit was missed.** Over all 15 tables counted it is 1 camera
+of 30. The ties were counted without the step that lines up the two fixed cameras first, so that nobody knows yet how that step does
+on these tables. On 11 recordings with known counts, four real days among them, leaving it out changed no camera from tying nothing to
+tying or back, and moved the other counts by up to 27 of 181 pictures. Because the group was chosen, its share says nothing about how
+easily a made-up table ties.
+
+**A fifth group, `practice-65` to `practice-76`, has what the first 46 lacked.** On the real table the scan made one block of two books
+that lie nearly flush. And no table had a flat thing whose outline is neither a rectangle nor round. So of these twelve, six have a
+stack of three flat things (books, boxes or both), two have a pair (tins, small boxes), and six have two flat letters of different
+shape (T, L, U). In a pile every side
+of the upper thing stands 1 to 8 mm further out or in than the side below it, turned by at most 3 degrees; two of the three in a stack
+have the same colour. The rule for what counts in the score is unchanged, and it has two consequences here: a layer in the middle of a
+stack shows only its sides, so the layers are drawn thick enough for these to be at least half of its top and sides, and of the two
+letters only the one over 12 mm can count. Everything else is drawn as before. Half of the group (68, 70 to 73 and 76) was kept unseen
+for a fair test. That test opened it on 2026-12-29 (ADR 0040, amendment 19, item 8), so no table of this group is unseen any more.
 
 ### An evening of its own for a made-up table
 

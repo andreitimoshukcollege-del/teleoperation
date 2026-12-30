@@ -56,7 +56,9 @@ class Seed:
         self.whole = None       # (cells, points) of the region it was cut from by a level, when that dropped a flat thing's
                                 # area with the bridge: a board under it or beside it (split_regions)
         self.colour_only = False    # found in the pictures alone (standing.py): its P is no measurement
+        self.flush = False      # a level of a stack that only SAM's outlines told from the next one (divide.flush)
         self.low = False        # under the height map's 2 cm, found by its outline and a step along it (low.py)
+        self.slim = False       # ... and narrower than what the height map takes: a letter, a ruler
         n, d = plane
         self.h = P @ n + d
         self.top = P[np.argmax(self.h)]

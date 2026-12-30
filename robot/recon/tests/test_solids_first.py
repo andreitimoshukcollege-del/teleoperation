@@ -10,7 +10,7 @@ import pytest
 
 from synth import Scene
 from test_hull import _entries, _seed, _views
-from teleop_recon import build, fitpool, heldout, hull, solids
+from teleop_recon import build, fitpool, heldout, hull, lasttry, solids
 from teleop_recon.prim import PinView
 
 MESH = np.zeros((3, 3)), np.zeros((1, 3), int)
@@ -28,9 +28,9 @@ def outline(what, group="left"):
     return SimpleNamespace(group=group.split()[0], name=f"{group} plate"), m, full & ~m & (what == "hidden")
 
 
-def union(mesh, sil, dep, plane, carve, screen):
+def union(mesh, sil, dep, plane, carve, screen, high=None):
     """Stands in for solids.fit_and_screen, here and in a worker: a mesh that tells which object it was asked for."""
-    return (None, REFUSED, []) if plane[1] < 0 else ((mesh[0] + plane[1], mesh[1]), "ball 5.0 mm, set", screen())
+    return (None, REFUSED, [], None) if plane[1] < 0 else ((mesh[0] + plane[1], mesh[1]), "ball 5.0 mm, set", screen(), None)
 
 
 def union_dies(*a):
@@ -63,10 +63,13 @@ def fit(monkeypatch, *objects, fit_union=union, views=2, colour_only=False):
     """(results, what ran in which order, warnings) of objects 1, 2, ...: (outline, height of its plane; < 0: refused).
     views: how many outlines each has, the third and more the arm camera's."""
     b, ran = object.__new__(build.Build), []
+    b.median_depth = {}                                 # no camera to see an inside: no dish
     b.seeds = [SimpleNamespace(id=i + 1, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False,
                                colour_only=colour_only, plane=(np.array([0.0, 0, 1]), d))
                for i, (_, d) in enumerate(objects)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lambda line: ran.append(line) if "solids" in line else None, []
+    b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
+    monkeypatch.setattr(lasttry, "begin", lambda *a: None)
     cams = (("left", "right") + tuple(f"wrist {i}" for i in range(views)))[:views]
     b.fit_inputs = lambda s: ([outline(objects[s.id - 1][0], g) for g in cams],
                               [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
@@ -213,11 +216,13 @@ def test_a_fit_worker_has_the_hulls_and_one_that_dies_costs_one_new_pool(monkeyp
                for i in range(3)]
     grow = {0: 3, 1: 1, 2: 2}
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lines.append, []
+    b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
+    monkeypatch.setattr(lasttry, "begin", lambda *a: None)
     sil = {i: [(v, np.kron(m, np.ones((n, n), bool)), np.zeros((60 * n, 60 * n), bool)) for v, m, _ in (outline("box", g) for g in ("left", "right"))]
            for i, n in grow.items()}
     b.fit_inputs = lambda s: (sil[s.id], [(None, None, np.ones((1, 1), bool), np.ones((1, 1), bool))], np.eye(4))
     b.measured_mesh, b.depth_judge = lambda s: MESH, lambda s: (lambda alts: {})
-    b.fit_solids, b.fit_turned = lambda *a: None, lambda *a: None
+    b.fit_solids = b.fit_turned = b.fit_dish = lambda *a: None
     monkeypatch.setattr(hull, "carve", lambda s, *a, log, name: (log(f"[{name}] hull: here"), (np.full((3, 3), s.id), MESH[1]))[1])
     monkeypatch.setattr(hull, "carve_said", carve)
     monkeypatch.setattr(heldout, "leave_out_ahead", lambda *a, **k: {})

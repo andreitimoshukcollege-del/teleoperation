@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 import torch
 
-from teleop_recon import armplace, export, room, sam, scan_file, texture as tx, wirestep as ws
+from teleop_recon import armplace, export, room, sam, scan_file, surroundings, texture as tx, wires as real, wirestep as ws
 from teleop_recon.build import Build
 from teleop_recon.prim import PinView
 
@@ -23,7 +23,8 @@ W, H, Z = 120, 80, 0.5
 K = np.array([[200.0, 0, W / 2], [0, 200.0, H / 2], [0, 0, 1]])
 UP = np.array([0.0, 0.0, -1.0])                 # the camera at the origin looks down on a table at Z
 LINES = """
-def find(img, ok, zoom): return [dict(sum=int(img[ok].sum()))]
+import numpy as np
+def find(img, ok, zoom): return [dict(sum=int(img[ok].sum()), xy=np.c_[np.arange(9.), np.full(9, 5.)])]
 """
 GOOD = """
 import numpy as np
@@ -51,7 +52,8 @@ def tube(P, r, sides):
 
 @pytest.fixture(autouse=True)
 def wire_code(monkeypatch):
-    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(tube=tube))
+    monkeypatch.setitem(sys.modules, "teleop_recon.wires", types.SimpleNamespace(
+        tube=tube, **{n: getattr(real, n) for n in ("KINK", "RIGID", "STEP", "STUB", "tight")}))
 
 
 def wire(**more):
@@ -135,7 +137,7 @@ def test_the_model_is_asked_about_the_fixed_pictures_lines_while_the_build_goes_
 
     class Sam:
         def lines(self, img, lines):
-            assert img is b.plate["left"]["bare"]["img"] and lines == [dict(sum=2 * 3 * H * W)]
+            assert img is b.plate["left"]["bare"]["img"] and [l["sum"] for l in lines] == [2 * 3 * H * W]
             calls.append(1)
             if fails:
                 raise fails.pop(0)
@@ -216,6 +218,24 @@ def test_the_arms_pictures_are_placed_for_the_wires(tmp_path, monkeypatch):
     b.give_wires()
     b.take_wires()
     assert [(k["name"], k["paint"], k["T"][0, 3]) for k in b.wire_arm] == [("k1", True, -0.05), ("sweep 1", False, -0.05), ("sweep 2", False, -0.05)]
+    assert all(np.allclose(k["lines"], [[x, 5, 1, 0] for x in (0, 4, 8)]) for k in b.wire_arm)      # for storable()
+
+
+def test_what_a_picture_denies_is_not_handed_on_and_a_cable_hidden_from_most_is():
+    """Four guessed cables on a table 0.5 m under everything: a depth camera looks through one, the arm's pictures show no line at the second,
+    a lid hides the third from most of them (the rest stand under it, too few to deny it), and the fourth, like the first, has its line."""
+    x = np.linspace(-0.1, 0.1, 51)
+    wires = [wire(P=np.c_[x, 0 * x + y, 0 * x + Z - 0.004], cls=[2] * 51) for y in (-0.12, -0.04, 0.04, 0.12)]
+    depth = np.full((160, 160), Z)
+    depth[20:45] = Z + 0.1
+    k = np.array([[200.0, 0, 80], [0, 200.0, 80], [0, 0, 1]])
+    lines = np.float32([[u, 80 + side * 200 * 0.12 / 0.496, 1, 0] for side in (-1, 1) for u in range(20, 140, 4)])
+    under = np.eye(4)
+    under[2, 3] = -0.31
+    arm = [dict(K=k, T=T, w=160, h=160, valid=np.ones((160, 160), bool), lines=lines) for T in [under] * 6 + [np.eye(4)] * 14]
+    lid = np.array([[-0.2, 0.0, 0.3], [0.2, 0.0, 0.3], [0.2, 0.04, 0.3], [-0.2, 0.04, 0.3]])
+    kept = ws.storable(wires, dict(left=(k, np.eye(4), depth)), arm, [("lid", lid, [[0, 1, 2], [0, 2, 3]])])
+    assert [m.mean() for m in kept] == [0, 0, 1, 1]
 
 
 @pytest.mark.parametrize("again", [True, False])
@@ -317,6 +337,84 @@ def test_things_that_cannot_be_drawn_cost_no_wire(tmp_path):
     b.wire_step = Said([wire(id=0, sure=False)])
     b.take_wires(parts=[dict(name="object_0", V=None, F=None, meta=dict(kind="object"))])
     assert len(b.warnings) == 1 and b.scores.get("wires", {}).get("number") == 1, b.warnings
+
+
+def through(tmp_path, lo, hi, z=0.47, shown=False, gap=0, cls=2, kind="obstacle", later=None):
+    """A wire along x that is guessed between its measured ends and runs through a box from lo to hi: (its places before, the
+    wires after, how far each of their places is inside the box). later(build, box): the box is not there yet for take_wires."""
+    b, n = standing(tmp_path), 61
+    b.plate["left"]["bare"]["img"][39:42] = 200 if shown else 2
+    b.plate["left"]["bare"]["img"][:, W // 2:W // 2 + gap] = 2
+    P = np.c_[np.linspace(-0.12, 0.12, n), np.zeros(n), np.full(n, z)]
+    b.wire_step = Said([wire(P=P.tolist(), id=0, r=0.002, cls=[0] * 6 + [cls] * (n - 12) + [0] * 6, sd=list(range(n)), colour=[[200] * 3] * n)])
+    V = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    F = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+    box = [dict(name="object_0", V=V, F=F, meta=dict(kind=kind))]
+    b.take_wires(parts=() if later else box)
+    if later:
+        later(b, box)
+    assert not b.warnings
+    got = json.load(open(tmp_path / "wires.json"))["wires"]
+    return P, got, [np.minimum(np.array(w["P"]) - lo, hi - np.array(w["P"])).min(1) for w in got]
+
+
+@pytest.mark.parametrize("kind, gap", [("object", 0), ("obstacle", 0), ("object", 12)])         # px where something hides it
+def test_a_guess_that_a_picture_shows_runs_before_the_thing_and_stays_in_the_picture(tmp_path, kind, gap):
+    P, (w,), (deep,) = through(tmp_path, (-0.03, -0.05, 0.44), (0.03, 0.05, 0.5), shown=True, kind=kind, gap=gap)
+    X = np.array(w["P"])
+    assert -0.003 < deep.max() < 0 and np.allclose(X[:, :2] / X[:, 2:], P[:, :2] / P[:, 2:]) and X[30, 2] < 0.4385
+    assert (X[:6] == P[:6]).all() and (X[-6:] == P[-6:]).all() and not real.tight(X, 0.008).any()
+
+
+@pytest.mark.parametrize("lo, hi, z", [((-0.03, -0.05, 0.40), (0.03, 0.01, 0.5), 0.47),     # beside it
+                                       ((-0.03, -0.05, 0.47), (0.03, 0.05, 0.5), 0.49)])    # over it: not below, though that is nearer
+def test_a_guess_that_no_picture_shows_goes_round_the_thing_where_that_is_near(tmp_path, lo, hi, z):
+    P, (w,), (deep,) = through(tmp_path, lo, hi, z)
+    X = np.array(w["P"])
+    assert deep.max() < 0 and np.linalg.norm(X - P, axis=1).max() < 0.03 and X[:, 2].max() < z + 0.003
+    assert (X[:6] == P[:6]).all() and (X[-6:] == P[-6:]).all() and not real.tight(X, 0.008).any()
+
+
+@pytest.mark.parametrize("x, n", [(0.0, 2), (0.06, 1)])                 # the second leaves a piece of 3 cm: too short to stand
+def test_a_guess_ends_at_a_thing_it_would_have_to_go_far_round(tmp_path, x, n):
+    P, got, deep = through(tmp_path, (x - 0.03, -0.2, 0.3), (x + 0.03, 0.2, 0.5))
+    assert len(got) == n and max(d.max() for d in deep) <= ws.TOUCH_M
+    for w in got:
+        assert len(w["P"]) == len(w["cls"]) == len(w["colour"]) and np.allclose(w["P"], P[w["sd"]])
+
+
+@pytest.mark.parametrize("kept, high, n", [(True, 0.464, 1), (False, 0.464, 0), (True, 0.3, 0)])
+def test_a_short_piece_of_the_last_full_scan_stands_if_it_is_only_moved(kept, high, n):
+    """Its own one has given way to it. 4 cm, 6 mm deep in a thing; not if a part of it is cut off."""
+    P = np.c_[np.linspace(-0.02, 0.02, 11), np.zeros(11), np.full(11, 0.47)]
+    V = np.array([[x, y, z] for x in (-0.005, 0.2) for y in (-0.2, 0.2) for z in (high, 0.5)])
+    F = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+    w = wire(P=P.tolist(), id=0, r=0.002, cls=[2] * 11, sd=[0.001] * 11, colour=[[200] * 3] * 11, views=[], **dict(kept=True) if kept else {})
+    said = []
+    got = ws.kept_out([w], [("object_0", V, F)], {}, UP, said.append)
+    assert len(got) == n and len(said) == 1 and all(len(g["P"]) == 11 and g["P"] != w["P"] for g in got) and (" 0 cut" in said[0]) == (high > 0.4)
+
+
+@pytest.mark.parametrize("cls, top", [(0, 0.44), (2, 0.4675)])          # measured; guessed, but no deeper than one that lies on it
+def test_what_is_measured_and_what_lies_on_a_thing_stays(tmp_path, cls, top):
+    P, (w,), _ = through(tmp_path, (-0.03, -0.05, top), (0.03, 0.05, 0.5), cls=cls)
+    assert w["P"] == P.tolist() and len(w["cls"]) == len(P)
+
+
+@pytest.mark.parametrize("y, moves", [(0, True), (0.06, False)])        # in the wire's way, and beside it
+def test_a_guess_is_kept_out_of_what_is_built_only_with_the_surroundings(tmp_path, monkeypatch, y, moves):
+    def texture(b, box):
+        first, hidden = b.wire_part, b.tubes.hidden
+        monkeypatch.setattr(room, "Room", lambda *a, **k: types.SimpleNamespace(
+            measure=lambda: None, floor_h=0, centre=0, R=0, meshes=[], parts=lambda: [], info={}))
+        monkeypatch.setattr(surroundings, "Surroundings", lambda *a, **k: types.SimpleNamespace(parts=lambda: box, info={}))
+        b.seeds, b.results, b.room, b.surroundings, b.view_list = [], {}, True, True, None
+        b.support = types.SimpleNamespace(n=UP, d=Z)
+        out = b.texture([dict(name="scene", V=b.V, F=b.F, texel=0.004, basis=None, label="", cls=np.zeros(3, np.uint8), meta=dict(kind="scene"))])
+        assert [p["name"] for p in out] == ["scene", "object_0", "wires"] and b.tubes.hidden is hidden
+        assert (out[-1] is not first) == moves == (out[-1]["V"][:, 2].min() < 0.44)
+    P, (w,), (deep,) = through(tmp_path, (-0.03, y - 0.05, 0.44), (0.03, y + 0.05, 0.5), shown=True, kind="object", later=texture)
+    assert deep.max() < 0 and (w["P"] != P.tolist()) == moves
 
 
 def test_a_wire_that_leaves_the_scene_is_cut_where_it_does(tmp_path):

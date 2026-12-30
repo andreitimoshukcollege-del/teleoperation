@@ -41,6 +41,7 @@ def test_an_object_without_depth_keeps_its_hull_and_is_no_failed_fit(monkeypatch
     b = object.__new__(build.Build)
     b.seeds = [SimpleNamespace(id=i, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=True) for i in (2, 3)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lines.append, []
+    b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
     b.fit_inputs = lambda o: (sil, none if o.id == 2 else dep, TBP)
     b.measured_mesh = lambda o: s.objects["jar"]
     b.depth_judge = lambda o: (lambda alts: {})

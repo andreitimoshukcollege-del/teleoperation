@@ -24,6 +24,8 @@ python -m teleop_recon twin-calib --take TAKE --out calib.json
     then records the failed checks and your `--calib-note`s.
   - `--pair-dir DIR` keeps what the first build with a calibration found between the two Femtos, and later builds with
     the same calibration (re-scans) use it (CALIBRATION.md, "The build corrects what it can see"). `recon-run.sh` sets it.
+    A full scan also leaves its cables there, with the fixed cameras' pictures, and a re-scan takes over those that its own
+    pictures show unchanged, with what the robot hides of them (`wirekeep.py`; ADR 0040, amendment 16, item 7).
 - `evaluate`: scores a scan against the recordings and writes `metrics.json` and images:
   - side-by-side and object views;
   - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames. SAM is prompted with the scan's own
@@ -49,7 +51,7 @@ not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
 
 ## What the build does
 
-In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13 and 15):
+In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13, 15 and 17 to 19):
 
 1. load
 2. plates (each Femto's robot-free median picture)
@@ -57,7 +59,13 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    and, where that has too little evidence, for example with only flat things on the table, the same matches with tilt and
    height held by both cameras' depth of the table; then `level.py`: the print on level tops that both cameras see, laid
    flat at its measured height, gives the turn and the slide), then register (what is left between their depths). A bare
-   table and a print that repeats (a checked cloth) give no answer: the poses stay as calibrated
+   table and a print that repeats (a checked cloth) give no answer: the poses stay as calibrated.
+   - Where pair is refused, a full scan asks the arm camera's pictures (amendment 18). The log then says `corrected after all,
+     half each (the arm camera's pictures ask for ...)`, and re-scans use the same correction until the next full scan
+   - If it says `the arm camera's pictures change nothing (...)`, the reason is in the brackets. The poses stay as calibrated,
+     unless the depth clouds then ask for more than 3 degrees (`corrected after all ... the depth clouds ask for`). If a Femto
+     was bumped, calibrate and scan again; otherwise put a few things with print where both Femtos and the arm see them, and
+     scan again
 4. fuse (TSDF, with the robot masked out by kinematics)
    - arm depth, where a recording has the arm camera's depth map: where the arm camera stood is solved from its pictures
      along the sweep, tied to the Femtos' (`armplace.py`), each depth frame is judged, and those that agree with the Femtos
@@ -76,18 +84,26 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    pictures on a thread of its own while stages 4 to 7 run (`sam.Ahead`). In the same step:
    - `hollow.py`: the walls of a mug, bowl, open box or roll are one thing with an opening;
    - `divide.py`: things that touch, or stand on each other, are divided where the pictures show several and the depth
-     shows where one ends;
+     shows where one ends. What stays in one piece is then asked for joints: things that lie nearly flush, the lower one
+     without a visible top. A seam that one camera shows is enough and makes them levels of a stack (the log: `one thing on
+     another at [...] mm`), unless the lower one stands beside the upper one;
    - `low.py`: things from 4 mm to 2 cm high (a plate, a phone, a thin book): the depth says where to ask SAM, and an
-     outline counts if the surface steps down along it;
+     outline counts if the surface steps down along it. A slim one (under 5 cm wide, a flat letter) may be no longer than
+     15 cm, and hides nothing from the fits of the things beside it;
    - `stack.py`: a stack turned level against level is split;
+   - `levels.py`: the levels of a nearly flush stack get their sides, turns and heights, all solved together from SAM's
+     outlines. Where these don't tell every level from the others, or don't fit in the end, `stack.py` adjusts them instead;
    - `piles.py`: parallel books are split by their pages in the pictures, or stay one block where these are not clear;
    - `sharp.py`: sharper masks for small objects;
    - `twoviews.py`: an outline that the other camera contradicts is asked for again;
    - `standing.py`: what stands on another object and has no depth is looked for in the two pictures
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
    outlines don't prefer the visual hull, `hull.py`). What is round about an axis and passes none of them becomes a turned
-   body (`turned.py`: a ball, a bottle, a bowl's outside), and a hollow thing gets its opening back (`hollow.py`). The books
-   of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). A box then takes its
+   body (`turned.py`: a ball, a bottle, a lying torch; where the fixed cameras leave its size open the arm's outlines help), and
+   a hollow thing gets its opening back (`hollow.py`; the arm's depth says how high its rim is and whether it is open). A plate,
+   a bowl or a roll of tape then becomes one round body with its inside, where two cameras see that inside (`dish.py`). The books
+   of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). The levels of a nearly
+   flush stack keep the sizes that step 8 gave them. A box then takes its
    last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in
    `heldout.py`; where only one Femto shows it whole, up to five near outlines of the arm camera are the second witness),
    and from its straight edges where enough of them are read (`creases.py`). Any fitted shape then moves the last
@@ -95,7 +111,10 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    rounded boxes and balls where that passes its checks (`solids.py`); with the two Femtos alone (a re-scan) the check is
    that nine searches agree. An object whose outline has a dent, which no single shape has, goes there first and gets the
    box fit only where that is refused. An object with a single outline that no shape explains stays the measured surface,
-   without the ring of table around its foot
+   without the ring of table around its foot. What is still a raw surface then gets a last try (`lasttry.py`): a box, a turned
+   body or a few solids take its place where they foretell the picture and depth of a camera that was left out better than the
+   raw surface does. The log says `last try:` and the shape, or `the raw surface stays`. A crowded table can take up to about
+   9 s longer for it
 10. wires (in a process of its own beside the fit, `wirestep.py`; `--no-wires` leaves them out). Nearly every wire that a camera
     shows gets a round tube, in a re-scan too. No depth camera sees most of them, so the path comes from the colour pictures
     and the distance from the best source there is:
@@ -105,6 +124,8 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
       `wirelie.py`: wires on the table that only the arm's pictures show;
     - `wires.py`: whole cables, which of them stay, and their course, width and colour. What no second witness places goes
       straight on, comes down onto what is behind it or keeps its distance, and is marked assumed (a short gap: completed);
+    - `kept_out` in `wirestep.py`, when the objects are built and again after the surroundings: what is only guessed of a cable
+      does not run inside a built thing. It goes before or round it, or the cable ends there; what is measured stays;
     - `no_wires` in `wirestep.py`, when the objects are built: a tube that lies on a built thing as its edge or print does goes
       out, and none stands when no wire of at least 10 cm is sure (so a table whose only cable is short, hard to see or seen
       by the arm camera alone gets none);

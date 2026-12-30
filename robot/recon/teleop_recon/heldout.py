@@ -840,17 +840,20 @@ def split_views(sil, mode):
     return fx + fit_w, held_w
 
 
+def fit_without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, g):
+    """(V, F) of the fit without camera group g."""
+    f2, sil = Fitter(c), [s for s in fit_sil if s[0].group != g]
+    r2 = f2.fit(sil, [d for d in dep if d[0].group != g], Tbp, log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
+    lower_base(r2, f2.last_hyp, sil)
+    if not c.get("upright"):
+        tilt_box(r2, f2.last_hyp, sil, P_meas)
+    sharpen_edges(r2, f2.last_hyp, sil, P_meas)
+    return shape_mesh(r2, f2.last_hyp)
+
+
 def without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, g):
     """The held-out views of the fit without camera group g, scored on g's views (fit_and_test's leave-one-out)."""
-    f2 = Fitter(c)
-    r2 = f2.fit([s for s in fit_sil if s[0].group != g], [d for d in dep if d[0].group != g], Tbp,
-                log=lambda *a: None, name=f"{seed_name}-wo-{g}", init=init)
-    lower_base(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g])
-    if not c.get("upright"):
-        tilt_box(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
-    sharpen_edges(r2, f2.last_hyp, [s for s in fit_sil if s[0].group != g], P_meas)
-    V2, F2 = shape_mesh(r2, f2.last_hyp)
-    return score(V2, F2, [s for s in fit_sil if s[0].group == g], shift)
+    return score(*fit_without(seed_name, c, fit_sil, dep, Tbp, init, P_meas, g), [s for s in fit_sil if s[0].group == g], shift)
 
 
 def _pool_failed(ex, loo, warn, seed_name, what="the leave-one-out fits"):
@@ -983,7 +986,7 @@ def fit_and_test(seed_name, sil, dep, Tbp, P_meas, mode, cfg=None, log=print, io
     if mode == "fixed":
         groups = sorted({v.group for v, *_ in fit_sil})
         # a warm server's fit workers run the leave-one-out fits while this process runs the main fit
-        loo = loo or leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log)
+        loo = loo or leave_out(seed_name, c, fit_sil, dep, Tbp, init, P_meas, shift, warn or log) or {}
         try:
             res, hyp, sdf_med, sdf_p90, fitted = main()
         finally:                            # none outlives this call, whether the main fit raised or not (a hung one:

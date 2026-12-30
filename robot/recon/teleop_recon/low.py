@@ -22,6 +22,10 @@ GROUND_TOP = 0.015                # ... below this: a thing may take up two thir
 STEP_M = 0.004        # what stands out, and the step along an outline: the bare table's own waves are 3 to 4 mm at most
 IN, OUT = (0.005, 0.010, 0.015), (0.010, 0.015, 0.020)    # the step is from here inside the outline to here outside: the
                                   # fused surface rounds an edge off over two of its voxels
+WIDE = 2 * IN[1]      # the narrowest outline along which a step can be measured: two of the three places inside either edge
+                      # lie in it. On the cells an outline reads up to 1.5 cm wider than the thing, so a letter's stroke of
+                      # 1.3 cm passes, and so would a cable: narrower than ob.FLAT_WIDTH, a thing is no longer than GROUND_M,
+                      # so that all of it is within one ground
 ROUND, SEEN = 0.75, 0.5           # it is there along this share of the outline that is measured, which is this share of it
 CUT_PX = 4            # an outline this near to what the picture does not show (the robot, its edge) ends there, not the thing
 MAYBE = 0.5           # ... and along this share of the first, coarse outline, to look closer
@@ -68,6 +72,16 @@ def _on(cells, shape, i0, grow=0):
     a = a[((a >= 0) & (a < shape)).all(1)]
     out[a[:, 0], a[:, 1]] = True
     return ndimage.binary_dilation(out, iterations=grow) if grow else out
+
+
+def width(cells, grid=ob.GRID):
+    """Of the widest place of some cells (m): of a letter its stroke, not its reach."""
+    return 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
+
+
+def reach(cells, grid=ob.GRID):
+    """The longer side of the smallest rectangle around some cells (m)."""
+    return max(cv2.minAreaRect(np.argwhere(cells).astype(np.float32))[1], default=0.0) * grid
 
 
 def rims(v, mask, plane, at):
@@ -138,9 +152,10 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
         if two is None:
             return None
         cells, step, seen = steps(*two, rise, i0, grid)
-        wide = 2 * float(ndimage.distance_transform_edt(np.pad(cells, 1)).max()) * grid
+        wide = width(cells, grid)
         on = float((cells & known).sum() / max(cells.sum(), 1))
-        good = wide >= ob.FLAT_WIDTH and on <= OTHERS and step >= least and seen >= SEEN
+        whole = wide >= ob.FLAT_WIDTH or wide >= WIDE and reach(cells, grid) <= GROUND_M
+        good = whole and on <= OTHERS and step >= least and seen >= SEEN
         if step > MAYBE:
             log(f"    {v['name']}: an outline of {cells.sum() * grid * grid * 1e4:.0f} cm2, {wide * 100:.1f} cm wide, at "
                 f"{np.round((np.argwhere(cells).mean(0) + i0) * grid, 3).tolist()}: a step along {step:.2f} of it, {seen:.2f} of "
@@ -171,20 +186,23 @@ def find(P, plane, seeds, views, sam, log=print, grid=ob.GRID):
             cells = stands(v, mask, top[k // 3], ROUND)
             if cells is not None:
                 got.append((cells, [(v, mask, float(score[k]))], e))
-    single = got[:]
+    slim = lambda g: width(g[0], grid) < ob.FLAT_WIDTH      # these come last: they take nothing from a wider thing
+    single = sorted(got, key=slim)
+    got = single[:]
     for i, (a, x, e) in enumerate(single):      # the same thing in the other picture: what neither of them denies
         for b, y, f in single[i + 1:]:
             if e != f and (a & b).sum() >= max(SAME * ((a | b) & shows[e] & shows[f]).sum(), 1):
                 got.append(((a | b) & (a | ~shows[e]) & (b | ~shows[f]), x + y, -1))
                 break
     out = []
-    for cells, shown, _ in sorted(got, key=lambda g: (-len(g[1]), -sum(q for _, _, q in g[1]))):
+    for g in sorted(got, key=lambda g: (slim(g), -len(g[1]), -sum(q for _, _, q in g[1]))):
+        cells, shown, _ = g
         if (cells & known).sum() > OTHERS * cells.sum():
             continue
         known |= cells
         on = ndimage.binary_dilation(cells)[of[:, 0], of[:, 1]] & (abs(h) < 0.05)
         s = ob.Seed(len(seeds) + len(out), P[on], (cells, i0), plane, grid)
-        s.low = True
+        s.low, s.slim = True, slim(g)
         log(f"    object {s.id} is low: {cells.sum() * grid * grid * 1e4:.0f} cm2, {s.height * 1000:.0f} mm high, at "
             f"{np.round(s.centre, 3).tolist()}, in {len(shown)} of the fixed cameras' pictures")
         out.append((s, shown))

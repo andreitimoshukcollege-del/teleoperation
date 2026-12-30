@@ -164,10 +164,11 @@ def test_one_outline_makes_no_hull_and_no_object_of_what_the_depth_does_not_fill
              valid=np.ones((H, W), bool), img=None)
     V, F = box(AT, (0.06, 0.06, 0.05))
     m = heldout.silhouette(V, F, _view("left plate", "left", FIXED[0]))
-    s = types.SimpleNamespace(id=0, level=0, plane=(np.array([0.0, 0, 1]), -TABLE_Z), P=V, centre=AT, slab=None)
+    s = types.SimpleNamespace(id=0, level=0, plane=(np.array([0.0, 0, 1]), -TABLE_Z), P=V, centre=AT, slab=None, platform=False)
     for part, keep in ((V, "measured"), (AT + (V - AT) * [0.3, 0.3, 1], "scene")):
         b = _build_with({0: [dict(view=v, mask=m, ok=True)]}, [s])
         b.seed, b._hull, b.measured_mesh = 0, lambda *a, **k: (V, F), lambda s: (part, F)
+        b.fit_last = lambda *a: None         # the last try for a raw surface: test_lasttry.py
         b.fit_inputs = lambda s: ([(_view("left plate", "left", FIXED[0]), m, np.zeros((H, W), bool))], [1], np.eye(4))
         b.fit()
         assert b.results[0]["keep"] == keep and not b.results[0]["accepted"]

@@ -24,6 +24,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -36,8 +37,8 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, divide, heldout, hollow, hull, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirestep
+from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import armdepth as ad, armplace, boards, fitpool, low, standing, surroundings as surr, tripod, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -75,6 +76,7 @@ PAIR_MIN_FRAMES = 8        # ... and at least this many of each, or the pair is 
 PAIR_STILL_DEG = 1.0       # ... from the longest time in which no joint moved more than this
 PAIR_MOVED_DEG, PAIR_MOVED_MM = 2.0, 25.0   # a re-scan warns when a camera moved this far since the pair was measured
 PAIR_OUTLINE_FRAMES = 3    # frames per fixed camera and recording that check the arm's outline after a correction
+ARM_PAIR_DEG, ARM_PAIR_M = 0.75, 0.004     # how wrong the pair is when the arm camera's pictures tell it: the median of 24 made-up tables with known places (pair_by_arm)
 PAIR_OUTLINE_PX = 4.3      # ... and the limit that warns
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
@@ -263,6 +265,11 @@ def skirt(V, F, plane, min_h=SKIRT_MIN_H_M):
 def unmeasured(s):
     """Seed s was found in the pictures alone (find_standing)."""
     return getattr(s, "colour_only", False)
+
+
+def raw_yet(s, r):
+    """Whether seed s shows its raw surface: no shape was accepted, and none was put in its place."""
+    return r["keep"] in ("hull", "measured") and not r.get("union") and getattr(s, "slab", None) is None
 
 
 def rim(s):
@@ -496,6 +503,7 @@ def support_dips(V, support, dips, flat=DIP_FLAT_M, fade=DIP_FADE_M):
 
 class Build:
     arm_later = ()      # the arm camera's recordings whose depth is lined up after the fixed cameras' (arm_frames)
+    pair_path = None    # the file in pair_dir with what is known of the two fixed cameras (pair)
     arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
@@ -582,14 +590,18 @@ class Build:
         With pair_dir the first build that can tell (corrected or agree) writes its result there, and every later one
         with the same calibration (a re-scan) uses it: measured again it would differ by up to about a degree, and the
         scene would jump between re-scans for nothing. A later one only looks whether a camera has moved since, and
-        warns: what to do about it is the user's choice (a new calibration)."""
+        warns: what to do about it is the user's choice (a new calibration). What only the arm camera's pictures told
+        (pair_by_arm, marked by_arm) is for the builds without them: one that has them measures and asks anew."""
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t) and len(cf.color_t)})
         if len(fixed) != 2 or self.rig.meta.get("robot") == ROBOT_TWIN:     # the twin's poses are exact
             return
-        path = r = None
+        r = None
         if self.pair_dir:
-            path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-v{pr.VERSION}.json")
-            r = read_pair(path, fixed)
+            self.pair_path = os.path.join(self.pair_dir, f"{calib_io.sha256_file(self.calib_path)}-v{pr.VERSION}.json")
+            r = read_pair(self.pair_path, fixed)
+            if r and r.get("by_arm") and self.arm_pictures is not None:
+                r = None
+                optional("pair", lambda: os.remove(self.pair_path), lambda: None, self.warn)    # this scan's re-scans go by this one
         known = r is not None
         if not known:
             try:
@@ -604,14 +616,8 @@ class Build:
                      moves={c: M.round(8).tolist() for c, M in zip(fixed, pr.split(r["T_correction"], 0.5, r["pivot"]))}
                      if r["status"] == "corrected" else {})
             r = json.loads(json.dumps(r, default=_json_default))
-            if path and r["status"] in ("corrected", "agree"):
-                try:
-                    os.makedirs(self.pair_dir, exist_ok=True)
-                    with open(f"{path}.{os.getpid()}.tmp", "w") as f:
-                        json.dump(r, f, indent=1)
-                    os.replace(f.name, path)
-                except OSError as ex:
-                    self.warn("pair", f"the result was not kept for the re-scans ({type(ex).__name__}: {ex})")
+            if r["status"] in ("corrected", "agree"):
+                self.keep_pair(r)
         r["reused"] = known
         self.registration = {"pair": r}
         self.scores["pair"] = dict(status=r["status"], why=r["why"], reused=known)
@@ -625,6 +631,17 @@ class Build:
             r["moved_since"] = self.pair_moved(fixed)
         elif r["applied"]:                  # a re-scan has the same poses: the first build checked them
             r["arm_outline_px"] = self.pair_outline(fixed)
+
+    def keep_pair(self, r):
+        """Leave the pair's result r in pair_dir for the re-scans."""
+        if self.pair_path:
+            try:
+                os.makedirs(self.pair_dir, exist_ok=True)
+                with open(f"{self.pair_path}.{os.getpid()}.tmp", "w") as f:
+                    json.dump(r, f, indent=1)
+                os.replace(f.name, self.pair_path)
+            except OSError as ex:
+                self.warn("pair", f"the result was not kept for the re-scans ({type(ex).__name__}: {ex})")
 
     def pair_moved(self, fixed):
         """How far the pair is now from the pose an earlier build found (already applied): dict(rotation_deg, shift_mm)
@@ -649,10 +666,10 @@ class Build:
                               f"deg, {mm:.0f} mm): calibrate again; this scan uses the first one's poses")
         return dict(rotation_deg=deg, shift_mm=mm)
 
-    def pair_outline(self, fixed):
+    def pair_outline(self, fixed, moved=None):
         """{camera id: evaluate's arm outline (px, median over a few frames of each recording) at the corrected poses, None
         without an arm in the picture}; warns above PAIR_OUTLINE_PX. The arm is what each camera was calibrated on,
-        and no part of the pair's measurement."""
+        and no part of the pair's measurement. moved {camera id: T (base -> base)}: only looks, as if they were moved so."""
         from .evaluate import arm_edge, robot_render
         out = {}
         try:
@@ -662,7 +679,7 @@ class Build:
                     idx = plate_index(len(cf.color_t))
                     idx = idx[np.unique(np.linspace(0, len(idx) - 1, PAIR_OUTLINE_FRAMES + 2).round().astype(int))[1:-1]]
                     k = cf.cam.color
-                    px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base(), k.K, k.w, k.h)[1], im)
+                    px = [arm_edge(robot_render(self.rr, cf.qc[i], cf.cam.T_color_base() @ inv((moved or {}).get(c, np.eye(4))), k.K, k.w, k.h)[1], im)
                           for i, im in zip(idx, cf.color(idx))]
                     px = [p for p in px if p is not None]
                     recs += [float(np.median(px))] if px else []
@@ -672,6 +689,8 @@ class Build:
                 raise
             self.log(f"  pair: arm outline not measured ({type(ex).__name__}: {ex})")
             return None
+        if moved is not None:
+            return out
         self.log(f"  pair: arm outline {out} px")
         if any(p is not None and p > PAIR_OUTLINE_PX for p in out.values()):
             self.warn("pair", f"the arm's outline is off after the correction ({out} px, limit {PAIR_OUTLINE_PX})")
@@ -737,6 +756,7 @@ class Build:
         cf = cfs[0]
         med = torch.nan_to_num(torch.nanmedian(torch.cat(Ds), 0).values, nan=0.0).cpu().numpy()
         K = cf.rect.K
+        self.still_depth[cid] = PinView(f"{cid} depth", cid, K, cf.cam.T_depth_base(), cf.rect.w, cf.rect.h), med
         v, u = np.nonzero((med > 0) & (med < rng_m))
         z = med[v, u]
         Xc = np.stack([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z], 1)
@@ -764,13 +784,16 @@ class Build:
         their pictures did not tell (pair_by_clouds).
         self.registration: {camera id: dict(reference, T_correction (base -> base), applied, why, before/after)}, beside
         pair()'s entry."""
-        share = bool(self.registration.get("pair", {}).get("applied"))
         self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
         self.tables = []            # the cameras' own tables where two stand too far apart to be brought together (objects())
+        self.still_depth = {}       # static_cloud()'s: fixed camera id -> (PinView, median depth) where it stood then
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
             return
+        if len(fixed) == 2 and self.registration.get("pair", {}).get("status") == "refused":
+            self.pair_by_arm(ref, next(c for c in fixed if c != ref))
+        share = bool(self.registration.get("pair", {}).get("applied"))
         Pr, Cr = self.static_cloud(ref)
         for cid in fixed:
             if cid == ref:
@@ -813,6 +836,45 @@ class Build:
             if ok:
                 self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
 
+    def pair_by_arm(self, ref, cid):
+        """Where the two fixed cameras' own pictures told nothing (pair() refused): the arm camera's slow pictures share points with
+        both, and how far the two are apart is asked for in one solve with where each of those was taken (armplace.line_up,
+        free); then the depth clouds, good at a table's tilt and height, lay those on each other. Applied like pair_by_clouds
+        when it asks for more than twice its own error, and kept for the re-scans, which have no such pictures; otherwise, and whenever it can't tell, all stays as it was."""
+        def ask():
+            if self.arm_pictures is None:
+                return "no pictures of the arm camera"
+            P = {c: self.static_cloud(c)[0] for c in (ref, cid)}
+            if any(x is None or len(x) < 1000 for x in P.values()):
+                return "too little depth"
+            n, d = rg.support_plane(np.concatenate(list(P.values())))[:2]
+            line = armplace.line_up((n, d), self.arm_pictures, self.arm_plates((n, d), self.still_depth), free=True)
+            if line["why"]:
+                return line["why"]
+            pivot = np.median(P[ref], 0)
+            T = inv(line["moves"][ref]) @ line["moves"][cid]
+            T1, T2 = pr.split(T, 0.5, pivot)
+            seed_all(self.seed)
+            L, _ = rg.plane_align(*(x @ M[:3, :3].T + M[:3, 3] for x, M in ((P[cid], T2), (P[ref], T1))))
+            if L is not None:
+                T = inv(T1) @ L @ T2
+            ang, _ = rg.describe(T)
+            at = float(np.linalg.norm(T[:3, :3] @ pivot + T[:3, 3] - pivot))
+            asks = f"the arm camera's pictures ask for {ang:.2f} deg, {at * 1000:.1f} mm"
+            if ang > pr.MAX_ROT_DEG or at > pr.MAX_SHIFT_M:
+                return f"{asks}, more than a calibration is ever off"
+            if ang < 2 * ARM_PAIR_DEG and at < 2 * ARM_PAIR_M:
+                return f"{asks}, no more than twice their own error"
+            was, now = (self.pair_outline([ref, cid], M) or {} for M in ({}, dict(zip((ref, cid), pr.split(T, 0.5, pivot)))))
+            if any(px and px > max(PAIR_OUTLINE_PX, was.get(c) or 0) for c, px in now.items()):     # a witness of its own
+                return f"{asks}, but the arm's outline gets worse by it ({was} -> {now} px)"
+            self.pair_whole(ref, cid, T, pivot, "the arm camera's pictures and the depth clouds' support plane, half each", asks)
+            self.registration["pair"]["by_arm"] = True
+            self.keep_pair(self.registration["pair"])
+        why = optional("pair by the arm camera", ask, lambda: None, self.warn)
+        if why:
+            self.log(f"  pair {ref} and {cid}: the arm camera's pictures change nothing ({why})")
+
     def pair_by_clouds(self, ref, cid, T, pivot):
         """The last way to how far the two fixed cameras are apart, where their pictures told nothing (pair() refused): the
         correction T (base -> base, of cid) their depth clouds ask for, when it brings them closer and is more than a depth
@@ -820,9 +882,15 @@ class Build:
         then the whole camera stands wrong, colour and all: both move whole, half each, and the scan's record says so like
         for a measured pair. Weaker than matches (flat clouds hold turn and slide loosely), so only where those gave no
         answer, and never kept for the re-scans."""
+        ang, sh = rg.describe(T)
+        self.pair_whole(ref, cid, T, pivot, "support plane and coloured ICP of the depth clouds, half each",
+                        f"the depth clouds ask for {ang:.2f} deg, {sh * 1000:.1f} mm, too much for the depth alone")
+
+    def pair_whole(self, ref, cid, T, pivot, method, asks):
+        """Both cameras moved whole by T (of cid), half each, after pair() refused."""
         (ang, sh), r = rg.describe(T), self.registration["pair"]
-        why = f"the depth clouds ask for {ang:.2f} deg, {sh * 1000:.1f} mm, too much for the depth alone; elsewhere {r['why']}"
-        r.update(applied=True, status="corrected", method="support plane and coloured ICP of the depth clouds, half each", why=why,
+        why = f"{asks}; elsewhere {r['why']}"
+        r.update(applied=True, status="corrected", method=method, why=why,
                  moves={c: M.round(8).tolist() for c, M in zip((ref, cid), pr.split(T, 0.5, pivot))},
                  pivot=np.asarray(pivot, float).tolist(), rotation_deg=round(ang, 3), shift_mm=round(sh * 1000, 2))
         self.scores["pair"].update(status=r["status"], why=why)
@@ -1246,15 +1314,15 @@ class Build:
         return ~m & k["cf"].crect.inside
 
     # ------------------------------------------------------------------------------------------------------ arm fix
-    def arm_plates(self, plane):
-        """The fixed cameras' pictures over their own depth, of the table (n, d) and what stands on it (armfix.Plate)."""
-        n, d = plane
+    def arm_plates(self, plane, depth=None):
+        """The fixed cameras' pictures over their own (median) depth, of the table (n, d) and what stands on it (armfix.Plate)."""
+        (n, d), depth = plane, depth or self.median_depth
 
         def inside(P):
             h = P @ n + d
             return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
                 (h >= BOX_H[0]) & (h <= BOX_H[1])
-        return {cid: armfix.Plate(self.plate[cid], *self.median_depth[cid], inside) for cid in self.plate if cid in self.median_depth}
+        return {cid: armfix.Plate(self.plate[cid], *depth[cid], inside) for cid in self.plate if cid in depth}
 
     def arm_fix(self):
         """The wrist keyframes' poses checked against the fixed cameras, corrected together where that makes them right,
@@ -1483,6 +1551,10 @@ class Build:
         self._optional("stacks", self.split_stacks, sam)
         with self.T("touching"):
             self._optional("things that touch", self.split_touching, sam)
+        with self.T("flush"):
+            self._optional("flush stacks", self.split_stacks, sam, True)
+        for s in self.seeds + [b for b, *_ in self.stacks]:
+            s.views = None
         self.drop_legs()
         with self.T("low"):
             self._optional("low things", self.find_low, sam)
@@ -1524,7 +1596,7 @@ class Build:
 
     def join_hollow(self, sam, walls):
         """The walls of a hollow thing (hollow.find) become one seed; every other seed stays, but for its number."""
-        found = hollow.find(self.seeds, self.looks(), sam, self.view_list, walls, log=self.log)
+        found = hollow.find(self.seeds, self.looks(), sam, self.view_list, walls, log=self.log, arm=self.arm_kept)
         for parts, r in found:
             s = hollow.join(parts, r)
             at = [o in parts for o in self.seeds] + [True]
@@ -1635,7 +1707,7 @@ class Build:
                 s = ob.Seed(all_[0].id, w[1], (w[0], all_[0].cells[1]), all_[0].plane, all_[0].grid)
                 s.height = max(o.height for o in all_)
                 asked.append((s, all_, len(all_) + 1, all_))
-        asked += [(s, [s], 1, ()) for s in self.seeds if plain(s) and not s.platform]
+        asked += [(s, [s], 1, ()) for s in self.seeds if (plain(s) or rim(s) is not None and not hollow.holds(s)) and not s.platform]
         for s, old, least, cores in asked:
             got = divide.split(s, cams, sam, log=self.log, cores=cores) if all(any(o is a for a in self.seeds) for o in old) else []
             if len(got) < least or not got:
@@ -1643,7 +1715,7 @@ class Build:
             for k, (a, _) in enumerate(got):
                 a.id = k
             # a mug or an open box that touched something is hollow only now, a box's walls may be a piece each
-            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log):
+            for parts, r in hollow.find([a for a, _ in got], self.looks(), sam, self.view_list, log=self.log, arm=self.arm_kept):
                 s = hollow.join(parts, r)
                 got = [(s, shown if len(parts) == 1 else []) for a, shown in got if a is parts[0]] + \
                     [g for g in got if not any(g[0] is a for a in parts)]
@@ -1680,26 +1752,45 @@ class Build:
                 s.add_measured(q)
         self._segment(sam, only={s.id for s, _ in got})
 
-    def split_stacks(self, sam):
+    def split_stacks(self, sam, flush=False):
         """A seed that is several flat things lying on each other, at different angles (stack.split) or parallel books
-        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is."""
+        (piles.find), becomes one seed a level, each with its box and masks of its own; every other seed stays as it is.
+        flush: asked again after split_touching, of what is left and of every level, where SAM's outlines part things that
+        lie flush on each other (divide.flush); their seeds say so (flush)."""
         P = self.raw_points(-0.02)
         if P is None:
             return
         found = []
+        cams = [divide.points(v, *self.median_depth[v["group"]]) for v in self.view_list
+                if v["plate"] and v["group"] in self.median_depth] if flush else []
         for s in [s for s in self.seeds if rim(s) is None]:
             top = s.top_m if s.platform else ob.platform_level(s, standing=False)
+            if flush:
+                top = top or s.height
+                if not hasattr(s, "joints"):
+                    divide.look(s, cams, sam)
+                hs = divide.flush(s, top)
+                if not hs:
+                    continue
             near = stack.around(P, s.plane, top, s.footprint_fn(0.02)) if top else None
             if near is None:
                 continue
-            slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
-            if not slabs:           # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
+            if flush:
+                b = getattr(s, "slab", None) or (stack.block(near, top) or [None])[0]
+                slabs, by = [stack.Slab(b.p, T, B) for T, B in zip([top] + hs, hs + [0.0])] if b else [], sam
+                self.log(f"      object {s.id}: one thing on another at {[round(h * 1000) for h in hs]} mm")
+            else:
+                slabs, by = stack.split(P, s.plane, top, log=self.log, near_it=near), sam
+            if not slabs and not flush:
+                # SAM's masks of parallel books join them or cut one in two: not asked for their sizes
                 pics = [dict(v, hidden=self._others(s, v)) for v in self.view_list if v["plate"]]
                 slabs, by = piles.find(near, s.plane, top, pics, log=self.log), None
             if not slabs:
                 continue
-            slabs = self._refine_levels(by, s, slabs)
+            slabs = flush and self._fit_levels(s, slabs) or self._refine_levels(by, s, slabs)
             new = stack.seeds(s, slabs, [o for o in self.seeds if o is not s])
+            for a in new:
+                a.flush = flush
             self.seeds[self.seeds.index(s)] = new[0]
             self.seeds += new[1:]
             found.append(new)
@@ -1707,7 +1798,12 @@ class Build:
             self.log(f"    object {s.id} is a stack of {len(new)}: objects {[a.id for a in new]}, highest first")
         if not found:
             return
-        self.seed_depth()
+        if flush:           # the others keep what split_touching gave them
+            for s, q in zip(self.seeds, ob.assign_depth(self.seeds, self.raw_points(0.004))):
+                if any(s is a for new in found for a in new):
+                    s.add_measured(q)
+        else:
+            self.seed_depth()
         for new in found:
             self._segment_stack(sam, new)
 
@@ -1746,6 +1842,15 @@ class Build:
             pics.append(p)
         slabs = stack.refine(slabs, pics, log=self.log)
         return boards.fit(slabs, pics, self.log)["slabs"] if pics else slabs
+
+    def _fit_levels(self, s, slabs):
+        """levels.fit of flush levels to SAM's sure outlines (s.views, from divide.look) and the stack's own; None: no answer."""
+        seen, own = [], {id(e["view"]): e["mask"] for e in self.masks[s.id] if e["ok"]}
+        for e in s.views:
+            p = stack.Picture(e["v"], slabs, s.plane, self._others(s, e["v"]))
+            if not p.empty and id(e["v"]) in own:
+                seen.append((p, levels.outlines(slabs, p, e, own[id(e["v"])][p.cut])))
+        return levels.fit(slabs, seen, self.log)
 
     def _segment_stack(self, sam, levels):
         """Masks of a stack's levels in every view (stack.visible, stack.level_mask) in place of the whole stack's."""
@@ -1931,9 +2036,11 @@ class Build:
         """[(seed, its masks)] of the objects beside seed s, as s's fit sees them. To what is no level of it a stack is
         the one object it was before split_stacks: the levels' masks are all ok, and with each of them an occluder the
         outline of what stands on the stack had no outside left against the books.
-        What the colour alone found hides nothing measured: it may be no part, and changes nothing else then."""
+        What the colour alone found hides nothing measured: it may be no part, and changes nothing else then. Nor does a
+        slim low thing: it can hide only the lowest centimetre or two of what stands right behind it, while its mask would
+        take away the outside that a hull is carved by."""
         out = {o.id: (o, self.masks.get(o.id, [])) for o in self.seeds
-               if o is not s and (unmeasured(s) or not unmeasured(o))}
+               if o is not s and not getattr(o, "slim", False) and (unmeasured(s) or not unmeasured(o))}
         for whole, masks, ids in getattr(self, "stacks", []):
             if s.id not in ids:
                 out = {k: v for k, v in out.items() if k not in ids}
@@ -2056,6 +2163,7 @@ class Build:
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
         hulls = {}      # by seed: its hull, likewise
+        last = {}       # by seed: (the pieces of its last try there, lasttry.begin)
         ahead = fitpool.get() is not None
 
         def dented(s):
@@ -2151,10 +2259,27 @@ class Build:
                     self.warn(name, r["why"])
             r["Tbp"] = Tbp
             if r["keep"] == "hull" and tried:
-                r.update({k: tried[k] for k in ("solids",) if k in tried})
+                r.update({k: tried[k] for k in ("solids", "found") if k in tried})
             elif r["keep"] == "hull" and hm is not None and not s.platform:
                 self.fit_solids(s, r, sil, dep)
             self.results[s.id] = r
+
+        def rounded(s):
+            """What may take the place of s's result; where that is a raw surface still, its last try begins in the fit workers."""
+            r, name = self.results[s.id], f"object_{s.id}"
+
+            def step(what, fn):
+                old = dict(r)
+                return optional(f"{name} {what}", fn, lambda: (r.clear(), r.update(old)), self.warn)
+            if rim(s) is not None:
+                self.log(f"[{name}] " + (step("opened", lambda: hollow.finish(
+                    s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id], self.arm_kept)) or "hollow, left filled"))
+            elif getattr(s, "slab", None) is None:
+                step("turned", lambda: self.fit_turned(s, r, *inputs[s.id]))
+            if getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform:
+                step("dish", lambda: self.fit_dish(s, r, *inputs[s.id]))
+            if ahead and raw_yet(s, r) and (begun := step("last try ahead", lambda: lasttry.begin(self, s, r, *inputs[s.id]))):
+                last[s.id] = {key: self._ahead(s.id + k, lambda: begun[3][key]) for k, key in enumerate(begun[4])}, begun
 
         # what the fit workers can do before anything here is known, in the order it is wanted here: each object's hull
         # (seconds for a large object, so those come last there and here) and its leave-one-out fits, then the solids of
@@ -2172,11 +2297,13 @@ class Build:
         try:
             for s in sorted(self.seeds, key=lambda s: ahead and ((0, -pixels(s)) if dented(s) else (1, pixels(s)))):
                 one(s)                          # the largest dented one's solids are the longest piece of all: first
+                if s.id in self.results:
+                    rounded(s)
             for x in reversed(late):
                 if x[4] is None or x[4].cancel():
                     self.fit_solids(*x[:4])
-        finally:                                # none outlives this call
-            fitpool.settle([f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
+        finally:                                # none outlives this call; the last tries' go on, unless this failed
+            fitpool.settle([f for fs, _ in last.values() for f in fs.values() if sys.exc_info()[0]] + [f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
         for x in late:
             if x[4] is not None and not x[4].cancelled():
                 self.fit_solids(*x)
@@ -2185,33 +2312,62 @@ class Build:
                 self.results[s.id] = r
             else:
                 one(s, r)
+            rounded(s)
         self.results = {s.id: self.results[s.id] for s in self.seeds}
-        for s in [s for s in self.seeds if rim(s) is None and getattr(s, "slab", None) is None]:
-            r, old = self.results[s.id], dict(self.results[s.id])
-            optional(f"object_{s.id} turned", lambda s=s, r=r: self.fit_turned(s, r, *inputs[s.id]),
-                     lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
-        for s in [s for s in self.seeds if rim(s) is not None]:
-            r, old = self.results[s.id], dict(self.results[s.id])
-            text = optional(f"object_{s.id} opened", lambda s=s, r=r: hollow.finish(
-                s, r, self.looks(), self.depth_judge(s, inside=True), inputs[s.id]), lambda r=r, old=old: (r.clear(), r.update(old)), self.warn)
-            self.log(f"[object_{s.id}] {text or 'hollow, left filled'}")
+        for s in self.seeds:
+            pieces, begun = last.get(s.id, ({}, None))
+            optional(f"object_{s.id} last try", lambda s=s: self.fit_last(s, self.results[s.id], *inputs[s.id], pieces, begun), lambda: None, self.warn)
+            [f.cancel() for f in pieces.values()]
+        fitpool.settle([f for fs, _ in last.values() for f in fs.values()])
+
+    def fit_last(self, s, r, *inputs):
+        """A closed shape in the place of a raw surface, where it foretells the cameras better (lasttry.py)."""
+        if not raw_yet(s, r):
+            return
+        t = time.perf_counter()
+        seed_all(self.seed + 1 + s.id)
+        got = lasttry.shape_for(self, s, r, *inputs)
+        self.log(f"[object_{s.id}] last try: {got[1] if got else 'the raw surface stays'} ({time.perf_counter() - t:.1f} s)")
+        if got:
+            r.update(accepted=False, keep="hull", union=True, hull=got[0], describe=got[1], heldout=[], sdf_med_m=None,
+                     fixed_iou=dict(last=heldout.fixed_ious(*got[0], inputs[0])), why="it foretells the cameras better than the raw surface")
+
+    def fit_dish(self, s, r, sil, dep, Tbp):
+        """A plate, a bowl or a roll gets a lathed body with its inside (dish.py) in the place of what was kept. The
+        held-out depth is not asked: what reads too far as a whole (a black roll, a white plate) looks lower than it is."""
+        looks = [(c, v.C, v.backproject(x + 0.0, y + 0.0, m[y, x]), v.K[0, 0])
+                 for c, (v, m) in self.median_depth.items() for y, x in [np.nonzero(flying_free(m))]]
+        mesh, text = dish.fit(s.P, sil, Tbp, looks + dish.arm(getattr(self, "arm_kept", None), s.P))
+        if mesh is None:
+            self.log(f"[object_{s.id}] no dish: {text}")
+            return
+        r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=text, heldout=[], sdf_med_m=None,
+                 why="round, and its inside is seen", fixed_iou=dict(dish=heldout.fixed_ious(*mesh, sil)))
+        self.log(f"[object_{s.id}] {text}")
 
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
         which the outlines and the depth bear out as much."""
         if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
             return
-        if r.get("accepted"):
-            near, deep = turned.shares(*heldout.shape_mesh(r["res"], r["hyp"], n=28), sil, dep)
-            if turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE:     # one outline
-                return                                          # does not overrule what two cameras' depth bears out
+        kept, sure = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull"), False
+        if r.get("accepted"):           # what the fixed cameras bear out they don't overrule, one outline not what two
+            near, deep = turned.shares(*kept, sil, dep)         # cameras' depth does: only the arm's outlines can, below
+            sure = turned.is_round(near, deep) or len(near) < len(deep) and min(deep) >= turned.ALONE_SHARE
+            if sure and len(turned.arm_outlines(sil)) < turned.ARM_LEAST:
+                return
         mesh, near, deep, text = turned.fit(s.P, sil, dep, Tbp) or (None, [], [], "no outline")
-        if turned.is_round(near, deep, weak=not r.get("accepted")):
-            if r.get("accepted") and (box := heldout.arm_iou(sil, *heldout.shape_mesh(r["res"], r["hyp"], n=28))) > heldout.arm_iou(sil, *mesh):
-                return                                          # the arm camera's outlines are the shape's, not the round one's
-            r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
-                     why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
-            self.log(f"[object_{s.id}] {r['describe']}")
+        weak = not r.get("accepted") or mesh and turned.better(*[(*turned.shares(*m, sil, dep), turned.arm_shares(*m, sil)) for m in (mesh, kept)])
+        take = not sure and turned.is_round(near, deep, weak=weak) and not (    # nor where the arm's outlines are the shape's
+            r.get("accepted") and heldout.arm_iou(sil, *kept) > heldout.arm_iou(sil, *mesh))
+        if got := turned.by_arm(s.P, mesh if take else kept, near, deep, sil, dep, Tbp,
+                                0 if take else turned.BETTER, sure):    # of two bodies the one that more pictures made
+            mesh, text = got
+        elif not take:
+            return
+        r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
+                 why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
+        self.log(f"[object_{s.id}] {r['describe']}")
 
     def _solids_args(self, s, r, sil, dep):
         """What solids.fit_and_screen takes for seed s, here or in a fit worker."""
@@ -2220,7 +2376,16 @@ class Build:
         # Held against the solids themselves, frames with a glare came back into every object's paint
         screen = functools.partial(heldout.screen_alone, f"object_{s.id}", sil, dep, r["Tbp"],
                                    self._solid_points(s, dep)) if "screened" not in r and len(sil) >= 4 else list
-        return r["hull"], sil, dep, s.plane, carve, screen
+        return r["hull"], sil, dep, s.plane, carve, screen, self.hull_height(s, r)
+
+    def hull_height(self, s, r):
+        """The height (m) of what stands in seed s's hull by the arm's depth, where its top is level; else None."""
+        if r["hull"] is None or not (tall := self.arm_height(s)):
+            return None
+        T = np.array(r["Tbp"], float)
+        (x, y), (a, b), turn = cv2.minAreaRect(((r["hull"][0] - T[:3, 3]) @ T[:3, :2]).astype(np.float32))
+        got = tall(T, a / 2, b / 2, np.radians(turn), x, y)
+        return got and got[0]
 
     def solids_ahead(self, slot, s, r, sil, dep):
         """The future of an object's solids in a fit worker."""
@@ -2247,7 +2412,7 @@ class Build:
             except Exception as ex:
                 heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the solids")
         try:
-            mesh, r["solids"], screened = got or solids.fit_and_screen(*self._solids_args(s, r, sil, dep))
+            mesh, r["solids"], screened, *r["found"] = got or solids.fit_and_screen(*self._solids_args(s, r, sil, dep))
         except Exception as ex:
             if gpu_error(ex) == "cuda":     # a broken context. Out of memory only costs this step: the hull is there
                 raise
@@ -2434,7 +2599,7 @@ class Build:
         return parts
 
     # ------------------------------------------------------------------------------------------------------ wires
-    wire_step = tubes = wire_places = None
+    wire_step = tubes = wire_places = pair_dir = None
     wire_arm = ()
 
     def for_wires(self, step, *args):
@@ -2497,6 +2662,7 @@ class Build:
         try:
             found, log = step.take(lambda: self.placed(self.arm_pictures, self.arm_line[0]["line"]))
             waited, self.wire_arm = time.perf_counter() - t, step.arm
+            found["wires"] = optional("the full scan's cables", lambda: self.kept_wires(found["wires"]), list, self.warn) or found["wires"]
             self.log("; ".join([f"  wires: {len(step.arm)} pictures of the arm placed"] + step.missing))
             for why in step.lost:
                 self.warn("wires", why)
@@ -2509,6 +2675,8 @@ class Build:
             wires = [w for k, w in enumerate(wires) if k not in why]
             for w in out:
                 self.log(f"  wires: number {w['id']} is {w['why']}: not built")
+            wires = self.wires_out_of(parts, wires)
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, parts), lambda: None, self.warn)
             if wires:
                 tubes = wirestep.Tubes(wires, self.plane[0], {**at, **poses})
                 scores, part, on = tubes.scores(), tubes.part(), tubes.near(X)
@@ -2518,10 +2686,43 @@ class Build:
             self.warn("wires", f"{type(ex).__name__}: {ex}; the scan has none")
             return near
         self.log(f"  wires: {self.scores.get('wires', 'none')}; waited {waited:.2f} s for them; {log[-1] if log else ''}")
+        self.write_wires(dict(found, wires=wires, out=out, log=log))
+        return near
+
+    def kept_wires(self, wires, parts=None):
+        """A re-scan's wires with those it takes over; a full scan's, once its parts are built, stay as they are and are kept for it (wirekeep.py)."""
+        full = bool(self.keys or self.arm_pictures)
+        if self.pair_dir and full == (parts is not None):
+            path, at = f"{self.pair_dir}/{calib_io.sha256_file(self.calib_path)}-wires-v{wirekeep.VERSION}.npz", wirestep.state_of(self)
+            if full:
+                solids = [("surface", self.V, self.F)] + [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
+                wirekeep.save(path, wires, wirestep.storable(wires, at["median"], self.wire_arm, solids), at["plate"], at["median"])
+            elif os.path.exists(path):
+                return wirekeep.take(path, wires, at["plate"], at["median"], self.log)
+        return wires
+
+    def write_wires(self, wires):
+        self.wire_file = wires
         if self.debug:
             with open(os.path.join(self.debug, "wires.json"), "w") as f:
-                json.dump(dict(found, wires=wires, out=out, log=log), f)
-        return near
+                json.dump(wires, f)
+
+    def wires_out_of(self, parts, wires):
+        """The wires kept out of the objects and obstacles among the parts (wirestep.kept_out); as they are if that fails."""
+        things = [(p["name"], p["V"], p["F"]) for p in parts if p["meta"].get("kind") in ("object", "obstacle")]
+        views = {f"{c} plate": p for c, p in self.plate.items()}
+        kept = optional("wires inside things", lambda: wirestep.kept_out(wires, things, views, self.plane[0], self.log), lambda: None, self.warn)
+        return wires if kept is None else kept
+
+    def wires_again(self, parts):
+        """The tubes once more where one is inside what was built after them. What they hide stays: they move along that picture's rays."""
+        wires = self.wires_out_of(parts, self.wire_file["wires"])
+        if wires != self.wire_file["wires"]:
+            tubes = wirestep.Tubes(wires, self.plane[0], self.tubes.poses)
+            tubes.hidden, scores, part = self.tubes.hidden, tubes.scores(), tubes.part()
+            self.write_wires(dict(self.wire_file, wires=wires))
+            self.tubes, self.wire_part, self.scores["wires"] = tubes, part, scores
+            optional("cables for the re-scans", lambda: self.kept_wires(wires, parts), lambda: None, self.warn)       # as they stand now
 
     # ------------------------------------------------------------------------------------------------------ texture
     def texture_labels(self, vl, parts, inner_px=LAB_INNER_PX, band_px=LAB_BAND_PX):
@@ -2876,6 +3077,8 @@ class Build:
                 self.scores["surroundings"] = su_.info
                 rm_.meshes = rm_.meshes + [(p["V"], p["F"]) for p in extra]
                 out += extra
+                if self.tubes is not None:
+                    optional("wires inside things", lambda: self.wires_again(out), lambda: None, self.warn)
             out += rm_.parts()
             self.scores["room"] = rm_.info
         if self.tubes is not None:

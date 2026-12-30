@@ -554,8 +554,8 @@ does not answer, every capture runs through femto-record as before.
     the same time.
 - **Since amendment 15 of ADR 0040** (other rooms, other things) you notice this:
   - Far fewer things are missing or joined to a neighbour. Boxes, books, bottles and cans are more often the right size.
-  - Still wrong: mugs have no handle; a plate or a bowl may be near its outer size but not its shape; rolls of tape are often
-    too large; mallets, torches, brackets and screwdrivers are rough lumps.
+  - Still wrong: mugs have no handle; mallets, brackets and screwdrivers are rough lumps. Until amendment 17 (below) also: a plate or
+    a bowl near its outer size but not its shape, rolls of tape too large, torches rough lumps.
   - **What to expect on a table it has never seen**, on made-up tables, with the arm's depth: the last six had 16 of 41 things
     right in every side to about 3 mm, 27 with every side within 20 mm and 2 missing; the six before them 3 of 40, 23 and 7,
     with the code of that time. Expect between the two, near the better only where both Femtos see marks in common.
@@ -574,14 +574,17 @@ does not answer, every capture runs through femto-record as before.
     43 s, with 1 of them found; now 11).
 - **Since amendment 16 of ADR 0040** (nearly every wire) you notice this:
   - Wires that lie or hang, blue, black and white, come as round tubes, in a full scan and in a re-scan.
-  - **What to expect on a table it has never seen:** on 12-15, which nobody worked on, two thirds (left Femto) and four fifths
-    (right) of the wires a person sees got a tube. On two made-up tables with cables, opened only at the end, 0.83 and 0.90
-    did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst centimetres). Very thin cables (3 mm)
-    are missing. Two opened earlier came much worse, because their two Femtos stood 4 degrees apart; that is repaired since.
-    Expect something between the two.
-  - **About half of the tubes' course is estimated** (29 % in the re-scan of 12-20, 53 to 63 % on 12-03). The manifest counts
+  - **What to expect on a table it has never seen:** on 12-15, read before 2026-12-28, when nobody had worked on it yet, two
+    thirds (left Femto) and four fifths (right) of the wires a person sees got a tube. On two made-up tables with cables, opened
+    only at the end, 0.83 and 0.90 did, the measured part about 4 mm off and the estimated one 4 to 7 (median; at worst
+    centimetres). Very thin cables (3 mm) are missing. Two opened earlier came much worse, because their two Femtos stood 4
+    degrees apart; that is repaired since. Expect something between the two.
+  - **About half of the tubes' course is estimated** (29 % in the re-scan of 12-20, 54 to 62 % on 12-03). The manifest counts
     it as `completed` and `assumed` in `scores.wires.length_m`. It looks right from the cameras but can be centimetres off in
     depth: do not rely on a wire's exact place there.
+  - Since 2026-12-28 no guessed piece runs inside a built object or obstacle: it goes before or round it, or the cable ends
+    there. Fewer guessed pieces stand free in the air, but some still do. On 12-15 two black ones float beside the table: they
+    lie on something there that the scan doesn't build.
   - Some wires are still missing or end in the air, and strands that touch come as one. Among cables a wrong tube of about 10 cm
     is common: four of six made-up tables have one, or a wrong end.
   - A table without a cable gets no tube. The price: a table whose only cable is short (under 10 cm), hard to see or seen by
@@ -592,8 +595,65 @@ does not answer, every capture runs through femto-record as before.
   - When the graphics card is full, the build tries the wires again for up to a minute. If that fails, the scan has no cables or
     too few, and a warning says "the graphics card was full" or "cables may be missing in this scan": then scan again. The
     terminal, the run's log and the manifest (`scores.warnings`) have the warning, the headset doesn't show it.
-  - A re-scan shows only the wires that the robot leaves free. It does not keep those of the last full scan.
+  - A re-scan sees only the wires that the robot leaves free. Since 2026-12-29 it also takes over the last full scan's cables
+    where it has none of its own and its pictures show them unchanged, each as a whole, with the parts that the robot hides: on
+    12-20 it has 26 tubes instead of 21 (4.9 m instead of 3.9), on 12-15 30 instead of 18 (5.6 m instead of 3.7), among them
+    both blue loops (the best case: the full scan had used the same still).
+  - What hangs loose in the full scan hangs loose in the re-scan too, on 12-15 for example two black sticks beside the table.
+  - It also has a few loose ends that the full scan doesn't have: 4 on 12-20 (8 before), 2 on 12-15 (2 before).
+  - If somebody moves a cable between the two scans, the re-scan drops that whole cable and shows only what it sees of it now.
+    A shadow or a new thing beside a cable can have the same effect.
+  - **A cable that was moved only behind the robot stands where it was,** until the next full scan. No Femto sees that part, so
+    nothing can be compared there.
+  - It can't see one more case: a cable moved by a centimetre or two exactly towards or away from the only Femto that sees it
+    (about 1 direction in 100). It may then stand where it was.
+  - A mistake of the full scan can come along into the re-scans. A new full scan clears all of this.
   - Time: measured together with amendment 15, above.
+- **Since amendment 17 of ADR 0040** (round, hollow and open things) you notice this:
+  - Plates, rolls of tape, bowls and torches can have their real shape: a plate its dip, a roll its hole. With the arm's depth, on
+    the 28 made-up tables it was built on, right are 6 of 8 plates, 5 of 9 rolls, 3 of 8 bowls, 3 of 7 torches and 7 of 14 cups.
+  - **Without the arm's depth, which is how a scan is recorded unless you ask for it,** right are: plates 1, rolls 0, bowls 0,
+    torches 2, cups 1. Over all 209 things 74 → 101 are right with it and 64 → 68 without (2 that were right before are not any
+    more). It was never tried at the robot: look at the first scan.
+  - Still wrong: mugs have no handle and are too short, brackets are missing or lumps, screwdrivers and most mallets too. Books
+    and boxes are as before: 42 of 71 right with the arm's depth and 38 without, the others mostly some mm too large.
+  - **What to expect on a table it has never seen:** on six new made-up tables 13 of 45 things were right with the arm's depth and
+    10 without, 30 and 29 had every side within 20 mm, 4 and 6 were missing. That is less than we aimed for (20 and 14 right). On
+    two of the six nothing was right: the two Femtos saw too few points in common. If the log says `pair left and right: refused`,
+    expect that.
+  - Time: a full scan takes at most 0.5 s longer than before this amendment, a re-scan 0.6 s (three and two recordings timed).
+  - The log says per object what was done: `a dish`, `a ring`, `turned body`, `hollow`, or `no dish:` with the reason.
+- **Since amendment 18 of ADR 0040** (the arm camera puts the two Femtos right; a last try for things no shape fits) you
+  notice this:
+  - When the two Femtos' pictures have too little in common, the arm's pictures say where they stand. The log then has `refused`
+    and after it `corrected after all, half each (the arm camera's pictures ask for ...)`. Then the warning of amendment 17 (expect
+    nothing right) no longer holds: on two such made-up tables 8 of 16 things are right with the arm's depth, 5 without,
+    0 before.
+  - When the log says `the arm camera's pictures change nothing` and no `corrected after all`, the warning still holds. If a Femto
+    was bumped, calibrate and scan again.
+  - A corrected scan can take longer (one made-up table 67 -> 85 s). No real recording has shown yet that this step helps, and it
+    was never tried at the robot.
+  - A thing that no shape fits, shown as a raw surface until now, gets a simple shape when that foretells the cameras better. A
+    crowded table can take up to about 9 s longer for it; the lab's own recordings take no longer.
+  - A build that hits a full graphics card starts once more by itself and says so in its first line (`the graphics card failed
+    (...): the build is repeated once in a new process`). The next re-scan may then start cold and take longer.
+  - **On a table it has never seen** (six new made-up ones): 17 of 44 things right with the arm's depth and 11 without; every side
+    within 10 mm 31 and 28. We aimed for 18 and 13 right. Cups, bowls and vases come out 1 to 6 mm too low.
+- **Since amendment 19 of ADR 0040** (flat letters; things that lie nearly flush on each other) you notice this:
+  - A flat letter on the table can be a part of its own. The log says `object N is low: ...`. Do not count on it: of 24 made-up
+    cases 5 are right, 7 are 5 to 19 mm wrong and 12 are still missing.
+  - Boxes, books or tins that lie nearly flush on each other can come apart instead of being one block. One Femto that
+    shows the seam is enough. A lower thing that stands out by more than about 12 mm and shows no top stays joined. The log says
+    `object N: one thing on another at [...] mm`, then `object N is a stack of ...`.
+  - `levels against SAM's outlines: ...` says how well the levels fit the pictures before and after. If it ends in `left`, or is
+    missing, their sizes are less sure. The lowest level can be 5 to 13 mm too small, and round tins in a stack become boxes.
+  - The lab's own six recordings show no gain from this: their books came apart before. It was never tried at the robot.
+  - **On a table it has never seen** (six new made-up ones): 15 of 39 things right with the arm's depth and 9 without, 12 and 8
+    before; every side within 10 mm 23 and 21. We aimed for 16 and 9, and with the arm's depth for twice as many as before. Of
+    seven seams between things that lie nearly flush on each other it found three.
+    On one of the six nothing was right: the right Femto shared no point with any other picture, so its wrong place stayed.
+  - A full scan of the lab's table takes 1 to 1.5 s longer (42.4 -> 43.5 and 49.0 -> 50.5 s), a re-scan 0.4 s (23.1 -> 23.5 s).
+    A crowded table with stacks can take 10 s longer (59 -> 69 s).
 
 **Timings.** Every run writes `timings.txt` in its local folder: one row per stage with its start, end
 and length in seconds on the PC's monotonic clock from the run's start (dotted names are parts of a

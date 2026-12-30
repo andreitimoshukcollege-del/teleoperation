@@ -230,6 +230,24 @@ def test_what_the_choice_left_out_of_a_picture_is_built_and_nothing_twice(monkey
     assert not any((x["cls"] == 0).mean() > 0.2 for x in wires.missed([half], R, views, state["plane"], None))
 
 
+def test_a_line_takes_its_distance_from_the_wire_beside_it_not_from_the_end_of_one_it_goes_past(monkeypatch):
+    monkeypatch.setattr(wires, "stays", lambda w, sam: True)
+    monkeypatch.setattr(wires, "borne", lambda w, sam, views: True)
+    monkeypatch.setattr(wires, "_empty", lambda X, views: np.zeros(1, bool))
+    state, found = _table((BOW, 0.0025, BLACK))
+    (w,), views, _, _, R = wires.cables(state, found)
+    n = len(w["X"]) // 2
+    half = {k: v[:n] if k in ("X", "cls", "rgb") else v for k, v in w.items()}
+    q, r = views[0].uv(w["X"])[0], max(R[0], key=lambda r: len(r["z"]))
+    side = 20 * wires.unit(np.gradient(q, axis=0))[:, ::-1] * [1, -1]
+    def told(k, by):
+        m = len(q[k])
+        line = dict(r, xy=q[k] + by * side[k], w=np.full(m, 5.0), s=np.ones(m), seen=np.ones(m), rgb=w["rgb"][k], z=np.full(m, 0.7), known=np.zeros(m, bool),
+                    says_arm=np.full(m, np.nan), **{"with": np.full(m, -1)})
+        return [x["bundle"] for x in wires.missed([half], [[line], []], views, state["plane"], None)]
+    assert told(slice(10, n - 10), 1)[0] > 0.8 and told(slice(n + 3, None), 0)[0] < 0.1
+
+
 def test_a_gap_in_a_line_between_two_parts_that_stand_is_closed_and_a_choice_not_asked(monkeypatch):
     monkeypatch.setattr(wires, "stays", lambda w, sam: True)
     state, found = _table((BOW, 0.0025, BLACK))
@@ -365,6 +383,23 @@ def test_a_short_bit_that_would_not_stay_goes_on_with_a_cable_but_does_not_stand
     assert len(got) == 1 and np.array(got[0]["P"])[:, 0].max() > BOW[260, 0] and _off(got[0]["P"], BOW)[0].max() < 5
 
 
+def test_a_short_guess_that_turns_goes_where_a_picture_that_shows_the_rest_of_the_cable_shows_none(monkeypatch):
+    a, real = np.linspace(0, np.pi, 60)[1:], wires.cables
+    turn = BOW[250] + 0.03 * np.c_[np.sin(a), 1 - np.cos(a), 0 * a]
+    for P, views, goes in (np.r_[BOW[:251], turn], {0, 1}, True), (np.r_[BOW[:251], turn], {0}, False), (BOW, {0, 1}, False):
+        state, found = _table((P, 0.0025, BLACK))
+        w = dict(wires._evenly(P, np.zeros(len(P), int), np.tile(np.array(BLACK, float), (len(P), 1))), d=0.005, views=views, room=0.0)
+        w["cls"][-24:] = 2                                                  # guessed, and the left picture shows no line there
+        q = wires.fixed(state, "left", []).uv(w["X"][-16:])[0]
+        for l in found["left plate"]:
+            on = wires.cKDTree(q).query(l["xy"])[0] > 3
+            l.update({k: v[on] for k, v in l.items() if np.ndim(v) and len(v) == len(on)})
+        for name, to in (("lying", lambda *a: []), ("missed", lambda *a: []), ("stays", lambda *a, **k: True), ("settle", lambda *a: None)):
+            monkeypatch.setattr(wires, name, to)
+        monkeypatch.setattr(wires, "cables", lambda s, f, log, w=w: ([w],) + real(s, f)[1:4] + ([[], []],))
+        assert (sum(len(g["P"]) for g in wires.solve(state, found)["wires"]) < len(w["X"]) - 9) == goes
+
+
 def test_a_line_that_looked_too_wide_lay_too_deep_and_comes_forward_with_its_width(monkeypatch):
     P, right = BOW + [0, 0, 0.04], -FIXED["right"][:3, :3].T @ FIXED["right"][:3, 3]
     ray = (P - right) / np.linalg.norm(P - right, axis=1)[:, None]
@@ -424,6 +459,8 @@ def test_a_cable_on_the_table_does_not_climb_onto_the_near_thing_its_line_ends_o
     v.back[y.min() - 1:y.max() + 2, x.min():x.max() + 1] = 0.4              # a post before the table, over the last points
     known = np.arange(300) < 150
     p = dict(xy=xy, z=np.where(known, z, np.nan), known=known, bundled=np.zeros(300, bool), w=np.full(300, 4.0))
+    assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
+    p["known"][:] = False                                                   # nor when nothing of it is measured
     assert np.abs(wires._estimate(p, v, state["plane"]) - z).max() < 0.02
 
 
@@ -539,6 +576,19 @@ def test_a_line_keeps_to_the_middle_of_what_the_depth_camera_reads_on_it():
     own = many, true[many] + np.random.default_rng(1).normal(0, 0.003, len(many))
     r, = wiredepth.courses([dict(l, id=0, blue=True, seen=np.ones(n, bool), own=own, beside=None, arm=no, arms=no)], v, other)
     assert np.median(np.abs(r["z"] - true)) < 0.002                         # 13 mm before: 60 readings said yes to all within 13 mm
+
+
+def test_a_patch_of_false_readings_is_not_the_wire_that_crosses_it_and_a_narrow_strip_is():
+    state, found = _table((FLAT, 0.0025, BLUE))
+    k, T, z = state["median"]["left"]
+    l = max(found["left plate"], key=lambda l: len(l["xy"]))
+    for wide, reads in ((60, False), (5, True)):                            # nearer by 12 cm: all about the wire, or on it alone
+        m = z.copy()
+        for x, y in np.round(l["xy"]).astype(int):
+            m[y - wide:y + wide + 1, x - wide:x + wide + 1] = z[y, x] - 0.12
+        v = wires.fixed(dict(state, median=dict(state["median"], left=(k, T, m))), "left", [])
+        v.show(found["left plate"])
+        assert (len(wires.own_depth(dict(l, blue=True), v)[0]) > 0) == reads
 
 
 def test_two_strands_side_by_side_keep_their_own_distances():

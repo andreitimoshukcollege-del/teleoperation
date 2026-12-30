@@ -4056,15 +4056,41 @@ with an error, for its reports can't go back in time.
 3. One camera stops, the link breaks, the network slows to 10 Mbit/s, pictures come late or twice, the joints stop: no false
    `moved`, `gone` or `new`, no old picture reported as new, and it goes on by itself.
 
-**6. What came of it** (30 December; `robot/recon/tests/source_rig.py`, recordings of the Isaac twin replayed by femtod).
+**6. What came of it** (30 December; `robot/recon/tests/source_rig.py`, recordings replayed by femtod: changed tables of the Isaac twin,
+and the lab's own of 20 December).
 - *Same answers: passed.* On three changed tables 107 of 110, 110 and 108 lists of pictures were the same as from the disk, and
-  for those every state, place and new thing was the same. The first pair comes as two single pictures.
-- *When it goes wrong: not finished.* On one table nine faults gave no false report. A picture was at most 2.75 s old, and both
-  cameras were back within 1.5 s of a fault's end. On a second table 448 reports counted as false. 434 of them say `gone` for a
-  part of the scan that the undisturbed run calls `moved` and that has no true thing beside it; the cause is not known. The others
-  say `gone` for a moved thing for about 1.4 s, until it is found. Four faults of `source.py` were repaired during these runs, and
-  no run with faults has all four repairs: this check has to be done again before the robot.
-- *In time:* on one machine 0.47 s from a picture to its report (median; 95 %: 0.52 s), 0.40 s of it before the picture reaches
-  femtod, and 1.8 MB/s. Over a network between two machines it was not measured.
+  for those every state, place and new thing was the same. The first pair comes as two single pictures. In the lab it was 99 of 101
+  (the still) and 399 of 401 (the sweep of the arm), again with the same answers.
+- *The lab, where nobody touched anything: no false `moved`, `gone` or `new`,* in 101 and 401 reports from the disk, as many through
+  femtod with every picture, and 99, 99, 399 and 398 in real time (each twice). These ran before the last line of the repair below.
+  - While the arm was in front, at most 2 of the 7 things were not `there` at once. One thing was `hidden` three times, for 0.4 to
+    2.2 s. The other, a small part right at the robot, was `unsure` for at most 0.8 s at a time. In the first report in which the arm
+    no longer covered a thing it was `there` again (looked at in one of the two real-time runs).
+  - The sweep is 110 s long, but its joints were recorded for only 80 s of it. Only those 80 s are compared; for the rest the live
+    scan wrote nothing, as it should.
+- *When it goes wrong: passed in the last run of each of two tables.* Nine faults each, no false report. A picture was at most 2.75 s old,
+  and both cameras were back within 1.5 s of a fault's end, 2.6 s after ten seconds without joints.
+  - **Before that a moved thing was `new` for 0.2 to 4 s, until it was found,** with `could_be` naming it. It had nothing to do with the
+    faults: three of the first table's five undisturbed runs before the repair had it too. The search takes one thing at a time, and with three things to
+    find on a busy machine it needed longer than the 3 s for which a missing thing is waited for. Now what could be a thing isn't `new`
+    while the search for that thing hasn't answered. The price: a thing that is new and looks like a missing one is told later.
+  - **A part of the scan with no true thing beside it is told `gone` in most runs and `moved` in some.** Five undisturbed runs and the
+    last three with faults say `gone`. An undisturbed run and one with faults, both with earlier code, and one more with faults, whose
+    code differs from today's only by the repair above, say `moved`: each time about the same place, some 13 cm away, with 23 to
+    25 mm of error claimed. So the faults are not the cause. A new screwdriver lies near that place and was probably taken for the part.
+    `judge` now takes several undisturbed runs, and only what none of them says counts as the faults' doing; what is untrue counts
+    as before. **Nothing was repaired: it can happen again.**
+- *In time:* on one machine, from a picture to its report, 0.50 to 0.57 s on the twin's tables (medians; 95 %: 0.58 to 0.79 s) and
+  **0.68 to 0.74 s in the lab** (0.78 to 0.95 s), 0.40 s of it before the picture reaches femtod (as the recordings have it). The lab's
+  0.2 s more are a wait for colour: the colour pictures are stamped 3 to 4 ms before the depth, and femtod waits for one at or after it, so
+  for the next. The longest time without a report was 0.6 s. 1.8 to 2.6 MB/s. The machine was shared with other jobs.
+- *Between two machines:* femtod played a recording on one, the live scan ran on a laptop, by its own ssh over a link with a round trip
+  of about 90 ms, for more than five minutes. 0.71 s from a picture to its report (median; 95 %: 0.88 s), 1.7 MB/s, never more than
+  0.71 s without a report, no false `moved` or `gone`. After the table was changed two moved boxes were `new` for up to 2.4 s, with
+  `could_be` naming them, until they were found; that run had not the repair above.
+  - The link held for 10 s, and ssh ended for 10 s: the first report came 1.0 and 3.0 s after the cut, both cameras were back after 1.8
+    and 3.7 s. Nothing false was said, and no old picture came as a new one.
+  - **On the same laptop with its processor overloaded** a report took 1.5 s (median). A moved box was called `gone`, and neither of the two
+    was found within 40 s. The live scan needs a machine that has nothing else to do.
 - *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
   estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.

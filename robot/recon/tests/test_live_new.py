@@ -29,7 +29,7 @@ class Bench(World):
         for _ in range(n):
             self.step(**k)
             cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
-            found, self.person = self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t)
+            found, self.person = self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought())
             out.append(found)
         return out
 
@@ -132,6 +132,44 @@ def test_a_known_thing_that_moved_is_not_new_while_it_is_missing():
     r = [(w.things[CAN].state, len(x)) for _ in range(25) for x in w.see()]
     assert set(r) == {("gone", 1), ("unsure", 1), ("moved", 0)} # found: it isn't said twice, not even once (unsure: until a second look agrees)
     assert r == sorted(r, key=[("gone", 1), ("unsure", 1), ("moved", 0)].index)
+
+
+class Slow:
+    """A search beside the reports (``beside.Beside``) that is busy with other things until ``found`` is set: (its place or None,)."""
+    dead, task, found = False, None, None
+
+    def free(self):
+        return self.task is None
+
+    def ask(self, task, *_):
+        self.task = task
+
+    def answer(self):
+        if self.task is None or self.found is None:
+            return None
+        task, self.task = self.task, None
+        return task, self.found[0]
+
+
+@pytest.mark.parametrize("step", [0.10, 0.03])                  # away from its place, and only a step, still partly over it
+def test_a_known_thing_that_moved_is_not_new_while_the_search_has_not_answered(step):
+    w = Bench().ready()
+    w.states.beside = s = Slow()
+    w.put(CAN, shift(0.0, step))
+    assert not any(w.see(30))                                   # 6 s, twice as long as a missing thing is waited for else
+    s.found = Place(shift(0.0, step), 1.0, 0.5),
+    assert not any(w.see(10)) and w.things[CAN].state == "moved"
+
+
+def test_what_the_search_does_not_find_is_new_and_so_it_is_when_the_search_has_ended():
+    for ended in (False, True):
+        w = Bench().ready()
+        w.states.beside = s = Slow()
+        w.put(CAN, shift(0.0, 0.10))
+        assert not any(w.see(20))
+        s.dead, s.found = ended, None if ended else (None,)
+        x, = w.see(4)[-1]
+        assert x["could_be"] == [CAN]
 
 
 def test_a_new_thing_unlike_the_missing_one_is_just_new():

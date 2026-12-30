@@ -282,6 +282,7 @@ class States:
         self.doubt = [None] * n                                 # when it was looked for, if that look alone says where it is, or that it is nowhere
         self.before = [None] * n                                # what the cameras compared with before that look placed it
         self.changes = [0] * n                                  # how often its place became another
+        self.stepped = set()                                    # those that don't stand quite where they stood, in the last pictures
         self.odd = [0] * n                                      # pictures running in which a flat thing, or its colours, were not as before
 
     def add(self, part):
@@ -311,7 +312,9 @@ class States:
             parts = [self.scene.parts[i] for i in self.scene.objects]
             return [Thing(p.name, UNSURE, self._seen(cams, k), new_id=p.new_id, built=p.built) for k, p in enumerate(parts)]
         verdict = [self._look(cams, k) for k in range(n)]
+        self.stepped = {k for k, s in enumerate(verdict) if s == "changed"}
         placed = self._move(cams, verdict)
+        self.stepped -= placed
         out = []
         for k, s in enumerate(verdict):
             if s == "hold":                                     # one picture alone says otherwise
@@ -326,6 +329,14 @@ class States:
             p = self.scene.parts[self.scene.objects[k]]
             out.append(Thing(p.name, s, self._seen(cams, k), self.found[k] if s == MOVED else None, 1e3 * SHIFT_M / 2, 1.0, moving, p.new_id, p.built))
         return out
+
+    def sought(self):
+        """The things that left their place, or stepped from it, and whose first answer, or the second look at it, is still to come from the
+        search beside the reports: it takes one thing at a time, so a thing may wait for the others."""
+        if self.beside is None or self.beside.dead:
+            return set()
+        return {self.scene.objects[k] for k, at in enumerate(self.at)
+                if (at == GONE or k in self.stepped) and not self.tries[k][0] or self.hint[k][2] is not None or self._once(k)}
 
     def _name(self, k):
         return self.scene.parts[self.scene.objects[k]].name

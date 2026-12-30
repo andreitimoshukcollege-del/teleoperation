@@ -115,7 +115,7 @@ def test_other_kinds_are_not_the_worlds():
 
 
 def test_a_thing_is_added_over_several_turns_and_what_comes_meanwhile_waits():
-    """RESET sent after an ADD_THING must not be carried out before it: the thing would stay."""
+    """What was sent after an ADD_THING is carried out after it, in the order it was sent, so that the later one holds."""
     class Adds(StandInWorld):
         def adding(self, object_id, revision, pose, sha256, path):
             done.append("begun")

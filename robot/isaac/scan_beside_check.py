@@ -33,10 +33,10 @@ def play(table, name, given, a, out, starts, during=None, pictures=None):
     """One table, live scan and simulation together; returns what went wrong, or None. during(session, facts): what else happens meanwhile, after
     the go; the live scan is stopped when it returns (without it: <seconds> after the change)."""
     work = os.path.join(out, "work", name)
-    folder, root, said = os.path.join(work, "host"), os.path.join(work, "sessions"), os.path.join(out, "tables", name)
+    short = tempfile.mkdtemp()                  # the sockets: their paths have 107 characters at most
+    folder, root, said = os.path.join(short, "host"), os.path.join(work, "sessions"), os.path.join(out, "tables", name)
     for p in (root, said):
         os.makedirs(p)
-    short = tempfile.mkdtemp()                  # a socket's path has 107 characters at most
     scan, sock, start_file = os.path.join(said, "scan.tscan"), os.path.join(short, "live"), os.path.join(work, "starts.jsonl")
     ready, go, facts = os.path.join(work, "ready"), os.path.join(work, "go"), os.path.join(out, "facts", name + ".json")
     shutil.copy(os.path.join(table, "scan.tscan"), scan)
@@ -82,7 +82,6 @@ def play(table, name, given, a, out, starts, during=None, pictures=None):
             live.wait()
         if up and host("stop"):
             wrong = f"the stop failed: logs/{name}.txt"
-        shutil.rmtree(short, ignore_errors=True)
         keep = os.path.join(out, "sessions", name)
         if os.path.isdir(session):
             os.makedirs(keep)
@@ -92,6 +91,7 @@ def play(table, name, given, a, out, starts, during=None, pictures=None):
         for n in ("host.log", "bridge.log"):
             if os.path.exists(os.path.join(folder, n)):
                 shutil.copy(os.path.join(folder, n), os.path.join(out, "logs", f"{name}-{n}"))
+        shutil.rmtree(short, ignore_errors=True)
     truth(table, said, facts)
     return wrong
 

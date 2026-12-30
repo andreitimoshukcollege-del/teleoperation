@@ -1,8 +1,8 @@
-"""python -m teleop_recon live --scan scan.tscan --calib calib.json --before <the still the scan was made from> --recording <rec>
-[--recording ...] [--takes-root DIR] --out live.jsonl
+"""python -m teleop_recon live --scan scan.tscan --calib calib.json --before <the still the scan was made from> --out live.jsonl
+--recording <rec> [--recording ...] [--takes-root DIR]  |  --source user@host [--joints HOST[:PORT]]
 
 The live scan: what stands where on a scanned table, said again with every pair of pictures of the two fixed Femtos (``report``).
-Here the pictures come from recordings, in time order; a live source hands the same ``Shot``s to the same ``Loop``.
+The pictures come from recordings, in time order, or from the robot's cameras (``source``): the same ``Shot``s to the same ``Loop``.
 
     shots -> Eyes: robot-free depth beside each camera's own from when the scan was made -> state.States -> new.New -> report.Writer
 
@@ -15,6 +15,7 @@ import argparse
 import bisect
 import json
 import os
+import signal
 import sys
 import time
 from dataclasses import dataclass
@@ -223,39 +224,67 @@ def main(argv):
     a = argparse.ArgumentParser(prog="teleop_recon live", description=__doc__.split("\n\n")[1])
     for name in ("--scan", "--calib", "--before", "--out"):
         a.add_argument(name, required=True)
-    a.add_argument("--recording", action="append", required=True)
+    src = a.add_mutually_exclusive_group(required=True)
+    src.add_argument("--recording", action="append")
+    src.add_argument("--source", help="the robot's cameras as they are now: user@host[:femtod's run directory], or a folder with its sockets")
+    a.add_argument("--joints", metavar="HOST[:PORT]", help="RobotHost's joint observer; without it, the source's host")
+    a.add_argument("--rate", type=float, default=5.0, metavar="HZ", help="ask the cameras for no more pictures a second than this (default 5)")
+    a.add_argument("--every-picture", action="store_true", help="for checks: no picture of the cameras is left out and every search is waited for, "
+                   "so the same pictures give the same reports")
+    a.add_argument("--source-log", metavar="FILE", help="for measuring: when each picture was taken, came and was reported, a JSON line per report")
     a.add_argument("--takes-root", help="where the recordings' takes are (their joint states)")
     a.add_argument("--real-time", action="store_true", help="the pictures come when they came, and the searches run beside the reports, as they "
                    "do with cameras; without it every search is waited for, and the same recording gives the same reports")
     a.add_argument("--pair-dir", help="what the full scan's build left for its re-scans: new things then get their finished parts, beside --out")
     a.add_argument("--starts", help="where the simulation has the things, a line per moment: a first guess for the search, not needed")
-    a = a.parse_args(argv)
+    p, a = a, a.parse_args(argv)
+    if a.recording and (a.joints or a.every_picture or a.source_log) or a.source and a.real_time or a.rate <= 0:
+        p.error("--joints, --every-picture and --source-log go with --source, --real-time with --recording; --rate is over 0")
+    beside_reports = a.real_time or bool(a.source) and not a.every_picture
     starts = Starts(a.starts) if a.starts else None
     scan = scan_file.load(a.scan)
     eyes = Eyes(scan, a.calib, [a.before], a.takes_root)
-    search = beside.Beside(Scene.of(scan)) if a.real_time else None
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)          # the search's process keeps this: Ctrl+C is for us
+    search = beside.Beside(Scene.of(scan)) if beside_reports else None
+    signal.signal(signal.SIGINT, old)
     if search is not None:
         search.free(wait=60)
     done = finish.Finish(eyes, a.calib, a.pair_dir, os.path.dirname(os.path.abspath(a.out)), scan.environment) if a.pair_dir else None
     loop = Loop(scan, eyes, None if search else state.finder(), search, done)
     names = [p.name for p in (loop.states.scene.parts[i] for i in loop.states.scene.objects)]
     out, ms = report.Writer(a.out, report.scan_sha256(a.scan), names), []
-    for shots in replay(eyes, a.recording) if search is None else due(replay(eyes, a.recording)):
-        t0 = time.perf_counter()
-        r = loop.step(shots, starts.at(max(s.t for s in shots)) if starts else None)
-        if r is None:
-            continue
-        ms.append((time.perf_counter() - t0) * 1e3)
-        things, new, ts = r
-        out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things, new,
-            list(zip(MOTORS, max(shots, key=lambda s: s.t).q)), loop.person)
-    out.close()
+    live = None
+    if a.source:
+        from . import source
+        live = source.Live(eyes, a.source, a.joints, a.rate, a.every_picture, a.source_log)
+        for s in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(s, live.stop)
+    try:
+        for shots in live.lists() if live else replay(eyes, a.recording) if search is None else due(replay(eyes, a.recording)):
+            t0 = time.perf_counter()
+            r = loop.step(shots, starts.at(max(s.t for s in shots)) if starts else None)
+            if r is None:
+                continue
+            ms.append((time.perf_counter() - t0) * 1e3)
+            things, new, ts = r
+            last = int(max(ts.values()) * 1e9)
+            out({c: int(ts[c] * 1e9) if c in ts else None for c in eyes.ref}, live.now() if live else int(max(ts.values()) * 1e9 + ms[-1] * 1e6), things,
+                new, list(zip(MOTORS, max(shots, key=lambda s: s.t).q)), loop.person, live.clock.here(last) if live else None)
+            if live:
+                live.wrote()
+    finally:
+        out.close()
+        if live:
+            live.close()
     if search is not None:
         search.close()
+    failed = int(bool(live and live.error))
+    if failed:
+        print(f"the live scan has ended: {live.error}", file=sys.stderr)
     if not ms:
         print("no pair of pictures", file=sys.stderr)
         return 1
     last = {t["part"]: t["state"] for t in out.last["things"]}
     print(f"{len(ms)} reports, {np.median(ms):.0f} ms each (median; worst {max(ms):.0f}); at the end: "
           + ", ".join(f"{n} {s}" for n, s in last.items()))
-    return 0
+    return failed

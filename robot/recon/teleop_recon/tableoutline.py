@@ -437,30 +437,24 @@ def _settled(V, E, label, loops):
 
 
 def _smooth(V, F, E, loose, past):
-    """The cells' stairs along a measured edge become a smooth one (as surfaces.smooth_boundary); what lies on a line stays, and so
+    """The cells' stairs along a measured edge become a smooth one; what lies on a line stays, and so
     does what would turn a face over or cross the box's edge."""
     out = V.copy()
     n = np.bincount(E.ravel(), minlength=len(V))
     loose = loose & (n == 2)
-    for _ in range(10):
-        for f in (0.5, -0.53):
-            s = np.zeros_like(V)
-            np.add.at(s, E[:, 0], out[E[:, 1]])
-            np.add.at(s, E[:, 1], out[E[:, 0]])
-            out[loose] += f * (s[loose] / 2 - out[loose])
-    n = loose & (past(V).max(1) > 0)                                     # past the box there is only the coarse depth: smoothed over about 4 cm
-    for _ in range(30):
+    for _ in range(40):                                                  # over about 4 cm: that is how rough a border's depth is
         s = np.zeros_like(V)
         np.add.at(s, E[:, 0], out[E[:, 1]])
         np.add.at(s, E[:, 1], out[E[:, 0]])
-        out[n] += 0.5 * (s[n] / 2 - out[n])
+        out[loose] += 0.5 * (s[loose] / 2 - out[loose])
     back = (np.sign(past(V)) != np.sign(past(out))).any(1) & loose
     out[back] = V[back]
     for _ in range(20):
         bad = _area(out, F) < 0.02 * _area(V, F)
         if not bad.any():
             break
-        out[F[bad]] = V[F[bad]]
+        k = np.unique(F[bad])
+        out[k] = (out[k] + V[k]) / 2
     return out
 
 

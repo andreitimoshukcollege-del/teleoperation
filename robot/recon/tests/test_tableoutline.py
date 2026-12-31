@@ -9,7 +9,7 @@ import pytest
 from teleop_recon import physics, surfaces as sf, tableoutline as to, tablesides as ts
 
 N, D, TOP = np.array([0.0, 0.0, 1.0]), 0.05, -0.05
-BOX = ((-0.10, 0.70), (-0.50, 0.50))
+BOX = ((-0.10, 0.704), (-0.504, 0.50))                         # not on the cells' own edges
 CELL = sf.CELL
 
 
@@ -168,35 +168,40 @@ WIDE = rect(0.0, -0.90, 0.60, 0.40)
 
 
 def test_where_nobody_saw_a_side_the_table_ends_on_one_straight_cut_at_the_box():
-    strip = GRID[within(rect(0.2, -0.8, 0.3, -0.5), GRID)]                                     # a camera saw a strip of it further out
+    strip = GRID[within(rect(0.2, -0.8, 0.3, -0.504), GRID)]                                     # a camera saw a strip of it further out
     o, sp = make(WIDE, [side(WIDE, 1), side(WIDE, 2), side(WIDE, 3)], on=strip)
-    assert o.V[:, 1].min() == pytest.approx(-0.50, abs=1e-6)
+    assert o.V[:, 1].min() == pytest.approx(-0.504, abs=1e-6)
     cut = [p for p in o.outline if p["kind"] == "not_seen"]
-    assert len(cut) == 1 and np.allclose([cut[0]["from"][1], cut[0]["to"][1]], -0.50, atol=1e-5) and cut[0]["seen_m"] == 0
+    assert len(cut) == 1 and np.allclose([cut[0]["from"][1], cut[0]["to"][1]], -0.504, atol=1e-5) and cut[0]["seen_m"] == 0
     assert np.linalg.norm(np.subtract(cut[0]["to"], cut[0]["from"])) == pytest.approx(0.60, abs=1e-4)
     clean(o, sp)
     P = physics.table_pieces(o.outline, N, D)
-    assert min(q[1] for p in P for q in p["hull"]) == pytest.approx(-0.50, abs=1e-4)
+    assert min(q[1] for p in P for q in p["hull"]) == pytest.approx(-0.504, abs=1e-4)
 
 
 def test_past_the_box_a_found_side_closes_the_table_and_the_two_meshes_fit():
     o, sp = make(WIDE, [side(WIDE, k) for k in range(4)])
     assert clean(o, sp) == pytest.approx(0.78, abs=1e-4) and kinds(o) == ["found"] * 4
     a, b = to.parts(o)
-    assert a[0][:, 1].min() == pytest.approx(-0.50, abs=1e-6) and b[0][:, 1].min() == pytest.approx(-0.90, abs=1e-6)
-    assert -0.50 < b[0][:, 1].max() <= -0.50 + CELL + 1e-6                                     # one cell under the other
-    ends = lambda V: np.unique(np.round(V[np.abs(V[:, 1] + 0.50) < 1e-6], 6), axis=0)
+    assert a[0][:, 1].min() == pytest.approx(-0.504, abs=1e-6) and b[0][:, 1].min() == pytest.approx(-0.90, abs=1e-6)
+    assert -0.504 < b[0][:, 1].max() <= -0.504 + 2 * CELL + 1e-6                                     # one cell under the other
+    ends = lambda V: np.unique(np.round(V[np.abs(V[:, 1] + 0.504) < 1e-6], 6), axis=0)
     assert np.array_equal(ends(a[0]), ends(b[0]))                                              # the same corners on the cut
 
 
 def test_a_side_is_not_drawn_on_where_a_camera_looked_through():
-    away = GRID[within(rect(0.45, 0.30, 0.75, 0.60), GRID)]                                    # the corner is cut off
-    table = np.array([(0.0, -0.40), (0.60, -0.40), (0.60, 0.30), (0.45, 0.30), (0.45, 0.40), (0.0, 0.40)])
+    table = np.array([(0.0, -0.40), (0.60, -0.40), (0.60, 0.30), (0.45, 0.30), (0.45, 0.40), (0.0, 0.40)])   # a corner is missing
     whole = rect(0.0, -0.40, 0.60, 0.40)
-    o, sp = make(table, [side(whole, 1, 0.1, 0.8), side(whole, 2, 0.3, 0.9)], through=away)
+    sp = support(table)
+    X = sp.cell_centres()
+    sp.completed &= ~((X[..., 0] > 0.45) & (X[..., 1] > 0.30))
+    slot = GRID[within(rect(0.45, 0.30, 0.50, 0.40), GRID)]                                    # and this much of it a camera looked through
+    o, _ = make(None, [side(whole, 1, 0.1, 0.8), side(whole, 2, 0.3, 0.9)], through=slot, sp=sp)
     X = o.V[o.F].mean(1)
-    assert not ((X[:, 0] > 0.50) & (X[:, 1] > 0.35)).any()
+    assert not ((X[:, 0] > 0.47) & (X[:, 1] > 0.33)).any()
     clean(o, sp)
+    o, _ = make(None, [side(whole, 1, 0.1, 0.8), side(whole, 2, 0.3, 0.9)], sp=sp)             # nobody did: the corner is there
+    assert np.linalg.norm(o.V[:, :2] - whole[2], axis=1).min() < 1e-5
 
 
 def test_a_side_too_unsure_is_not_used():
@@ -217,7 +222,7 @@ def test_scraps_go_and_holes_stay_only_where_a_camera_looked_through():
     hole = GRID[within(rect(0.35, -0.10, 0.45, 0.0), GRID)]                                    # a camera looked through here
     for q in hole:
         sp.observed[at(*q)] = sp.completed[at(*q)] = False
-    sp.observed[at(0.64, 0.0)] = sp.observed[at(0.65, 0.0)] = True                             # an island
+    sp.observed[at(0.68, 0.0)] = sp.observed[at(0.69, 0.0)] = True                             # an island
     o, _ = make(None, [side(square, k) for k in range(4)], through=hole, sp=sp)
     X = o.V[o.F].mean(1)[:, :2]
     assert X[:, 0].max() < 0.60
@@ -241,7 +246,7 @@ def test_a_thing_over_the_edge_leaves_the_tables_edge_where_it_is():
 def test_without_any_side_the_border_is_smooth_and_says_so():
     sp = support(rect(0.0, -0.40, 0.90, 0.40))
     o = to.make(sp, [], [], None, BOX)
-    assert set(kinds(o)) == {"not_seen"} and o.V[:, 0].max() == pytest.approx(0.70, abs=1e-6)
+    assert set(kinds(o)) == {"not_seen"} and o.V[:, 0].max() == pytest.approx(0.704, abs=1e-6)
     clean(o, sp)
     assert to.parts(o)[1] is None
 

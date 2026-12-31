@@ -266,6 +266,29 @@ def test_surroundings_on_a_synthetic_bench():
     assert len(t) and np.abs(np.median(t, 0) - [110, 110, 115]).max() < 12
 
 
+def test_the_told_table_past_the_box_is_drawn_and_painted_as_it_is_and_the_rest_stays():
+    sp, plates, depth, scan, meshes = _bench()
+    make = lambda scan, table: {p["name"]: p for p in su.Surroundings(
+        sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5, table=table,
+        people=su.PeopleMasker(mode="off"), segmenter=_no_sam, log=lambda *a: None).parts()}
+    V, F, _ = sp.mesh()
+    was = make(scan, None)
+    E = np.array([(0.62, -0.31, TABLE_Z), (0.81, -0.20, TABLE_Z), (0.75, 0.33, TABLE_Z), (0.62, 0.30, TABLE_Z)])   # slanted, off the cells
+    for past in ((E, np.array([(0, 1, 2), (0, 2, 3)]), np.array([0, 1, 1, 0], np.uint8)), None):
+        now = make(scan, ((V, F), past))
+        for k in was:
+            if k != "support_extension":
+                assert np.array_equal(was[k]["V"], now[k]["V"]) and np.array_equal(was[k]["F"], now[k]["F"])
+        if past is None:
+            assert "support_extension" not in now
+            continue
+        p = now["support_extension"]
+        assert export.check_part(p) and np.allclose(p["V"], E - [0, 0, su.EXT_DROP_M]) and np.array_equal(p["cls"], past[2])
+        area = np.linalg.norm(np.cross(E[1] - E[0], E[2] - E[0])) / 2 + np.linalg.norm(np.cross(E[2] - E[0], E[3] - E[0])) / 2
+        assert abs(p["meta"]["area_m2"] - area) < 1e-3
+        assert np.abs(p["tex"].reshape(-1, 3).astype(int) - [110, 110, 115]).max() < 30        # table right up to the edge, no floor and nothing unpainted
+
+
 def test_what_moved_during_the_recording_is_not_kept():
     """A pole the frames disagree about (the arm's cables passing, a person) is not drawn; with every pixel steady it
     is (the same bench as above)."""

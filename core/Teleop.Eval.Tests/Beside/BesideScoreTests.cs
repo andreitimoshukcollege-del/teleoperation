@@ -169,6 +169,60 @@ namespace Teleop.Eval.Tests.Beside
             Assert.Equal((100.0, 0.0), (Math.Round(Mm(late, 5.7), 1), Math.Round(Mm(late, 5.95), 1)));
         }
 
+        private static BesideSeen.Curve Arrival(BesideRun run, string line, double delay, bool byHand = false) =>
+            BesideSeen.Of(run, (long)(delay * Second), BesideSeen.OnArrival).Single(c => c.Line == line && c.Event.ByHand == byHand);
+
+        [Fact]
+        public void OnArrivalACopyThatPushesTheSameIsRight_AndThePerfectLookIsLateByBothWays()
+        {
+            // Both slide 100 mm in one second from 1 s on, at 100 mm/s: 0.3 s are 30 mm.
+            BesideRun run = Run(0.40);
+            Assert.InRange(Mm(Line(run, BesideSeen.Corrected, 0.3), 0.5), 28, 32);
+            BesideSeen.Curve copy = Arrival(run, BesideSeen.Corrected, 0.3), look = Arrival(run, BesideSeen.Late, 0.3);
+            Assert.InRange(copy.MostMm, 0, 0.01);
+            Assert.InRange(Mm(Line(run, BesideSeen.Late, 0.3), 0.8), 28, 32);
+            Assert.InRange(Mm(look, 0.8), 58, 62);
+            Assert.InRange(look.FirstMeanMm, 19, 21); // 100 mm for 0.6 s, over 3 s
+            Assert.Equal(0, look.FirstMissingSeconds);
+            Assert.Equal(Line(run, BesideSeen.Late, 0).Mm, Arrival(run, BesideSeen.Late, 0).Mm);
+        }
+
+        [Fact]
+        public void OnArrivalACorrectionComesWhenItCameBefore()
+        {
+            BesideSeen.Curve late = Arrival(Run(0.43, new[] { new Fix(6, 0.40) }), BesideSeen.Corrected, 0.8);
+            Assert.Equal((30.0, 0.0), (Math.Round(Mm(late, 6.5), 1), Math.Round(Mm(late, 6.7), 1))); // the view is the same curve: put right 1.6 s after 6 s
+        }
+
+        [Fact]
+        public void OnArrivalAHandIsJudgedBeforeItCanBeSeen()
+        {
+            // The hand moves the thing 100 mm in one second from 10 s on, the correction comes at 15 s. The curve begins 0.8 s before the hand.
+            BesideRun run = Run(0.40, new[] { new Fix(15, 0.40, Id: 2) }, handAt: 10);
+            BesideSeen.Curve late = Arrival(run, BesideSeen.Corrected, 0.8, true), look = Arrival(run, BesideSeen.Late, 0.8, true);
+            Assert.InRange(Mm(late, 0.5), 45, 55);
+            Assert.Equal((100.0, 0.0), (Math.Round(Mm(late, 6.5), 1), Math.Round(Mm(late, 6.75), 1)));
+            Assert.Equal(100, Mm(look, 1.2), 1); // it began to be seen 1.6 s after the curve's zero
+            Assert.InRange(Mm(look, 2.1), 45, 55);
+        }
+
+        [Fact]
+        public void TwoViewsOfOneRunAreComparedEventByEvent()
+        {
+            List<BesideSeen.Curve> curves = BesideSeen.Of(Run(0.40), (long)(0.3 * Second), BesideSeen.OnArrival);
+            (double copy, double look) = Assert.Single(Assert.Single(BesideSeen.Same(curves, BesideSeen.OnArrival, curves[0].Event.Kind, BesideSeen.Late, c => c.FirstMeanMm)));
+            Assert.InRange(copy, 0, 0.01);
+            Assert.InRange(look, 19, 21);
+        }
+
+        [Fact]
+        public void RepeatsOfARunAreOneCase()
+        {
+            BesideRun with = Run(0.43, new[] { new Fix(6, 0.40) }), without = Run(0.43, live: "off");
+            BesideSeen.Pair p = Assert.Single(BesideSeen.PairsOf(new[] { with, with, without }.SelectMany(r => BesideSeen.Of(r, 0))));
+            Assert.Equal((2, 1, true, true), (p.RunsWith, p.RunsWithout, p.WithMm < p.WithoutMm - 3, p.WithFirstMm == p.WithoutFirstMm));
+        }
+
         [Fact]
         public void TheDelayedLookHoldsTheNewestReportThatHasArrived()
         {

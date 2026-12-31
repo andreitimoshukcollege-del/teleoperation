@@ -10,8 +10,10 @@ the scan has had its second pass. 75: the graphics card stayed busy. After anyth
 import argparse
 import contextlib
 import gc
+import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import tempfile
@@ -48,7 +50,7 @@ def _args(argv):
     ap.add_argument("--out", type=Path, help="the new scan's file; the first scan's own bytes when nothing was better. Default: the scan's place")
     ap.add_argument("--net", default=os.environ.get("RECON_SHAPE_NET"),
                     help="the shape network: the folder shape_net/install.sh made, or a whole command (default: $RECON_SHAPE_NET)")
-    ap.add_argument("--work", type=Path, help="keep the pictures and the bodies in this folder")
+    ap.add_argument("--work", type=Path, help="keep the pictures and the bodies in this folder; a pass that was stopped goes on there")
     ap.add_argument("--wait", type=float, default=float(os.environ.get("RECON_GPU_WAIT_S", 300)), metavar="SECONDS",
                     help="how long to wait for the graphics card in all (default: $RECON_GPU_WAIT_S, else 300)")
     ap.add_argument("--json", type=Path, help="write a summary here, also after a failure")
@@ -111,8 +113,9 @@ def _pass(a, said):
         first = a.scan.read_bytes()
         scan = scan_file.read_scan(first)
         _not_twice(scan)
-        case = Case(a.scan, State(a.state))
-        _together(scan, case)
+        state = State(a.state)
+        case = Case(a.scan, state)
+        _together(scan, case, state)
     with step("doubt"):
         said["doubted"] = [dict(name=n, score=round(float(case.scores[i]), 3)) for i, n in case.name.items() if n in case.doubted]
     _say(f"{len(case.name)} things, doubted: " + (", ".join(f"{x['name']} ({x['score']:.2f})" for x in said["doubted"]) or "none"))
@@ -125,6 +128,7 @@ def _pass(a, said):
             card.room(OUTLINES_GB, "finding the outlines")
             with step("pictures"):
                 made, masks, belongs = _pictures(case, work / "pictures")
+                _only_these(work)
             if not made:
                 return _nothing(a, first, said, "no picture shows a doubted thing well enough")
             waited, t = card.spent, time.monotonic()
@@ -166,11 +170,13 @@ def _not_twice(scan):
         raise WrongUse(f"the scan has had its second pass already ({', '.join(had)})")
 
 
-def _together(scan, case):
-    """The state has no name of its scan; the table's plane, measured anew by every build, tells them apart."""
+def _together(scan, case, state):
+    """The state says whose it is; one kept before it said so is told by the table's plane, which every build measures anew."""
     table = ((scan.manifest or {}).get("scores") or {}).get("support") or {}
     n, d = case.plane
     other = "normal" in table and "d" in table and np.abs(np.subtract([*table["normal"], table["d"]], [*n, d])).max() > PLANE_OFF
+    if state.has("scan"):
+        other |= state.get("scan") != dict(scan_id=scan.scan_id, built_utc_ms=scan.built_utc_ms)
     if other or (case.parts and not case.name):
         raise WrongUse("the scan and the state don't belong together: they come from two builds")
 
@@ -203,17 +209,28 @@ def _own_gb():
 
 @contextlib.contextmanager
 def _folder(work):
-    """The folder for the pictures and the bodies. In one that stays, what an earlier pass left goes first: the network takes a body
-    that is there for done, whatever scan it was made for."""
+    """The folder for the pictures and the bodies: one that stays, or one that goes with the pass."""
     if work is None:
         with tempfile.TemporaryDirectory(prefix="second-pass-") as t:
             yield Path(t)
         return
-    for sub, kinds in (("pictures", ("*.npz",)), ("bodies", ("*.ply", "*.json"))):
-        for f in (f for k in kinds for f in (work / sub).glob(k)):
-            f.unlink()
+    for f in (work / "pictures").glob("*.npz"):
+        f.unlink()
     work.mkdir(parents=True, exist_ok=True)
     yield work
+
+
+def _only_these(work):
+    """The network takes a body that is there for done. So one stays only if it was made from the very picture that is there now: a pass
+    that was stopped goes on, and another table's bodies go."""
+    note = work / "made_from.json"
+    was = json.loads(note.read_text()) if note.is_file() else {}
+    now = {f.stem: hashlib.sha256(f.read_bytes()).hexdigest() for f in (work / "pictures").glob("*.npz")}
+    for f in [f for kind in ("*.ply", "*.json") for f in (work / "bodies").glob(kind)]:
+        picture = re.sub(r"_s\d+$", "", f.stem)
+        if picture not in now or was.get(picture) != now[picture]:
+            f.unlink()
+    _whole(note, json.dumps(now).encode())
 
 
 @contextlib.contextmanager

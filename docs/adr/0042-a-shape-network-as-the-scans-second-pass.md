@@ -11,7 +11,8 @@ Counted on simulated tables only; it has never run in a session with the robot. 
 - After a finished scan (ADR 0040), one command may go over **the things the scan itself doubts**.
 - SAM 3D Objects, a pretrained network from Meta ([source](https://github.com/facebookresearch/sam-3d-objects)), builds each
   of them again from a picture. We fit its bodies to our cameras.
-- A new body replaces the old part only when it explains the pictures clearly better. All else keeps its bytes.
+- A new body replaces the old part only when it explains the pictures clearly better. Every other thing keeps its bytes, with one
+  exception: a rough neighbour loses the pieces of its surface that are the new body's own.
 - It runs only when asked for. Without it every scan is byte for byte what it was.
 - On ten simulated tables nobody had looked at, 33 of 73 things were right with it and 26 without. None was lost.
 - Its worst fault: two things that touch can become one body.
@@ -56,7 +57,7 @@ is kept.
 
 ### 2. How it decides
 
-1. **Doubt.** Every part gets its score. Over 0.685 it is doubted. No other part is touched.
+1. **Doubt.** Every part gets its score. Over 0.685 it is doubted. No other part gets a new shape.
 2. **Pictures.** One or two pictures for each doubted part, in which its whole outline is seen, with our measured depth.
 3. **Bodies.** The network runs with two seeds a picture, so there are two to four bodies for each part.
 4. **Fit.** Each body is fitted to all cameras: place, turn and size.
@@ -108,6 +109,7 @@ How long a whole pass takes is measured when the command stands. That figure wil
 
 ## Open
 
-- Whether to recommend it. The count on ten more unseen tables decides that.
+- Whether to recommend it. The count on ten more unseen tables decides that. The network was tried on older scans only, before the
+  later items of ADR 0040's amendment 22; what it adds to today's scan is not known before that count.
 - How to keep touching things apart.
 - A later quick re-scan doesn't know yet that a part came from the network.

@@ -38,6 +38,8 @@ for f in sorted(inp.glob("*.npz")):
         if mode == "none" or mode == "one fails" and f.stem.endswith("__1"):
             failed = 1
             continue
+        if (out / f"{f.stem}{end}.json").exists():
+            continue
         (out / f"{f.stem}{end}.ply").write_bytes(body[:len(body) // 2] if mode == "half" and not end else body)
         (out / f"{f.stem}{end}.json").write_text(json.dumps({"network": "stand-in 1", "peak_gpu_gb": 3.5}))
 print("made")
@@ -191,9 +193,15 @@ def test_a_card_that_fills_up_is_a_busy_card(desk, monkeypatch):
     assert code == 75 and "full" in s["why"] and untouched(desk)
 
 
-def test_scan_and_state_of_two_builds(desk):
+@pytest.mark.parametrize("what", ["its name", "its time", "its table"])
+def test_scan_and_state_of_two_builds(desk, what):
     scan = put.physics.to_scan(scan_file.load(str(desk.scan)))
-    scan.manifest["scores"]["support"]["d"] = .002
+    if what == "its name":
+        scan.scan_id += " again"
+    elif what == "its time":
+        scan.built_utc_ms += 1
+    else:
+        scan.manifest["scores"]["support"]["d"] = .002
     scan_file.save(str(desk.scan), scan)
     desk.first = desk.scan.read_bytes()
     code, s = desk.go()
@@ -216,6 +224,20 @@ def test_a_kept_folder_holds_only_this_pass(desk, quick, tmp_path):
     assert desk.go("good", "--work", str(work))[0] == 0
     assert sorted(p.name for p in (work / "pictures").iterdir()) == ["red_box__1.npz", "red_box__2.npz"]
     assert len(list((work / "bodies").iterdir())) == 8 and len(quick["red_box"]["1"][0]) == len(TRUE[0][0])
+
+
+def test_a_stopped_pass_goes_on_in_its_folder(desk, quick, tmp_path):
+    work, note = tmp_path / "work", tmp_path / "work" / "made_from.json"
+
+    def go(mode):
+        assert desk.go(mode, "--work", str(work), "--out", str(tmp_path / "scans" / "b.tscan"))[0] == 0
+        return {f.stem: f.stat().st_mtime_ns for f in (work / "bodies").glob("*.ply")}
+    before = go("one fails")
+    after = go("good")
+    assert set(before) == {"red_box__2", "red_box__2_s7"} and len(after) == 4 and before.items() <= after.items()
+    note.write_text(json.dumps({**json.loads(note.read_text()), "red_box__1": "another table's picture"}))
+    again = go("good")
+    assert {n for n in again if again[n] != after[n]} == {"red_box__1", "red_box__1_s7"}
 
 
 def test_a_stop_takes_the_network_with_it(desk, monkeypatch):

@@ -1,5 +1,6 @@
 """The second pass's doubt and choice (teleop_recon.second: case, explain, fit) on a made-up table: boxes, seen by two fixed cameras
 and the arm's, no recording and no network."""
+import datetime
 import types
 
 import numpy as np
@@ -61,8 +62,10 @@ def table(tmp_path_factory):
     masks = {i: [(n, which == i + 1, (which > 0) & (which != i + 1)) for n, (_, _, which) in look.items()] for i in TRUE}
     views = [dict(name=v.name, group=v.group, K=v.K, T=v.T, w=W, h=H, plate=v.group != "wrist", valid=np.ones((H, W), bool),
                   img=np.zeros((H, W, 3), np.uint8)) for v in fixed + wrist]
+    now = 1_790_000_000_000
     build = types.SimpleNamespace(
-        seeds=seeds, plane=PLANE, median_depth={v.group: (v, look[v.name][1]) for v in fixed}, held_depth={}, view_list=views, results={}, stacks=[],
+        scan_id="made-up", built=datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc), seeds=seeds, plane=PLANE,
+        median_depth={v.group: (v, look[v.name][1]) for v in fixed}, held_depth={}, view_list=views, results={}, stacks=[],
         arm_kept=(K, [(v.T, look[v.name][1]) for v in wrist for _ in range(2)]), V=GROUND[0], F=GROUND[1],
         fit_inputs=lambda s: ([(look[n][0], m, g) for n, m, g in masks[s.id]], [], np.eye(4)))
     state.save(folder / "a.state", build)
@@ -71,7 +74,6 @@ def table(tmp_path_factory):
         parts.append(scan_file.Part(name, name, "measured", V.astype("<f4"), np.tile([0, 0, 1], (len(V), 1)).astype("<f4"),
                                     np.zeros((len(V), 2), "<f4"), F.astype("<u4").ravel()))
         meta[name] = dict(id=f"object_{i}", kind="object")
-    now = 1_790_000_000_000
     scan_file.save(str(folder / "a.tscan"), scan_file.Scan("made-up", now, now, [], parts, "test", manifest=dict(part_meta=meta)))
     return cases.Case(folder / "a.tscan", state.State(folder / "a.state")), masks
 

@@ -1,6 +1,7 @@
 """The second pass's last step (teleop_recon.second.put) on a made-up table: a red box and a blue one with a green one on it, seen by two
 fixed cameras and the arm's. No recording, no network, no graphics card."""
 import copy
+import datetime
 import types
 
 import cv2
@@ -69,8 +70,10 @@ def table(tmp_path_factory):
     masks = {i: [(v, which == i + 1, (which > 0) & (which != i + 1)) for v, _, which in look.values()] for i in TRUE}
     views = [dict(name=v.name, group=v.group, K=v.K, T=v.T, w=W, h=H, plate=v.group != "wrist", valid=np.ones((H, W), bool), img=COLOUR[look[v.name][2]])
              for v in fixed + wrist]
+    now = 1_790_000_000_000
     build = types.SimpleNamespace(
-        seeds=seeds, plane=PLANE, median_depth={v.group: (v, look[v.name][1]) for v in fixed}, held_depth={}, view_list=views, results={}, stacks=[],
+        scan_id="made-up", built=datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc), seeds=seeds, plane=PLANE,
+        median_depth={v.group: (v, look[v.name][1]) for v in fixed}, held_depth={}, view_list=views, results={}, stacks=[],
         arm_kept=(K, [(v.T, look[v.name][1]) for v in wrist]), V=GROUND[0], F=GROUND[1], fit_inputs=lambda s: (masks[s.id], [], np.eye(4)))
     state.save(folder / "a.state", build)
     parts, meta, objects = [], {}, []
@@ -81,7 +84,6 @@ def table(tmp_path_factory):
         meta[name] = {"kind": "support"} if i is None else dict(id=f"object_{i}", kind="object", shape="visual hull", stands_on="blue_box" if i == 2 else "support")
         if i is not None:
             objects.append(dict(meta[name], name=name))
-    now = 1_790_000_000_000
     man = dict(part_meta=meta, scores=dict(support=dict(normal=[0, 0, 1.0], d=0.0), objects=objects))
     scan_file.save(str(folder / "a.tscan"), scan_file.Scan("made-up", now, now, [], parts, "test", manifest=man))
     return str(folder / "a.tscan"), cases.Case(folder / "a.tscan", state.State(folder / "a.state"))

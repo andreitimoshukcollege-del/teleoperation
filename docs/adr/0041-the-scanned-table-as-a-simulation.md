@@ -529,10 +529,16 @@ than what we have today? At which delay does it pay?
 
 **Not built, not run.** A first look at its question came with phase 2's runs, in real time and with the delays above 0
 re-timed, not run (`docs/metrics.md` section 14, `seen.md`). Over the 20 s after a thing began to move, median of the cases,
-for a delay of 0 to 800 ms each way: after a push of the arm the copy stood 6 to 10 mm from the truth, with or without
+for a delay of 0 to 800 ms each way: after a push of the arm the copy stood 6 to 10 mm from the truth of that same moment, with or without
 correction, and the newest place the live scan alone had reported 20 to 22 mm. After a move by hand the corrected copy
 (31 to 35 mm) was no better than that newest place (30 to 34 mm), and the uncorrected copy stayed 77 mm off. The delay itself
 changed none of these by more than 4 mm: what the live scan is unsure of, and the seconds it needs, weigh more.
+Compared instead with the table that his next command will meet (`on-arrival`, `results/2026-12-30-scan-beside-on-arrival/`,
+not in git), in the first 3 s after a push the copy stood 5 mm off without correction and 7 mm with it at every delay, the newest
+reported place 34 mm, and a perfect look that is only late 0 to 16 mm: at 800 ms the corrected copy was nearer than even that
+look in 21 of 30 events and farther in 8, at 300 ms in 10 and 12, at 100 ms in 0 and 17. After a move by hand the copy brought
+nothing there either (in the first 3 s nearer than the newest reported place in 3 of 18 events and farther in 2, over 20 s in 5
+and 2), and after a push the corrections did not help (over 20 s 2 of 13 cases better, 3 worse).
 
 What exists is the offline bench of the corrector (`Teleop.Eval scene-correct`) and the checks of
 phase 3. The experiment runs with `--own-changes set-back-to-real`: world R makes the same moves as world C.

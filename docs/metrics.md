@@ -1022,8 +1022,8 @@ percentile, and the slowest 10 s; with it the machine's load. A run whose
 simulation kept less than 0.99 of real time in either world is `slow`: it is kept and repeated once, and the summary has the figures
 with and without such runs. Both worlds run on one machine here, which nobody does at the robot. Percentiles are by nearest rank. A run that did not come to its end is listed as such.
 
-**What the operator sees against where it is** (`beside-score --seen`: `seen.md`, `seen-events.csv`, `seen-curves.csv`): the distance in mm between where the operator sees a thing's middle and where it
-stands on the second table at that same moment, every 0.05 s. The turn is not in it. Time zero is the first movement of more than 1 mm or 1 degree in the world where the thing moves first; a curve ends after 20 s, when something moves the thing again, or
+**What the operator sees against where it is** (`beside-score --seen`: `seen.md`, `seen-events.csv`, `seen-curves.csv`, `seen-pairs.csv`): the distance in mm between where the operator sees a thing's middle and where it
+stands on the second table at that same moment, every 0.05 s. The turn is not in it. This is the first measure, `now`; the second, `on-arrival`, is below. Time zero is the first movement of more than 1 mm or 1 degree in the world where the thing moves first; a curve ends after 20 s, when something moves the thing again, or
 with the run. A thing that moved in the copy only during an event by hand has no curve. Pushes and moves by hand are never put together. Four things that he could look at:
 
 - **`delayed-look`:** the place in the newest report of the live scan that has arrived, held as long as none has a place (`unsure`, `gone`); before the first, the scan's place. No simulation.
@@ -1035,4 +1035,19 @@ by hand when it was recorded, and what is measured there reaches the operator an
 later (by hand: `t`, `t - d` and `d`). While a correction is on its way the copy is held where it stood just before it. Jitter and loss are not in it, nor is what the operator would have done otherwise with more delay.
 
 - **`mean_mm`, `most_mm`:** over the time in which the thing stood in both. **`over_10mm_s`:** the seconds above 10 mm, with those in which it stood in one of the two only, which are also told by themselves (`missing_s`).
+- **`first_mean_mm`, `first_missing_s`:** the same mean over the first 3 s of the curve only, and the seconds of those in which the thing stood in one of the two only. Over 20 s most of what is averaged is a thing at rest.
+
+**The second measure, `on-arrival`** (the column `against` in the files, else `now`). A command given at `t` reaches the table at `t + d`. The same four views are therefore compared with the table at `t + d` too; the views themselves are not changed.
+
+- **`now`** answers: is what he sees true at this moment? It is for somebody who watches. **`on-arrival`** answers: is what he sees what his next command will meet? It is for somebody who steers. With `d` = 0 they are the same.
+- At the operator's moment `t` a push is judged where it was recorded at `t`, a move by hand where it was recorded at `t + d`. So a copy that is never corrected has the same error after a push at every delay, and a perfect look is late by `2d` in both kinds.
+- **The copy can't know of a hand at the table before the live scan has seen it.** It is judged against `t + d` there all the same, and so is every other view.
+- Time zero is the first movement in either of the two that are compared: for a move by hand that is `d` before the hand moves the thing. A curve ends where the judged moment reaches the next event or the end of the run.
+- For a run that really had a delay, `d` is its profile's `baseDelay`, without the jitter.
+
+**With and without corrections** (`seen-pairs.csv`). `copy-uncorrected` and `copy-corrected` come from different runs, so their medians hold different events. The same case is compared: the same table, seed, kind, event number and thing, under `lan`.
+Repeats of a run are one case, by their median (nearest rank). `with_mean_mm` and `without_mean_mm` are over 20 s, `with_first_mean_mm` and `without_first_mean_mm` over the first 3 s. Better or worse means by more than 3 mm. In these pairs and in the short table of `seen.md`
+a thing that never stood in both worlds counts as farther than any (`one-world`). The outcome in `seen.md` also counts, event by event in the same runs, how often `copy-corrected` is nearer or farther than each of the two looks,
+because a median can jump where the events fall into two groups.
+
 - The check: the same calculation with `d` = 150 ms on the `lan` runs against the runs that really had `150ms-20j-0.5loss`, as recorded, as groups and thing by thing for the same event of the same plan.

@@ -79,11 +79,11 @@ def under(s, raw):
         ok = ((ij >= 0) & (ij < size)).all(1)
         ok[ok] = (off[tuple(ij[ok].T)] <= CLEAR_M) & (hull[tuple(ij[ok].T)] == 0)
         return ok
-    low = lambda X, over: X[(X @ plane[0] + plane[1] < -FLAT_M) & (X @ b.plane[0] + b.plane[1] > over)]
+    low = lambda X: X[(X @ plane[0] + plane[1] < -FLAT_M) & (X @ b.plane[0] + b.plane[1] > SIDE_M / 2)]
     Q = raw[its(raw) & (raw @ plane[0] + plane[1] < -FLAT_M)]
-    if len(low(np.concatenate([b.P[its(b.P)], Q]), SIDE_M)) < LOWER:
+    if len(low(np.concatenate([b.P[its(b.P)], Q]))) < LOWER:
         return None
-    plan, A = np.stack(ob.plane_basis(plane[0]), 1), low(np.concatenate([b.P, b.Q, Q]), SIDE_M / 2)
+    plan, A = np.stack(ob.plane_basis(plane[0]), 1), low(np.concatenate([b.P, b.Q, Q]))
     k = its(A)
     return None if goes_on(A[~k] @ plan, A[k] @ plan) else (its, Q, out[i, j])
 

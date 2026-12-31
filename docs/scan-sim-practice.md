@@ -106,8 +106,8 @@ What to expect, from 25 such runs on three tables:
   150 ms each way.
 - After a push a thing stands about 1 cm beside the real one, now and then 5 cm and more, and the live scan seldom repairs that. Don't trust
   its place to the centimetre.
-- A thing that somebody moves on the real table is in its right place after 3 to 15 seconds in three of four cases. The others stay wrong, or
-  vanish though they are still there.
+- A thing that somebody moves on the real table is in its right place after 3 to 15 seconds in three of four cases. Until it is found, it
+  stays where the copy had it. The others stay wrong, or vanish after some seconds though they are still there.
 
 **With a second simulated table as the robot:**
 
@@ -166,7 +166,7 @@ moves in step 1 and must then stay still.
    no thing turns grey that both cameras see, no "new?".
 4. **Move one box** 10 cm on the real table and take your hand away. It pulses yellow and stands at the new place. Count the seconds (2 to 8 in
    the runs), and compare the place with the real one.
-5. **Take it away,** then put it back: gone at once with "taken up", back a few seconds later.
+5. **Take it away,** then put it back: gone after a few seconds with "taken up", back a few seconds after you put it down.
 6. **Put something new** on the table: it comes in its own colours. With another thing missing at that moment it may be only "new?".
 7. **Pull one side camera's USB cable** for 10 seconds: the simulation goes on, what only that camera sees turns grey, and it recovers by itself.
    Read `~/isaacsim/scan-host/live.log`.

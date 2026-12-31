@@ -3897,7 +3897,7 @@ about five a second.
 - Each object of the scan is `there`, `moved`, `gone`, `hidden` or `unsure`. It has left its place only when that place is
   measured empty twice in a row. What stands in front of it only hides it.
 - `moved` comes with the new place (`pose`), the error it may have, and `other_poses`: the other ends that fit as well. What
-  can't be decided is `unsure` or `gone`, without a place.
+  can't be decided is `unsure` or `gone`, without a place. (Since 2026-12-31 `gone` waits for the search: ADR 0041, section 10.)
 - What the scan doesn't have is `new`: at once as a rough hull, later as a finished part.
 - Only objects are followed, not the table, walls or cables. The arm's camera is not used.
 - **The worst case is a wrong place, and a `moved` or `gone` of a thing nobody touched.** A refusal costs nothing. So every

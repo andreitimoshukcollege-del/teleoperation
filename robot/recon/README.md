@@ -226,6 +226,11 @@ clock starts anew, and the old times mean nothing.
 - At the end, one line: the number of reports, the time per report and each thing's last state. It exits 1 when there was no
   pair of pictures.
 
+**A thing that left its place** is `unsure` as long as something says that it may only stand elsewhere: new surface that the search
+hasn't looked at twice yet, or the simulation, with `--starts`. It is `gone` once nothing says so any more, at the latest 8 s after it
+left or the simulation last carried it. A new thing that is moved keeps its number: it is `unsure` until something of its shape has come to rest (ADR 0041, section 10;
+docs/recon-live-format.md).
+
 **How fast.** Spike numbers from simulated tables, not in `results/`, so not citable (ADR 0040, amendment 20):
 - about five reports a second;
 - a moved thing is `unsure` until a second look finds the same place: about 0.4 s more (median), at most 2.6 s in the runs

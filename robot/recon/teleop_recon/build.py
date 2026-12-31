@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -1563,6 +1563,8 @@ class Build:
             self._optional("things that touch", self.split_touching, sam)
         with self.T("flush"):
             self._optional("flush stacks", self.split_stacks, sam, True)
+        with self.T("rests"):
+            self._optional("what things stand on", self.put_down, sam)
         for s in self.seeds + [b for b, *_ in self.stacks]:
             s.views = None
         self.drop_legs()
@@ -1754,6 +1756,18 @@ class Build:
                     es[:] = [dict(view=v, mask=m, raw=m, sam_iou=q, ok=True, area=float(m.sum()), sharp=m,
                                   box=sharp._box(np.argwhere(m)[:, ::-1], v["w"], v["h"]))] + \
                         [e for e in es if e["view"] is not v]
+
+    def put_down(self, sam):
+        """A thing that stands beside what it was taken to stand on (rests.beside) gets its lower part back, and outlines that
+        are not cut off at the old level any more; those that told touching things apart stay."""
+        raw = self.raw_points(-rests.LOW_M)
+        moved = rests.beside(self.seeds, raw, log=self.log) if raw is not None else ()
+        if not moved:
+            return
+        told = {k: [e for e in self.masks.pop(k, []) if e.get("sharp") is not None] for k in moved}
+        self._segment(sam, only=moved)
+        for k, es in told.items():
+            self.masks[k] = es + [e for e in self.masks.get(k, []) if not any(e["view"] is o["view"] for o in es)]
 
     def find_low(self, sam):
         """A seed with its masks for every low thing that the height map did not take (low.find), after all the others."""
@@ -2225,6 +2239,8 @@ class Build:
         self.results = {}
         late = []       # (seed, its result so far, silhouettes, depth, a fit worker's future or None): the solids first
         inputs = {s.id: self.fit_inputs(s) for s in self.seeds}
+        for k in rests.levels_down(self.seeds, lambda s: bool(inputs[s.id][1]), log=self.log):
+            inputs[k] = self.fit_inputs(next(s for s in self.seeds if s.id == k))
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
         hulls = {}      # by seed: its hull, likewise
         last = {}       # by seed: (the pieces of its last try there, lasttry.begin)

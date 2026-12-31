@@ -20,9 +20,9 @@ BLUR_PX = 0.9                   # the pictures' own blur
 CONTRAST = 0.03                 # a step of light (of 1) that counts half
 SHARE = 0.5                     # of the blocks have their step on the line, or the colour has not read it
 RIVAL = 0.85                    # a second line nearly as good: the colour does not decide
-AGREE_M = 0.006                 # two cameras' lines further apart than this are not the same line
 BEYOND, ANY_BEYOND = 0.25, 0.5  # of the plane just past a side looks like table: that camera has no say, or there is no side
 APART_M = 0.010                 # two cameras, or a camera's colour and depth, further apart than this: no side; nor one so unsure
+OTHER_M = 0.05                  # ... and this far from a side, along it, the border one camera sees is that same side's
 INSIDE = 0.3                    # ... and this much of it just inside is table: a wall crosses the plane in a thin strip only
 BEND_M = 0.005                  # the middle of a side this far off the line through its ends: it is not straight
 STEP_BEND_M = 0.0025            # ... and a step in the picture this far: it has read more than one line
@@ -37,7 +37,8 @@ MIN_SD_M = 0.0005
 class Side:
     """a, b: its ends (as far as it was seen), out: away from the table; base frame, on the plane, m. seen: [from, to] along
     a to b (m), by: camera -> dict(length m, off m (its own line from this one, at the middle), px (the same in its
-    picture), colour: its picture has the line), sd: how far off the line may be (m, one sigma, at its worse end), bend."""
+    picture), colour: its picture has the line), sd: how far off the line may be (m, one sigma, at its worse end), bend,
+    apart: the most two cameras' own lines differ where both saw it (m; 0: one camera)."""
     a: np.ndarray
     b: np.ndarray
     out: np.ndarray
@@ -45,6 +46,7 @@ class Side:
     by: dict = field(default_factory=dict)
     sd: float = 0.0
     bend: float = 0.0
+    apart: float = 0.0
 
 
 class Eye:
@@ -242,12 +244,15 @@ def find(n, d, eyes, colour=True):
     B = [e.border() for e in E]
     who = np.concatenate([np.full(len(b), i) for i, b in enumerate(B)])
     B = np.concatenate(B)
-    sides = search(E, B, who, colour)
-    # what ends outside a longer side it runs along is a sheet that lies over that side
+    sides = [s for s in search(E, B, who, colour) if not disputed(E, B, who, s, colour)]
+    # what ends outside a longer side it runs along is a sheet that lies over that side; what runs beside one, nearer than two
+    # sides can be, is the same side read a second time
     far = lambda s: sum(b - a for a, b in s.seen)
-    sides = [s for s in sides if not any(far(k) > far(s) and k.out @ s.out > 0.9 and ((s.a + s.b) / 2 - k.a) @ k.out > 3 * NEAR_M for k in sides)]
-    # ... and what runs beside a longer one, nearer than two sides can be, is the same side read a second time
-    sides = [s for s in sides if not any(far(k) > far(s) and k.out @ s.out > 0.9 and abs(((s.a + s.b) / 2 - k.a) @ k.out) <= 3 * NEAR_M for k in sides)]
+
+    def beside(s, k):
+        t = np.sort([(x - k.a) @ (k.b - k.a) for x in (s.a, s.b)]) / np.linalg.norm(k.b - k.a)
+        return min(t[1], np.linalg.norm(k.b - k.a)) > max(t[0], 0)
+    sides = [s for s in sides if not any(far(k) > far(s) and k.out @ s.out > 0.9 and ((s.a + s.b) / 2 - k.a) @ k.out > -3 * NEAR_M and beside(s, k) for k in sides)]
     # sides that meet at a slight turn are the chords of a curve
     def chord(s, k):
         return s is not k and TURN < k.out @ s.out < 1 - 1e-4 and min(np.linalg.norm(x - y) for x in (s.a, s.b) for y in (k.a, k.b)) < ROUND_M
@@ -258,6 +263,31 @@ def find(n, d, eyes, colour=True):
         o = np.array([s.out @ e.u, s.out @ e.v])
         explained |= (np.abs((B[:, :2] - [(s.a - e.o) @ e.u, (s.a - e.o) @ e.v]) @ o) < 2 * NEAR_M) & (B[:, 2:4] @ o > 0)
     return sides, e.at(B[~explained, :2])
+
+
+def disputed(E, B, who, side, colour):
+    """Whether a camera whose depth shows nothing on this side sees the table end along it elsewhere: one of the two places is
+    wrong. Its colour says where it sees that end; without it, its depth as well as it can."""
+    e, L = E[0], np.linalg.norm(side.b - side.a)
+    a, b = (np.array([(x - e.o) @ e.u, (x - e.o) @ e.v]) for x in (side.a, side.b))
+    o, t = np.array([side.out @ e.u, side.out @ e.v]), (b - a) / L
+    s, off = (B[:, :2] - a) @ t, (B[:, :2] - a) @ o
+    k = (np.abs(off) < OTHER_M) & (B[:, 2:4] @ o > FACING) & np.any([(s > p) & (s < q) for p, q in side.seen], 0)
+    for i, x in enumerate(E):
+        m = k & (who == i)
+        long = {c: B[m & (np.abs(off - c) < NEAR_M), 4].sum() for c in np.arange(-16, 17) * NEAR_M / 2}       # m of border there
+        c = max(long, key=long.get)
+        if abs(c) <= APART_M or long[c] < MIN_M or long[0] > min(MIN_M, long[c]) / 2:
+            continue
+        m &= np.abs(off - c) < NEAR_M
+        c, sd = np.average(off[m], weights=B[m, 4]), max(float(np.median(B[m, 5])), 0.002)
+        own = [v for v in stretches(s[m], B[m, 4] / 2) if v[1] - v[0] > 0.02]
+        ln = x.line(a + c * o, b + c * o, o, own, sd) if colour and own else None
+        if ln is not None and abs(ln[3]) <= STEP_BEND_M:
+            c, sd = c + float(np.interp(np.mean([own[0][0], own[-1][1]]), [0, L], ln[0])), 0.0
+        if abs(c) > APART_M + 2 * sd:
+            return True
+    return False
 
 
 def search(E, B, who, colour):
@@ -355,9 +385,9 @@ def settle(E, B, who, q, o, c, colour):
             ln = None
         mid = float(np.mean([own[0][0], own[-1][1]]))
         if ln is None:
-            got.append(dict(i=i, depth=line, ab=line, sd=sds, colour=False, mid=mid, length=length, px=np.nan, bend=float(sag)))
+            got.append(dict(i=i, depth=line, ab=line, sd=sds, colour=False, mid=mid, ends=(own[0][0], own[-1][1]), length=length, px=np.nan, bend=float(sag)))
         else:
-            got.append(dict(i=i, depth=line, ab=ln[0] + off, sd=ln[1], colour=True, mid=mid, length=length, px=ln[2], bend=ln[3]))
+            got.append(dict(i=i, depth=line, ab=ln[0] + off, sd=ln[1], colour=True, mid=mid, ends=(own[0][0], own[-1][1]), length=length, px=ln[2], bend=ln[3]))
     if not got:
         return None
     use = [g for g in got if g["colour"]] or got
@@ -366,11 +396,13 @@ def settle(E, B, who, q, o, c, colour):
     lines = [(g["ab"], g["sd"], g["mid"]) for g in got] + [(g["depth"], g["sd"], g["mid"]) for g in got]
     if any(abs(hold(v, s, L, at)[0] - hold(w, s, L, at)[0]) > APART_M for v, s, at in lines for w, _, _ in lines):
         return None
-    if len(use) == 2 and use[0]["colour"]:
-        g, h = use
-        at = np.clip((g["mid"] + h["mid"]) / 2, 0, L)
-        if abs(hold(g["ab"], g["sd"], L, at)[0] - hold(h["ab"], h["sd"], L, at)[0]) > AGREE_M:       # one of them read another line
-            use = [min(use, key=lambda g: abs(g["ab"].mean() - np.mean([k["ab"].mean() for k in got if k is not g] or [0])))]
+    apart = 0.0
+    if len(got) == 2:                                           # over what both saw, or between the two stretches
+        ends = np.clip([max(g["ends"][0] for g in got), min(g["ends"][1] for g in got)], 0, L)
+        ends = ends if ends[0] < ends[1] else [ends.mean()]
+        apart = float(max(abs(np.interp(t, [0, L], got[0]["ab"] - got[1]["ab"])) for t in ends))
+        if apart > APART_M:
+            return None
     # the joint line: each camera's own at the ends of what it saw, each with its place's error
     A, y, w = [], [], []
     for g in use:
@@ -380,8 +412,7 @@ def settle(E, B, who, q, o, c, colour):
     A, y, w = np.array(A), np.array(y), np.array(w)
     ab = np.linalg.lstsq(A * w[:, None], y * w, rcond=None)[0]
     sd = np.sqrt(np.diag(np.linalg.pinv((A * w[:, None]).T @ (A * w[:, None]))))
-    if len(use) == 2:
-        sd = np.maximum(sd, [abs(use[0]["ab"][k] - use[1]["ab"][k]) / 2 for k in (0, 1)])
+    sd = np.maximum(sd, apart / 2)
     bend = max((g["bend"] for g in use), key=abs)
     if abs(bend) > BEND_M or sd.max() > APART_M:
         return None
@@ -394,4 +425,4 @@ def settle(E, B, who, q, o, c, colour):
     for g in got:
         v = hold(g["ab"], g["sd"], L, g["mid"])[0] - hold(ab, sd, L, g["mid"])[0]
         by[E[g["i"]].name] = dict(length=g["length"], off=float(v), px=float(v * g["px"]), colour=g["colour"])
-    return Side(*x.at(np.stack([a, b])), n3(out), seen, by, float(max(sd.max(), MIN_SD_M)), float(bend))
+    return Side(*x.at(np.stack([a, b])), n3(out), seen, by, float(max(sd.max(), MIN_SD_M)), float(bend), apart)

@@ -40,6 +40,8 @@ PIECE = 0.0003          # a piece that shows less than this (m2) is none
 ASIDE = 0.2             # an outline of which no more than this lies in the one that holds the cluster is something beside it
 HIDDEN, AWAY_M = 0.5, 0.010          # a picture that shows one thing says nothing about a piece of which this share lies,
                                     # in plan, further than this outside what it shows of that thing (a depth's edge is 3-9 mm off)
+EDGE_PX = 4             # a piece that comes this close (depth pixels) to where its picture ends is cut off there: an outline ends a
+                        # few pixels before that
 CLEAR = 0.75            # ... and such a piece is another thing when this share of its border is real: a mallet's head is not
 SEAM_PX = 1.5           # depth pixels beside a border that say nothing about it ...
 NEAR_M, NEAR_PX = 0.010, 4          # ... and two pieces meet where their other points come this close
@@ -63,8 +65,8 @@ BELOW = 0.10            # what shows this share of its outline under the level i
 def eyes(s, cams):
     """What each fixed camera measures around seed s: [dict(v: its picture; per depth point P, px: its pixel there, h: its
     height over the seed's ground, pitch: metres between two of them, area (m2), scale: pixels per metre, on: it lies on s,
-    within: or in a hollow of it, however low; eye, crop)]. cams: [(v, P, px, z, focal length, eye)] of whole pictures
-    (points)."""
+    within: or in a hollow of it, however low; edge: its picture ends there; eye, crop)]. cams: [(v, P, px, z, focal length, eye)]
+    of whole pictures (points)."""
     out, hole = [], copy.copy(s)
     hole.cells = (ndimage.binary_fill_holes(s.cells[0]) & ~s.cells[0], s.cells[1])
     for v, P, px, z, f, eye in cams:
@@ -74,8 +76,10 @@ def eyes(s, cams):
             continue
         crop = sharp.crop_box(np.percentile(px[on], (1, 99), 0).ravel(), v["w"], v["h"])
         i = ((px > crop[:2]) & (px < np.array(crop[2:]) - 1)).all(1)
-        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], within=on[i] | hole.footprint_fn(0)(P[i]), pitch=z[i] / f,
-                        area=(z[i] / f) ** 2, scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
+        q, seen = np.rint(px[i]).astype(int), np.pad(np.asarray(v["near"]["valid"], np.uint8), 1)
+        edge = cv2.distanceTransform(seen, cv2.DIST_L2, 5)[q[:, 1] + 1, q[:, 0] + 1] < EDGE_PX * v["K"][0, 0] / f
+        out.append(dict(v=v, P=P[i], px=px[i], h=h[i], on=on[i], edge=edge, within=on[i] | hole.footprint_fn(0)(P[i]),
+                        pitch=z[i] / f, area=(z[i] / f) ** 2, scale=v["K"][0, 0] / z[i], eye=eye, crop=crop))
     return out
 
 
@@ -187,8 +191,7 @@ def heard(views, plan):
         if e["held"] is not None:
             told |= np.isin(lab, held_by(e["held"], lab, e["area"]))
         for o in () if e["one"] else [o for o in views if o is not e and o["held"] is not None]:
-            hull = cv2.convexHull((o["P"][o["held"]] @ plan).astype(np.float32))
-            away = np.array([cv2.pointPolygonTest(hull, p, True) for p in (e["P"] @ plan).tolist()]) < -AWAY_M
+            away = ~near_hull(o["P"][o["held"]] @ plan, e["P"] @ plan)
             share = {k: away[lab == k].mean() for k in np.unique(lab[lab >= 0])}
             seen = np.isin(lab, [k for k, a in share.items() if a < max(HIDDEN, 1e-6 + min(share.values()))])
             for k in np.unique(lab[(lab >= 0) & ~seen]) if o["one"] else ():
@@ -198,6 +201,12 @@ def heard(views, plan):
             lab[seen], told = lab[seen].min(initial=len(e["found"])), told | seen
         out.append(judged(dict(e, lab=lab, told=[int(k) for k in np.unique(lab[told & (lab >= 0)])]), np.cross(*plan.T)))
     return out if any(len(np.unique(e["lab"][e["lab"] >= 0])) > 1 for e in out) else []
+
+
+def near_hull(A, B):
+    """Which of the points B (n, 2) lie in the hull of the points A, or no further than AWAY_M outside it."""
+    hull = cv2.convexHull(A.astype(np.float32))
+    return np.array([cv2.pointPolygonTest(hull, p, True) for p in B.tolist()]) >= -AWAY_M
 
 
 def held_by(held, lab, area):
@@ -352,7 +361,8 @@ def things(views, plan):
     What one outline held (told, heard()'s) is one thing whatever the borders say. Pieces of one picture are one thing over a
     border that is none, the longest first. Pieces of two pictures are one where both see one surface, or where they lie in
     one core. What is left only one camera sees: it is one with another whose top lies at the same height, when nothing low
-    shows between them. Never two that a real border parts, or whose tops lie at two heights."""
+    shows between them. A piece that its picture's end cuts off shows no outline of a thing, only where one goes on: it is one
+    with what another picture shows at its place. Never two that a real border parts, or whose tops lie at two heights."""
     top = {(v, k): t for v, w in enumerate(views) for k, t in w["top"].items()}
     group = {(v, int(k)): {(v, int(k))} for v, w in enumerate(views) for k in np.unique(w["lab"][w["lab"] >= 0])}
 
@@ -391,6 +401,15 @@ def things(views, plan):
     for (x, i), (y, j) in ((a, b) for n, a in enumerate(core) for b in core[:n]):
         if i == j:
             join(x, y)
+    gs, lab = labels()
+    for g in gs:
+        if all((views[v].get("edge", False) & (views[v]["lab"] == k)).any() for v, k in g):
+            Q = np.concatenate([views[v]["P"][views[v]["lab"] == k] for v, k in g]) @ plan
+            at = [(near_hull(w["P"][l == n] @ plan, Q).mean(), min(o)) for n, o in enumerate(gs) if o is not g
+                  for v, (w, l) in enumerate(zip(views, lab)) if v not in {x[0] for x in g} and (l == n).any()]
+            for share, o in sorted(at, reverse=True):
+                if share > HIDDEN and join(min(g), o):
+                    break
     P, h = (np.concatenate([w[k] for w in views]) for k in ("P", "h"))
     more = True
     while more:

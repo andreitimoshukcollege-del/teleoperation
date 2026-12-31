@@ -20,7 +20,8 @@ OFF_M = 0.005           # the thing's middle lies this far outside the top ...
 OVER = 1 / 3            # ... with no more than this share of the thing over it
 LOWER = 10              # and so many depth points under it, or within a cell of it, lie lower than the level: no base there
 BAND_M, STEP_M = 0.004, 0.005       # a base's upright side is a line in plan, so wide; looked at in steps so long
-STRIP_M = 0.004         # less height than this between SIDE_M and FLAT_M shows too little of a side to follow it
+STRIP_M = 0.0052        # less height than this between SIDE_M and FLAT_M shows too little of a side to follow it (a level measures
+                        # 1 to 2 mm high: at 4 mm, things flush with a base of 13 mm were taken for things beside it)
 SIDE, GOES_ON = 6, 4    # so many steps of it beside the thing, and so many under the thing: it stands on that base
 
 

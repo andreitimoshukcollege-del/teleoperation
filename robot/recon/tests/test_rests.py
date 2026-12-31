@@ -19,10 +19,10 @@ def table(P):
     return np.concatenate([P, T[(T[:, 0] < P[:, 0].min()) | (T[:, 0] > P[:, 0].max()) | (T[:, 1] < P[:, 1].min()) | (T[:, 1] > P[:, 1].max())]])
 
 
-def two(x0, low=True):
-    """A board 20 x 20 cm and 15 mm high and a tin of 6 cm from x0 on, 10 cm high: (seeds, depth points)."""
-    board, tin = _box_surface(0.10, 0.30, -0.10, 0.10, 0, 0.015), _box_surface(x0, x0 + 0.06, -0.03, 0.03, 0 if low else 0.015, 0.10)
-    P = np.concatenate([_drop_covered(board, x0, x0 + 0.06, -0.03, 0.03, 0.015), tin])
+def two(x0, low=True, h=0.02):
+    """A board 20 x 20 cm and h high and a tin of 6 cm from x0 on, 10 cm high: (seeds, depth points)."""
+    board, tin = _box_surface(0.10, 0.30, -0.10, 0.10, 0, h), _box_surface(x0, x0 + 0.06, -0.03, 0.03, 0 if low else h, 0.10)
+    P = np.concatenate([_drop_covered(board, x0, x0 + 0.06, -0.03, 0.03, h), tin])
     seeds = ob.clusters(P, PLANE, None, 0.5, log=lambda *a: None)
     assert [(s.level, s.platform) for s in seeds] == [(0, True), (1, False)] and seeds[1].on is seeds[0]
     return seeds, table(P)
@@ -69,6 +69,14 @@ def test_a_thing_on_a_kept_part_stays_on_it(monkeypatch):
     assert rests.beside([s], P) == set() and s.on is part and part.platform
     del part.name                           # as a thing of this scan it would be beside it
     assert rests.beside([s], P) == {s.id}
+
+
+@pytest.mark.parametrize("h, down", [(0.0145, False), (0.016, True)])
+def test_a_board_too_low_to_show_its_side_keeps_what_is_beside_it(h, down):
+    """Under the least height a thing over the board's edge and one beside it look the same: nothing is moved."""
+    (board, tin), raw = two(0.303, h=h)
+    assert abs(tin.plane[1] + h) < 0.0005 and tin.plane[1] < -0.0142         # the level alone decides, and 14 mm was too low
+    assert rests.beside([board, tin], raw) == ({tin.id} if down else set()) and (tin.on is board) != down
 
 
 def test_nothing_seen_under_the_level_changes_nothing():

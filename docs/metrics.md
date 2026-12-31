@@ -769,6 +769,9 @@ true plane, seen from above, after the common move.
   for information. The robot is not in the truth: a place that it hides is still called seen.
 - **A side counts** when at least 300 mm of it are seen. It is **right** when every seen place is within 3 mm; `near` is the share
   that is. Both, the percentiles and the extremes are over the seen places only.
+- `said`: how many of the seen places lie nearest to a piece of the border that the scan itself calls `found`, `measured` or
+  `not_seen` (`outline` in the part's description), however far that piece is; `nothing` when the scan describes no border. It changes
+  no other figure: whoever counts sides decides what a side is worth that the scan calls not seen.
 - Near a corner a wrong neighbouring side shows as well: a table turned by 2 degrees is 32 mm short 12 mm from its corner.
 - A place's error is exact to 0.1 mm. Areas are counted in squares of 0.5 mm.
 

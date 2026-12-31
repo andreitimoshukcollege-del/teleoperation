@@ -531,6 +531,7 @@ class Build:
         self.T = Timer(log)
         self.scores = {}
         self.registration = {}
+        self.still_depth = {}               # static_cloud()'s, emptied by register(); calibrate's comparison asks without a fit
         self.pair_dir = pair_dir            # where the first build with a calibration leaves its pair result for the later
         if debug_dir:
             os.makedirs(debug_dir, exist_ok=True)

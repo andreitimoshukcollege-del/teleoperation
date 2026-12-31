@@ -4185,23 +4185,19 @@ changes no shape, so it changes nothing here:
 
 | Simulated tables | things | before | items 1 to 3 | items 1 to 4 | all five | and the two rules |
 |---|---|---|---|---|---|---|
-| a fourth ten, unseen for everything here | {{THINGS}} | {{MAIN_RIGHT}} | not counted | not counted | not counted | {{PKG_RIGHT}} |
+| a fourth ten, unseen for everything here | 68 | 26 | not counted | not counted | not counted | 29 |
 | a third ten, unseen for all five | 65 | 24 | not counted | not counted | 26 | 29 |
 | ten more, unseen for items 1 to 3 | 73 | 26 | 28 | not counted | not counted | 28 |
 | ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 | 24 | 24 |
 | the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 | 138 | 139 |
 
-- **The fourth ten, counted once with everything:** {{WON}} things won and {{LOST}} lost. Parts that hang: {{MAIN_HANG}} before,
-  {{PKG_HANG}} after. Things missing or joined together: {{MAIN_GONE}} before, {{PKG_GONE}} after.
-
-OPEN: (if PKG_RIGHT is above MAIN_RIGHT) It is the only ten counted with everything, and more things are right there than before.
-OPEN: (if not) It is the only ten counted with everything, and no more things are right there than before.
-
-- **Only the first count of a group that was still unseen says what a new table can expect.** Over the four groups of ten these
-  first counts add up to {{UNSEEN_BEFORE}} right things before and {{UNSEEN_AFTER}} after, of {{UNSEEN_THINGS}}. In the first three
-  the repairs gained far less than on the tables they were made on: 70 to 74 of 207, against 118 to 138 of 265. Item 4 was built
-  on half of the tables in the last two rows, and item 5 on two of the first unseen ten. In that ten, things wrongly joined with
-  another went from 4 to 2.
+- **On new tables the gain is small.** Only the first count of a group that was still unseen says what to expect there. Over the
+  four groups of ten these first counts add up to 96 right things before and 103 after, of 275. On the tables the repairs were made
+  on it was 118 before and 138 after, of 265. Item 4 was built on half of the tables in the last two rows, and item 5 on two of the
+  first unseen ten. In that ten, things wrongly joined with another went from 4 to 2.
+- **The fourth ten, the only one counted once with everything, won 3 things and lost none.** They are two screwdrivers that had no
+  blade (91 and 108 mm too short) and a roll of tape. Parts that hang went from 5 to 4. Three things are missing as before, none is
+  joined to another, and nothing false is new.
 - **The third ten, counted once with all five items, won 5 things and lost 3,** and 7 parts hung instead of 6. All three losses
   were on one table. A notebook was lost to the strip of a bowl's rim (item 2). With the same wrong cut two parts tipped, and a
   near tie between two shapes of a small bin (their losses 0.5 % apart) went the wrong way. A cloth was lost to the front of the
@@ -4214,10 +4210,10 @@ OPEN: (if not) It is the only ten counted with everything, and no more things ar
   left, and no table has more of them than before.
 - In the lab's five recordings (three days, two of them re-scans) all shapes, sizes and places come out as before, to the last
   digit, with everything here. Only the table's paint differs (item 10). So for shapes the repairs neither help nor harm there.
-- Build time, alone on an RTX 5090: the full scan of 2026-12-20 takes {{T_PKG}} s with everything ({{T_MAIN}} s before). With items
-  1 to 4 its re-scan took 25.1 s (25.1 s before), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of the five. On 23
-  simulated tables with more things on them the changed steps of items 1 to 4 take 2 s more in the middle and 18 s at most, in
-  builds of about 180 s beside other runs.
+- Build time, alone on an RTX 5090: the full scan of 2026-12-20 takes 45.7 s with everything (46.3 s before, the mean of two runs
+  each). With items 1 to 4 its re-scan took 25.1 s (25.1 s before), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of
+  the five. On 23 simulated tables with more things on them the changed steps of items 1 to 4 take 2 s more in the middle and 18 s
+  at most, in builds of about 180 s beside other runs.
 - Beside the items: a full graphics card is now also known by the text that PyTorch leaves when the driver's files are newer than
   the loaded driver (`device.py`). It wasn't, and such a scan came out without any cable. Now the cables are asked for again after
   the fits, or the build ends without a scan and says why.

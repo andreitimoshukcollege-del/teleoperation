@@ -18,6 +18,8 @@ import io
 import json
 import os
 import struct
+import time
+from datetime import datetime, timedelta
 
 import numpy as np
 
@@ -52,13 +54,17 @@ def encode(picture, tables=None) -> bytes:
 
 
 class Writer:
-    def __init__(self, folder, rig, timeline, errors, femto_mode="nfov_unbinned", sweep="real-20261220", root=None, only=None):
-        """only: the recordings to write, without the takes; calib.json tells of all cameras all the same."""
+    def __init__(self, folder, rig, timeline, errors, femto_mode="nfov_unbinned", sweep="real-20261220", root=None, only=None, made=None):
+        """only: the recordings to write, without the takes; calib.json tells of all cameras all the same.
+        made: when the recording is made (Unix seconds, default now): its newest picture is dated so, not by the real sweep's day."""
         self.whole, timeline = timeline, {k: s for k, s in timeline.items() if only is None or k[0] in only}
         self.folder, self.rig, self.timeline, self.errors, self.mode = folder, rig, timeline, errors, femto_mode
         self.names, self.root, self.numbers = SWEEPS[sweep], root or os.environ["DATA"], numbers()
         self.recordings, self.takes, self.only = [r for r in recordings(sweep) if only is None or r in only], takes(sweep), only
         self.take = os.path.join("takes", self.takes["sweep"][0])
+        newest = max(int(s.stamps["host_realtime_ns"].max()) for s in self.whole.values() if "host_realtime_ns" in s.stamps)
+        self.later_s = int(time.time() if made is None else made) - -(-newest // 10**9)    # whole seconds: every clock keeps its fraction
+        self.started = (datetime.fromisoformat(self.names["started"].replace("Z", "+00:00")) + timedelta(seconds=self.later_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for r, cam in timeline:
             os.makedirs(os.path.dirname(os.path.join(folder, self._path(r, cam, 0))), exist_ok=True)
 
@@ -115,6 +121,12 @@ class Writer:
         total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(self.folder) for f in fs)
         return {"pictures": sum(map(len, sizes.values())), "bytes": total}
 
+    def _stamps(self, s):
+        """A stream's rows of STAMPS, dated ``made``. The scan takes a camera's clock less (realtime - monotonic), so all clocks but the
+        monotonic one, which the joint log shares, move together. A clock that stands at 0 isn't there."""
+        ticks = {"host_mono_ns": 0, "host_realtime_ns": 10**9}
+        return zip(*((s.stamps[c] + (s.stamps[c] != 0) * self.later_s * ticks.get(c, 10**6)).tolist() for c in STAMPS))
+
     def _recording(self, r, sizes) -> None:
         folder = os.path.join(self.folder, "rec", self.names[r])
         for (rec, cam), s in self.timeline.items():
@@ -125,14 +137,14 @@ class Writer:
             with open(os.path.join(d, f"index_{stream}.csv"), "w", encoding="utf-8", newline="") as f:
                 out = csv.writer(f, lineterminator="\n")
                 out.writerow(["seq", "sdk_index", *STAMPS, "bytes", "file", "note"])
-                for k, stamps in enumerate(zip(*(s.stamps[c].tolist() for c in STAMPS))):
+                for k, stamps in enumerate(self._stamps(s)):
                     size = w * h * 2 if stream == "depth" else sizes[r, cam][k]
                     out.writerow([k, k, *stamps, size, f"{stream}/{k:06d}.{'png' if stream == 'depth' else 'jpg'}", ""])
             if stream == "depth" and os.path.isdir(os.path.join(d, "ir")):
                 with open(os.path.join(d, "index_ir.csv"), "w", encoding="utf-8", newline="") as f:
                     out = csv.writer(f, lineterminator="\n")
                     out.writerow(["seq", "sdk_index", *STAMPS, "bytes", "file", "note"])
-                    for k, stamps in enumerate(zip(*(s.stamps[c].tolist() for c in STAMPS))):
+                    for k, stamps in enumerate(self._stamps(s)):
                         there = os.path.exists(os.path.join(d, "ir", f"{k:06d}.png"))
                         out.writerow([k, k, *stamps, w * h * 2, f"ir/{k:06d}.png" if there else "", "" if there else "ir-every"])
         for body in ("left", "right", "arm"):
@@ -162,7 +174,7 @@ class Writer:
         with open(os.path.join(src, "robot-profile.json"), "rb") as f, open(os.path.join(dst, "robot-profile.json"), "wb") as out:
             out.write(f.read())
         _json(os.path.join(dst, "session.json"), {"format": "jetrover-session", "version": 1, "id": name, "source": "robot", "label": "scenario-recon-scan",
-                                                  "startedUtc": self.names["started"], "notes": "simulated recording: the joint log of a real take, made-up pictures"})
+                                                  "startedUtc": self.started, "notes": "simulated recording: the joint log of a real take, made-up pictures"})
 
     def _frames(self, sizes) -> None:
         """The arm's colour pictures joined to CameraHost's file; nothing where they stand in front/."""
@@ -217,7 +229,7 @@ class Writer:
                              "T_color_depth": (arm if arm and body == "arm" else n)["T_color_depth"], "checks": checks, "fit": {"method": "simulated"}}
         with open(URDF, "rb") as f:
             urdf = hashlib.sha256(f.read()).hexdigest()
-        return {"format": "teleop-recon-calib", "version": 1, "created_utc": self.names["started"], "robot": "jetrover", "urdf_sha256": urdf,
+        return {"format": "teleop-recon-calib", "version": 1, "created_utc": self.started, "robot": "jetrover", "urdf_sha256": urdf,
                 "joint_offsets_deg": {str(m): x for m, x in zip(MOTORS, offsets)}, "cameras": cameras, "source": {"simulated": True}, "pass": True}
 
     def _truth(self) -> None:

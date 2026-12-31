@@ -56,13 +56,14 @@ def encode(picture, tables=None) -> bytes:
 class Writer:
     def __init__(self, folder, rig, timeline, errors, femto_mode="nfov_unbinned", sweep="real-20261220", root=None, only=None, made=None):
         """only: the recordings to write, without the takes; calib.json tells of all cameras all the same.
-        made: when the recording is made (Unix seconds, default now): its newest picture is dated so, not by the real sweep's day."""
+        made: when the recording is made (Unix seconds, default now): its newest picture is dated so, not by the real sweep's day
+        (the calibration keeps that day: a table recorded again has the same one)."""
         self.whole, timeline = timeline, {k: s for k, s in timeline.items() if only is None or k[0] in only}
         self.folder, self.rig, self.timeline, self.errors, self.mode = folder, rig, timeline, errors, femto_mode
         self.names, self.root, self.numbers = SWEEPS[sweep], root or os.environ["DATA"], numbers()
         self.recordings, self.takes, self.only = [r for r in recordings(sweep) if only is None or r in only], takes(sweep), only
         self.take = os.path.join("takes", self.takes["sweep"][0])
-        newest = max(int(s.stamps["host_realtime_ns"].max()) for s in self.whole.values() if "host_realtime_ns" in s.stamps)
+        newest = max(int(s.stamps["host_realtime_ns"].max()) for s in timeline.values() if "host_realtime_ns" in s.stamps)
         self.later_s = int(time.time() if made is None else made) - -(-newest // 10**9)    # whole seconds: every clock keeps its fraction
         self.started = (datetime.fromisoformat(self.names["started"].replace("Z", "+00:00")) + timedelta(seconds=self.later_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for r, cam in timeline:
@@ -229,7 +230,7 @@ class Writer:
                              "T_color_depth": (arm if arm and body == "arm" else n)["T_color_depth"], "checks": checks, "fit": {"method": "simulated"}}
         with open(URDF, "rb") as f:
             urdf = hashlib.sha256(f.read()).hexdigest()
-        return {"format": "teleop-recon-calib", "version": 1, "created_utc": self.started, "robot": "jetrover", "urdf_sha256": urdf,
+        return {"format": "teleop-recon-calib", "version": 1, "created_utc": self.names["started"], "robot": "jetrover", "urdf_sha256": urdf,
                 "joint_offsets_deg": {str(m): x for m, x in zip(MOTORS, offsets)}, "cameras": cameras, "source": {"simulated": True}, "pass": True}
 
     def _truth(self) -> None:

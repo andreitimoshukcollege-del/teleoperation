@@ -2191,6 +2191,7 @@ Recordings only; nothing ran on the robot or the headset. Spike numbers, not in 
   near the objects on 2026-12-20: 70 → 3 mm². Specks further away stay (236 mm²).
 - **White tape stays white.** The rule that makes the table matte had greyed it. Brightness of 255, on 2026-12-20, 12-15
   and 12-03: 111 → 239, 146 → 236 and 172 → 236 (in the pictures 234, 225 and 245). Very small or soft marks stay grey.
+  (Since amendment 22, item 10, the table's detail is taken picture by picture and stays down to 2 %.)
 - **No step where two cameras' paint meets (`level_seams`).** The step is measured where both see the surface and faded
   out over 15 mm. It does nothing where they share no texel or differ by more than a quarter of the full scale. Steps,
   of 255: cardboard box 14.7 → 1.8, teal box 18.8 → 2.9, T 19 → 6.
@@ -4236,8 +4237,8 @@ than 15 mm further above everything known there than it stood in the scan.
 walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box, one beside a low base (item 4) or on something
 wrongly taken for a platform, a flush pile that both pictures show as one, a foot plate without any depth, a ball whose fitted
 shape is nearly as good as the body.
-The table itself: the scan's goes past the true edge, on fifteen known simulated tables by 7 to 40 mm, about 20 in the middle, and
-near the arm it can also end too early. On a plain dark table item 10's paint can show dark patches on that rim. A separate job.
+The table itself: the scan's goes past the true edge, on fifteen known simulated tables by 7 to 40 mm (median about 20), and near
+the arm it can also end too early. On a plain dark table item 10's paint can show dark patches on that rim. That is a separate job.
 
 **10. The table's paint (`support_detail` and `matte_support` in `texture.py`).** The table is painted in its median colour, plus
 the detail that stands out from it. That detail was taken from the blend of all pictures, against the blend's own median. Where one

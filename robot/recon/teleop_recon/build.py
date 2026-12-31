@@ -78,6 +78,9 @@ PAIR_MOVED_DEG, PAIR_MOVED_MM = 2.0, 25.0   # a re-scan warns when a camera move
 PAIR_OUTLINE_FRAMES = 3    # frames per fixed camera and recording that check the arm's outline after a correction
 ARM_PAIR_DEG, ARM_PAIR_M = 0.75, 0.004     # how wrong the pair is when the arm camera's pictures tell it: the median of 24 made-up tables with known places (pair_by_arm)
 PAIR_OUTLINE_PX = 4.3      # ... and the limit that warns
+PAIR_KEPT = "the fixed cameras' poses were not corrected against each other"
+PAIR_OFF = "the arm's outline is off after the correction"
+ARM_UNUSED = "the arm camera's depth was not used"
 REG_FRAMES = 16            # register: depth frames per recording in a fixed camera's static median
 REG_RANGE_M = 2.5          # ... and its points up to this far from the camera
 WEIGHT_MIN = 3.0           # mesh where the fused weight reaches this (about three good observations)
@@ -625,7 +628,7 @@ class Build:
         self.log(f"  pair {' and '.join(fixed)}: {r['status']}{', half each' if r['applied'] else ', poses kept'} "
                  f"({r['why']})" + ("; as the first build with this calibration found it" if known else ""))
         if not r["applied"]:
-            self.calib_notes.append(f"the fixed cameras' poses were not corrected against each other: {r['status']}, "
+            self.calib_notes.append(f"{PAIR_KEPT}: {r['status']}, "
                                     f"{r['why']}")
         self.apply_registration(self.registration)
         if known:
@@ -694,7 +697,7 @@ class Build:
             return out
         self.log(f"  pair: arm outline {out} px")
         if any(p is not None and p > PAIR_OUTLINE_PX for p in out.values()):
-            self.warn("pair", f"the arm's outline is off after the correction ({out} px, limit {PAIR_OUTLINE_PX})")
+            self.warn("pair", f"{PAIR_OFF} ({out} px, limit {PAIR_OUTLINE_PX})")
         return out
 
     def measure_pair(self, fixed, frames=PAIR_FRAMES, **kw):
@@ -788,6 +791,7 @@ class Build:
         self.registration = {k: v for k, v in self.registration.items() if k == "pair"}
         self.tables = []            # the cameras' own tables where two stand too far apart to be brought together (objects())
         self.still_depth = {}       # static_cloud()'s: fixed camera id -> (PinView, median depth) where it stood then
+        self.stood = self.depth_poses()     # where pair() left the depth streams (pair_again)
         ref = rg.reference(self.rig.cameras)
         fixed = sorted({cf.cam.id for cf in self.frames if cf.fixed and len(cf.depth_t)})
         if ref is None or ref not in fixed or len(fixed) < 2:
@@ -837,11 +841,39 @@ class Build:
             if ok:
                 self.apply_registration({c: self.registration[c] for c in (cid, ref) if c in self.registration})
 
-    def pair_by_arm(self, ref, cid):
+    def pair_contradicted(self):
+        """Whether pair() answered, and the arm camera's depth was then left out because the two fixed cameras contradict each
+        other as seen from the arm. A scan without that depth finds a contradiction only in arm_fix(), and nothing is asked."""
+        r = self.scores.get("arm_depth", {})
+        return r.get("state") == "left out" and r.get("fixed_apart_mm", 0) > 1000 * armplace.APART_M \
+            and self.arm_pictures is not None and self.registration.get("pair", {}).get("status", "refused") != "refused"
+
+    def pair_again(self):
+        """Ask the arm camera's pictures after all (pair_by_arm), with the depth streams where pair() left them and not where
+        register() put them. True: the cameras stand elsewhere now, and what was made since pair() has to be made
+        again. False: nothing has changed."""
+        now, cams = self.depth_poses(), self.rig.cameras
+        for c, T in self.stood.items():
+            cams[c].T_base_depth_ = T
+        ref = rg.reference(cams)
+        self.pair_by_arm(ref, next(c for c in self.registration["pair"]["cameras"] if c != ref), self.scores["arm_depth"]["fixed_apart_mm"])
+        if self.registration["pair"].get("by_arm"):
+            self.calib_notes = [n for n in self.calib_notes if not n.startswith(ARM_UNUSED)]
+            return True
+        for c, T in now.items():
+            cams[c].T_base_depth_ = T
+        return False
+
+    def depth_poses(self):
+        return {c: k.T_base_depth_ for c, k in self.rig.cameras.items() if k.fixed}
+
+    def pair_by_arm(self, ref, cid, far=None):
         """Where the two fixed cameras' own pictures told nothing (pair() refused): the arm camera's slow pictures share points with
         both, and how far the two are apart is asked for in one solve with where each of those was taken (armplace.line_up,
         free); then the depth clouds, good at a table's tilt and height, lay those on each other. Applied like pair_by_clouds
-        when it asks for more than twice its own error, and kept for the re-scans, which have no such pictures; otherwise, and whenever it can't tell, all stays as it was."""
+        when it asks for more than twice its own error, and kept for the re-scans, which have no such pictures; otherwise, and whenever it can't tell, all stays as it was.
+        far: where they did tell something, how far apart (mm) the two then put the same things as seen from the arm
+        (pair_contradicted()); by the answer it must be no contradiction any more, and less than half as much."""
         def ask():
             if self.arm_pictures is None:
                 return "no pictures of the arm camera"
@@ -862,19 +894,41 @@ class Build:
             ang, _ = rg.describe(T)
             at = float(np.linalg.norm(T[:3, :3] @ pivot + T[:3, 3] - pivot))
             asks = f"the arm camera's pictures ask for {ang:.2f} deg, {at * 1000:.1f} mm"
-            if ang > pr.MAX_ROT_DEG or at > pr.MAX_SHIFT_M:
+            moves = dict(zip((ref, cid), pr.split(T, 0.5, pivot)))
+            W = self.pair_way(ref, cid, moves)[1]
+            if rg.describe(W)[0] > pr.MAX_ROT_DEG or np.linalg.norm(W[:3, :3] @ pivot + W[:3, 3] - pivot) > pr.MAX_SHIFT_M:
                 return f"{asks}, more than a calibration is ever off"
             if ang < 2 * ARM_PAIR_DEG and at < 2 * ARM_PAIR_M:
                 return f"{asks}, no more than twice their own error"
-            was, now = (self.pair_outline([ref, cid], M) or {} for M in ({}, dict(zip((ref, cid), pr.split(T, 0.5, pivot)))))
+            was, now = (self.pair_outline([ref, cid], M) or {} for M in ({}, moves))
             if any(px and px > max(PAIR_OUTLINE_PX, was.get(c) or 0) for c, px in now.items()):     # a witness of its own
                 return f"{asks}, but the arm's outline gets worse by it ({was} -> {now} px)"
+            if far is not None:
+                new, why = self.pair_apart(rg.support_plane(np.concatenate([P[c] @ M[:3, :3].T + M[:3, 3] for c, M in moves.items()]))[:2], moves)
+                if new is None or new > min(1000 * armplace.APART_M, far / 2):
+                    return f"{asks}, but the two still contradict each other then ({far:.0f} mm -> {why or f'{new:.0f} mm'})"
+                asks = f"seen from the arm, the two put the same things {far:.0f} mm apart, and {new:.0f} mm once moved: {asks}"
             self.pair_whole(ref, cid, T, pivot, "the arm camera's pictures and the depth clouds' support plane, half each", asks)
             self.registration["pair"]["by_arm"] = True
             self.keep_pair(self.registration["pair"])
         why = optional("pair by the arm camera", ask, lambda: None, self.warn)
         if why:
             self.log(f"  pair {ref} and {cid}: the arm camera's pictures change nothing ({why})")
+
+    def pair_apart(self, plane, moved):
+        """(how far apart the two fixed cameras would put the same things as seen from the arm, mm, or None; why it can't be told)
+        if they were moved so (pair_outline)."""
+        line = armplace.line_up(plane, self.arm_pictures, self.arm_plates(plane, self.still_depth, moved))
+        s = line["scores"]
+        if min((s.get("tied_to") or {None: 0}).values()) < armplace.LEAST:      # one alone agrees with itself
+            return None, line["why"] or f"a fixed camera shares too few points with the arm camera's pictures: {s.get('tied_to')}"
+        return s["fixed_apart_mm"], None
+
+    def pair_way(self, ref, cid, moves):
+        """({camera id: its whole way from the calibration's place when it is now moved by moves}, the correction of cid they make)."""
+        had = self.registration["pair"]["moves"]
+        way = {c: M @ np.asarray(had.get(c, np.eye(4)), float) for c, M in moves.items()}
+        return way, inv(way[ref]) @ way[cid]
 
     def pair_by_clouds(self, ref, cid, T, pivot):
         """The last way to how far the two fixed cameras are apart, where their pictures told nothing (pair() refused): the
@@ -888,16 +942,22 @@ class Build:
                         f"the depth clouds ask for {ang:.2f} deg, {sh * 1000:.1f} mm, too much for the depth alone")
 
     def pair_whole(self, ref, cid, T, pivot, method, asks):
-        """Both cameras moved whole by T (of cid), half each, after pair() refused."""
-        (ang, sh), r = rg.describe(T), self.registration["pair"]
-        why = f"{asks}; elsewhere {r['why']}"
-        r.update(applied=True, status="corrected", method=method, why=why,
-                 moves={c: M.round(8).tolist() for c, M in zip((ref, cid), pr.split(T, 0.5, pivot))},
+        """Both cameras moved whole by T (of cid), half each, from where they stand after pair(). The record holds the whole
+        way from the calibration's places: what pair() had moved them by is in it, and is not applied a second time."""
+        r, had = self.registration["pair"], self.registration["pair"]["moves"]
+        way, W = self.pair_way(ref, cid, dict(zip((ref, cid), pr.split(T, 0.5, pivot))))
+        way = {c: M.round(8) for c, M in way.items()}
+        (ang, sh), why, again = rg.describe(W), f"{asks}; elsewhere {r['why']}", "again" if had else "after all"
+        if r["status"] != "refused":        # what was said of the places before is no longer so
+            self.calib_notes = [n for n in self.calib_notes if not n.startswith(PAIR_KEPT)]
+            self.warnings = [w for w in self.warnings if not w.startswith(f"[pair] {PAIR_OFF}")]
+        rest = {c: (M @ np.linalg.inv(np.asarray(had.get(c, np.eye(4)), float))).tolist() for c, M in way.items()}
+        self.apply_registration({"pair": dict(applied=True, moves=rest)})
+        r.update(applied=True, status="corrected", method=method, why=why, moves={c: M.tolist() for c, M in way.items()},
                  pivot=np.asarray(pivot, float).tolist(), rotation_deg=round(ang, 3), shift_mm=round(sh * 1000, 2))
         self.scores["pair"].update(status=r["status"], why=why)
         self.calib_notes.append(f"both fixed cameras were moved, half each: {why}")
-        self.log(f"  pair {ref} and {cid}: corrected after all, half each ({why})")
-        self.apply_registration({"pair": r})
+        self.log(f"  pair {ref} and {cid}: corrected {again}, half each ({why})")
         r["arm_outline_px"] = self.pair_outline(r["cameras"])
 
     def apply_registration(self, reg):
@@ -1067,7 +1127,7 @@ class Build:
             self.tsdf.tsdf, self.tsdf.w = was
             self.arm_line = self.arm_kept = None
             self.scores["arm_depth"] = dict(state="left out", why="the step failed")
-            self.calib_notes.append("the arm camera's depth was not used: the step failed")
+            self.calib_notes.append(f"{ARM_UNUSED}: the step failed")
             self.fuse_stats.update({cf.name: dict(frames=len(cf.depth_t), arm_depth="left out") for cf in self.arm_later})
         optional("arm depth", self.join_arm_depth, undo, self.warn)
 
@@ -1117,7 +1177,7 @@ class Build:
                          checked=checked, lens=line["lens"])
         else:
             s["why"] = line["why"]
-            self.calib_notes.append(f"the arm camera's depth was not used: {s['why']}")
+            self.calib_notes.append(f"{ARM_UNUSED}: {s['why']}")
         for cf in cfs:
             self.fuse_stats[cf.name] = dict(frames=len(cf.depth_t), arm_depth=s["state"])
         self.log(f"  arm depth: {s['state']}" + (f" ({s['why']})" if "why" in s else "") + "; " +
@@ -1318,15 +1378,23 @@ class Build:
         return ~m & k["cf"].crect.inside
 
     # ------------------------------------------------------------------------------------------------------ arm fix
-    def arm_plates(self, plane, depth=None):
-        """The fixed cameras' pictures over their own (median) depth, of the table (n, d) and what stands on it (armfix.Plate)."""
+    def arm_plates(self, plane, depth=None, moved=None):
+        """The fixed cameras' pictures over their own (median) depth, of the table (n, d) and what stands on it (armfix.Plate).
+        moved {camera id: T (base -> base)}: as if they were moved so."""
         (n, d), depth = plane, depth or self.median_depth
 
         def inside(P):
             h = P @ n + d
             return (P[:, 0] >= BOX_X[0]) & (P[:, 0] <= BOX_X[1]) & (P[:, 1] >= BOX_Y[0]) & (P[:, 1] <= BOX_Y[1]) & \
                 (h >= BOX_H[0]) & (h <= BOX_H[1])
-        return {cid: armfix.Plate(self.plate[cid], *depth[cid], inside) for cid in self.plate if cid in depth}
+
+        def at(cid):
+            p, (view, med) = self.plate[cid], depth[cid]
+            if moved:
+                back = inv(moved[cid])
+                p, view = dict(p, T=p["T"] @ back), PinView(view.name, view.group, view.K, view.T @ back, view.w, view.h)
+            return armfix.Plate(p, view, med, inside)
+        return {cid: at(cid) for cid in self.plate if cid in depth}
 
     def arm_fix(self):
         """The wrist keyframes' poses checked against the fixed cameras, corrected together where that makes them right,
@@ -3250,6 +3318,20 @@ class Build:
                 self.sam_ahead.pool.shutdown(wait=False, cancel_futures=True)
             raise
 
+    def settle(self):
+        with self.T("register"):
+            self.register()
+        if self.debug:                      # the poses the scan is built with (femto-board-check --calib judges them)
+            with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
+                json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
+
+    def surface(self):
+        with self.T("fuse"):
+            self.fuse()
+        if self.arm_later:
+            with self.T("arm depth"):
+                self.add_arm_depth()
+
     def stages(self):
         if self.wires:
             self.wire_step = wirestep.Step()    # its imports are done when the objects are
@@ -3262,18 +3344,16 @@ class Build:
         self.for_wires(self.show_wires)
         with self.T("pair"):
             self.pair()
-        with self.T("register"):
-            self.register()
-        if self.debug:                      # the poses the scan is built with (femto-board-check --calib judges them)
-            with open(os.path.join(self.debug, "calib-used.json"), "w") as f:
-                json.dump(calib_io.used_dict(self.calib_path, self.rig, self.registration), f, indent=1)
+        self.settle()
         self.sam_ahead = Ahead()            # its thread works in the stages up to the objects
         self.for_wires(lambda: self.wire_step.ask(self.sam_ahead, {f"{c} plate": p["bare"]["img"] for c, p in self.plate.items()}))
-        with self.T("fuse"):
-            self.fuse()
-        if self.arm_later:
-            with self.T("arm depth"):
-                self.add_arm_depth()
+        self.surface()
+        if self.pair_contradicted():
+            with self.T("pair"):
+                again = self.pair_again()
+            if again:
+                self.settle()
+                self.surface()
         with self.T("keyframes"):
             self.keyframes()
         self.sam_ahead.encode([p["img"] for p in self.plate.values()] + [k["img"] for k in self.keys])

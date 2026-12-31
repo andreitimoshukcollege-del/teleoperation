@@ -3579,7 +3579,8 @@ comparing the two cameras' pictures (`pair.py`). Where these share too few point
   the correction.
 - The answer is kept for re-scans, which have no arm pictures. A later full scan ignores it and asks again.
 
-**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused. The file stays when
+**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused, or whose places
+turn out to contradict each other (item 5a). The file stays when
 - there are no arm pictures and no kept answer, or a fixed camera has under 1000 depth points;
 - fewer than 4 arm pictures share enough points with a fixed camera, or a fixed camera shares fewer than 30 places with them;
 - the correction is over 6 degrees or 50 mm, more than a calibration is ever off;
@@ -3610,8 +3611,24 @@ Its own error estimate looks as good as elsewhere. The cause is unknown. Only th
 - So a wrong answer of about 10 mm that doesn't make the outline worse could pass.
 
 **5. Re-scans and time.** A re-scan of a corrected table with the kept answer has 2 of 9 things right, and 0 of 9 without it.
-- Where the two pictures agree, the step isn't asked and costs nothing. 3 December, where it is asked and declines, takes 49.8 ->
-  50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest goes to fitting more things.
+- Where the two cameras don't contradict each other, the step isn't asked and costs nothing. 3 December, where it is
+  asked and declines, takes 49.8 -> 50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest
+  goes to fitting more things.
+
+**5a. Where the two cameras contradict each other (added 2026-12-31).** On two simulated tables the comparison gave an answer that
+was wrong. The cameras then contradicted each other, and the build left the arm camera out. Joining the arm's depth measures this on
+every full scan anyway: how far apart the two put the same things as seen from the arm. Over 15 mm, the arm's pictures are now asked.
+- The question starts from where the comparison left the cameras. If the answer is taken, the build registers, fuses and joins the
+  arm's depth a second time. If not, everything stays as the first pass left it.
+- After the move the two must be under 15 mm apart and under half of before. The checks of item 2 hold too.
+- On the two tables the cameras' error against the true places falls from 3.32 degrees and 28.0 mm to 0.64 and 4.2, and from 0.92
+  and 18.4 to 0.69 and 5.3. The arm camera is used again on both.
+- **The things gain less than the places.** Right things go from 2 to 5 of 13, but two that were right are lost: a vase, whose turned
+  shape is no longer taken, and a tin, now 5.3 mm too narrow. A post that belongs to the room also became an object.
+- The builds took 80 -> 115 s and 84 -> 119 s. Asking and the second pass are 18 and 23 s of that. The rest is mostly fitting.
+- Only these two of 92 known tables contradict themselves so. A first version asked at other signs of doubt (an uncertain comparison,
+  an arm's outline that is off). It asked on 24 tables for the same two answers, so it was dropped.
+- A scan without the arm's depth finds a contradiction only later, when it places the arm's pictures. Nothing is asked there.
 
 **6. A last try for things that no shape fitted.** Such a thing was kept as the raw measured surface: open at the back, and often
 too small or too large. Now a box, a turned body, or a few solids joined together is tried once more for it.

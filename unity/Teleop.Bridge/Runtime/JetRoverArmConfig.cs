@@ -220,6 +220,13 @@ namespace Teleop.Bridge
         // the arm and what it pushes are of the same moment. True keeps the predictor's arm there.
         public bool ScanWorldUsesPredictor = false;
 
+        // The simulated copy beside the robot (docs/adr/0041 section 8): the address of its RobotHost, or address:port base (the robot's
+        // own numbering: base + 2 is the joint port; 6000 without one). Empty: no copy. The robot's own address and port is refused.
+        public string CopyHost = "";
+
+        // Network impairment on the copy's link alone, a NetworkProfileCatalog name; empty: none. The console's act on the robot's link only.
+        public string CopyNetworkProfileName = "";
+
         // Network disturbances the console can switch on (docs/adr/0023 decision 3), applied on the
         // headset to the joint socket in both directions. Caps on what any setting may add.
         public float DisturbanceMaxDelayMs = 2000f;

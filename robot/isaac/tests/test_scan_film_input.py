@@ -52,3 +52,22 @@ def test_a_run_where_robothost_never_sent_one_of_them_is_refused(folder, missing
 def test_an_older_session_has_no_datagrams(folder):
     doc = film.session(str(folder))
     assert doc["received"] == [] and doc["from"] == 0.0 and doc["to"] == 4.0
+
+
+def test_the_robots_session_is_on_the_copys_seconds(folder, tmp_path_factory):
+    robot = tmp_path_factory.mktemp("robot")
+    pulses = ";".join(f"{m}:1:500" for m in (1, 2, 3, 4, 5, 10))
+    (robot / "robothost.jlog").write_text(f"WO|0|{4 * S}|x|1:0.5:0:0:1:0:0:0\nRI|{4 * S}|{pulses}\nRI|{8 * S}|{pulses}\n")
+    (folder / "robothost.jlog").write_text((folder / "robothost.jlog").read_text() + f"RI|{9 * S}|{pulses}\n")
+    assert "robot" not in film.session(str(folder))
+    doc = film.session(str(folder), beside=str(robot))
+    assert doc["zero"] == 5 * S
+    assert [r["t"] for r in doc["robot"]["arm"]] == [-1.0, 3.0] and [f["t"] for f in doc["robot"]["frames"]] == [-1.0]
+    assert doc["to"] == 3.0 and doc["robot"]["received"] == []            # to the last reading of the first arm to end
+
+
+def test_a_robots_session_of_another_run_is_refused(folder, tmp_path_factory):
+    robot = tmp_path_factory.mktemp("robot")
+    (robot / "robothost.jlog").write_text(f"WO|0|{900 * S}|x|1:0:0:0:1:0:0:0\nRI|{900 * S}|" + ";".join(f"{m}:1:500" for m in (1, 2, 3, 4, 5, 10)) + "\n")
+    with pytest.raises(SystemExit, match="not of one run"):
+        film.session(str(folder), beside=str(robot))

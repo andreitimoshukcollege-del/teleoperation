@@ -231,7 +231,7 @@ namespace Teleop.Eval.SceneCorrect
             return (values[(values.Count - 1) / 2] + values[values.Count / 2]) / 2;
         }
 
-        private static string? RepoRoot()
+        internal static string? RepoRoot()
         {
             for (string? dir = AppContext.BaseDirectory; dir != null; dir = Path.GetDirectoryName(dir))
             {

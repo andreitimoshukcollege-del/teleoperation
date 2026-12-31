@@ -145,7 +145,7 @@ namespace Teleop.Eval.SceneCorrect
             }
         }
 
-        private sealed class Heard
+        internal sealed class Heard
         {
             public readonly List<Pose> Symmetries = new List<Pose>(); // turns and shifts in the thing's own frame that nobody can see
             public readonly List<Pose[]> Sets = new List<Pose[]>(); // the lists of poses they come from
@@ -431,13 +431,13 @@ namespace Teleop.Eval.SceneCorrect
             return all;
         }
 
-        private static Heard Get(Dictionary<byte, Heard> heard, byte id)
+        internal static Heard Get(Dictionary<byte, Heard> heard, byte id)
         {
             if (!heard.TryGetValue(id, out Heard? h)) heard[id] = h = new Heard();
             return h;
         }
 
-        private static void Note(Dictionary<byte, Heard> heard, LiveReport r, long now)
+        internal static void Note(Dictionary<byte, Heard> heard, LiveReport r, long now)
         {
             foreach (LiveNewThing n in r.New)
             {
@@ -479,7 +479,7 @@ namespace Teleop.Eval.SceneCorrect
         }
 
         // Millimetres at the thing's middle, degrees of turn; about a free axis only the axis' own direction counts.
-        private static (double Mm, double Deg) Apart(in Pose a, in Pose b, Vector3 freeAxis)
+        internal static (double Mm, double Deg) Apart(in Pose a, in Pose b, Vector3 freeAxis)
         {
             double mm = (a.Position - b.Position).Length() * 1000.0;
             double cos;
@@ -546,7 +546,7 @@ namespace Teleop.Eval.SceneCorrect
 
         // The error of the copy's pose against the true one: the smallest over the poses that nobody can tell from the copy's.
         // Equal: that pose.
-        private static (double? Mm, double? Deg, Pose Equal) Error(in Pose pose, in TruthThing truth, Heard? heard)
+        internal static (double? Mm, double? Deg, Pose Equal) Error(in Pose pose, in TruthThing truth, Heard? heard)
         {
             Vector3 axis = heard?.FreeAxis ?? Vector3.Zero;
             (double Mm, double Deg) best = Apart(pose, truth.Pose, axis);

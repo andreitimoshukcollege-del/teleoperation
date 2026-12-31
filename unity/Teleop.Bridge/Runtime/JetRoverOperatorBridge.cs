@@ -69,7 +69,7 @@ namespace Teleop.Bridge
     /// the Cartesian connection, not what conditions the real joint commands actually travel
     /// under, and (per the fix above) never affects the rig's visualization either.
     /// </summary>
-    public sealed class JetRoverOperatorBridge : OperatorBridgeBase
+    public sealed partial class JetRoverOperatorBridge : OperatorBridgeBase
     {
         private const int MaxDatagramBytes = 128;
 
@@ -165,11 +165,17 @@ namespace Teleop.Bridge
             get => _motionMode;
             set
             {
-                _motionMode = value;
-                _motionModeSet = true;
-                _motionOffReason = "";
-                _jointStateLink?.SetMotionMode(value, NowTicks);
+                SetRobotMotionMode(value);
+                _beside?.SetMotionMode(value, NowTicks);
             }
+        }
+
+        private void SetRobotMotionMode(JetRoverMotionMode value)
+        {
+            _motionMode = value;
+            _motionModeSet = true;
+            _motionOffReason = "";
+            _jointStateLink?.SetMotionMode(value, NowTicks);
         }
 
         private string _motionOffReason = "";
@@ -180,7 +186,7 @@ namespace Teleop.Bridge
         /// <summary>
         /// ROBOT OFF without the button (the headset taken off; docs/adr/0023 decision 5): park, then relax.
         /// The relax request goes out at once, three times, in case the app is about to be suspended and
-        /// cannot repeat it. Does nothing when already off.
+        /// cannot repeat it. The simulated copy hears of it only after that. Does nothing when already off.
         /// </summary>
         public override void TurnOffNow(string reason)
         {
@@ -189,9 +195,11 @@ namespace Teleop.Bridge
                 return;
             }
 
-            MotionMode = JetRoverMotionMode.Off;
+            SetRobotMotionMode(JetRoverMotionMode.Off);
             _motionOffReason = reason ?? "";
             _jointStateLink?.FlushOperatorMessage(NowTicks, 3);
+            _beside?.SetMotionMode(JetRoverMotionMode.Off, NowTicks);
+            _beside?.FlushOperatorMessage(NowTicks, 3);
             Debug.Log($"[xr] robot motion -> Off: {MotionOffReason}");
         }
 
@@ -234,7 +242,7 @@ namespace Teleop.Bridge
         /// Whether the solid arm is drawn where the robot last reported it instead of where the predictor puts it: while the
         /// simulation runs the drawn scan, unless the config's ScanWorldUsesPredictor says otherwise (docs/adr/0041 decision 2).
         /// </summary>
-        public bool DrawReportedArm => _controls != null && _controls.InScanWorld && !_config.ScanWorldUsesPredictor;
+        public bool DrawReportedArm => _controls != null && _controls.InScanWorld && !_config.ScanWorldUsesPredictor && _beside == null;
 
         private const string SceneResource = "jetrover_scene";
         private OperatorSideControls _controls;
@@ -533,6 +541,9 @@ namespace Teleop.Bridge
             JointPredictorPresetData[] presets = JointPresets(_config, out byte[] readingAgeIds);
             // The bench's objects (docs/adr/0034 J6): only Isaac's world sends them; the real robot never does, and the twin stays empty.
             Teleop.RobotArm.World.WorldState world = SerialChainOperatorBridge.LoadWorld(SceneResource, _profile.Name);
+            // With a simulated copy beside the robot the world is the copy's, and what the robot's host may say of one is not listened to.
+            Teleop.RobotArm.World.WorldState copyWorld = OpenCopy(remoteHost, clockSyncConfig, world) ? world : null;
+            if (copyWorld != null) world = null;
             try
             {
                 _jointStateLink = new JetRoverJointStateLink(_jointTransport, _clock, _profile, clockSyncConfig, presets,
@@ -571,11 +582,15 @@ namespace Teleop.Bridge
 
             // The scene scan (docs/recon-scan-delivery.md): its status and requests ride the joint port's side channels; a scan
             // RobotHost offers comes over the scan port the status names, into the folder ReconSceneBridge polls.
-            _reconLink = new ReconScanNetLink(_jointStateLink.Side, _clock, remoteHost,
+            // Beside the robot both, and the world, are the copy's; RECORD stays the robot's.
+            Teleop.RobotArm.Operator.JointPortSideChannels worldSide = _copyLink != null ? _copyLink.Side : _jointStateLink.Side;
+            _reconLink = new ReconScanNetLink(worldSide, _clock, _copyLink != null ? _copyHost : remoteHost,
                 System.IO.Path.Combine(Application.persistentDataPath, ReconSceneBridge.FolderName));
 
-            _controls = new OperatorSideControls(_jointStateLink.Side, _clock,
+            _controls = new OperatorSideControls(worldSide, _clock,
                 () => armRig != null ? armRig.BaseAnchor : null, () => _motionMode == JetRoverMotionMode.On) { ExtraShapes = _reconLink.Extras, ReachProfile = _profile };
+            if (_copyLink != null) StartBeside();
+            else _controls.BesideText = _copyRefused;
 
             if (armRig != null && _profile.Collision != null)
             {
@@ -609,9 +624,10 @@ namespace Teleop.Bridge
         {
             long now = _clock.NowTicks;
             _jointStateLink?.Tick(now);
-            _reconLink?.Step(now);
+            if (_beside == null) _reconLink?.Step(now);
             _linkTrace?.Tick(now);
-            _controls?.Update(now);
+            if (_beside == null) _controls?.Update(now);
+            else StepBeside(now);
 
             while (_operatorEndpoint.TryReceiveState(now, out _))
             {
@@ -698,7 +714,7 @@ namespace Teleop.Bridge
             }
 
             // After a scan's sweep (HoldForScan): the same, from wherever the sweep left the arm.
-            if (_reseedAfterHold && !_holdForScan && _jointStateLink != null &&
+            if (_reseedAfterHold && !_holdForScan && !_robotSweeps && _jointStateLink != null &&
                 _jointStateLink.TryGetMeasured(out JetRoverJointPose swept) && swept.ArmSensed)
             {
                 _solver.Reset(_profile, new ArmPose(swept.BaseYaw, swept.Proximal, swept.Distal, swept.WristPitch,
@@ -750,7 +766,7 @@ namespace Teleop.Bridge
             // holding robot (docs/adr/0024 decisions 1 and 5).
             if (_training != null)
             {
-                bool robotReady = _motionMode == JetRoverMotionMode.On && _config.ConfirmHardwareMotion && _jointStateLink.MayCommand(now) && !_holdForScan;
+                bool robotReady = _motionMode == JetRoverMotionMode.On && _config.ConfirmHardwareMotion && _jointStateLink.MayCommand(now) && !_holdForScan && !_robotSweeps;
                 bool disturbed = (_jointTransport != null && _jointTransport.IsActive) || _jointStateLink.AddedDelayMs > 0;
                 _training.Update(now, solution.Position, _gripperFraction, robotReady, disturbed);
                 // Only once the course has run (its id is set by Start): a headset that never uses it sends nothing new.
@@ -764,7 +780,7 @@ namespace Teleop.Bridge
             }
 
             // A scene scan sweeps the arm: hands off (HoldForScan).
-            if (_holdForScan)
+            if (_holdForScan || _robotSweeps)
             {
                 return;
             }
@@ -799,8 +815,10 @@ namespace Teleop.Bridge
             Span<byte> buffer = stackalloc byte[JointCommandCodec.EncodedSize(targetCount)];
             if (JointCommandCodec.TryEncode(_jointSequence++, now, jointTargets.Slice(0, targetCount), buffer, out int bytesWritten))
             {
-                _jointTransport.Send(buffer.Slice(0, bytesWritten), now);
+                if (_beside != null) _beside.Send(buffer.Slice(0, bytesWritten), now);
+                else _jointTransport.Send(buffer.Slice(0, bytesWritten), now);
                 _jointStateLink.OnJointCommandSent(now, jointTargets.Slice(0, targetCount));
+                _beside?.OnJointCommandSent(now, jointTargets.Slice(0, targetCount));
             }
         }
 
@@ -827,6 +845,7 @@ namespace Teleop.Bridge
             _reconLink?.Dispose();
             _cartesianUdp?.Dispose();
             _jointUdp?.Dispose();
+            _copyUdp?.Dispose();
             _metricSink?.Dispose();
         }
 

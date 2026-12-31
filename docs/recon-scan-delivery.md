@@ -380,6 +380,26 @@ never run at the robot with the robot's own cameras. Little-endian, 14 + 2n byte
 | u16 | n, at most 64 things |
 | n × (u8, u8) | the thing's id; bit 0 its real place is known now, bit 1 it was moved in practice |
 
+**0x98 version 2, where the real one is.** A thing that is touched or moving in the simulation is not put right. Once it is more than 20 mm from
+its real one for 2 seconds, RobotHost says where the real one is, in a second datagram straight after each of those above. It is always
+the whole list, so a thing that is no longer in it is no longer marked, and it is sent with an empty list too. Little-endian, 7 + 29n bytes
+(`LastLookMarksCodec`, the same golden file):
+
+| bytes | field |
+|---|---|
+| u8, u8 | tag 0x98, version 2 |
+| u32 | sequence number, that of the version 1 message just before |
+| u8 | n, at most 8 things |
+| n × (u8, 3 f32, 4 f32) | the thing's id; the real one's position x, y, z in metres, in the frame of the world state's poses; its rotation w, x, y, z |
+
+More than 8 marked things: the first 8 are told. A thing
+whose real one isn't seen now is left out until it is seen again. A mark ends when the thing was put right or taken away, at RESET, and when it
+has been within 20 mm of its real one for a while. `LastLookNotice.Marks` gives the app the id, the pose and since when, and nothing after
+2 seconds without a message.
+
+The version 1 message is byte for byte what it was, with marks or without. An app from before refuses version 2 by its version byte and
+drops the datagram like any other it doesn't know. Tests hold both.
+
 ## 8. PC side
 
 `robot/recon/teleop_recon/robot_link.py` is stdlib only and uses ssh through the recipes' resolved

@@ -231,7 +231,7 @@ def test_the_recipe_sends_the_command(table):
         # the last thing sent sets COMMAND and runs a script; here only what COMMAND is, and then the words it makes
         last = (table.home / "sent").read_text().split("\n", 1)[1]
         text = subprocess.run(["bash", "-c", last.split(" bash -c ")[0] + '; printf %s "$COMMAND"'], capture_output=True, text=True).stdout
-        out = subprocess.run(["bash", "-c", text.replace('"$repo/robot/isaac/scan_host.sh"', "printf '%s\\n' \"${RECON_GPU_ENV:-}\"")], capture_output=True, text=True, env=dict(scan="S", PATH=os.environ["PATH"]))
+        out = subprocess.run(["bash", "-c", text.replace('"$repo/robot/isaac/scan_host.sh"', "printf '%s\\n' \"${RECON_GPU_ENV:-}\"")], capture_output=True, text=True, env=dict(scan="S", HOME="/home/x", PATH=os.environ["PATH"]))
         return out.stdout.splitlines()[1:], text
 
     plain = command()
@@ -241,4 +241,8 @@ def test_the_recipe_sends_the_command(table):
     assert words == ["start", "S", "--live", "recording", "--live-from", "~/a folder", "--live-after", "b"]
     assert text.startswith("RECON_GPU_ENV=")
     assert command("live=robot")[0] == ["start", "S", "--live-source", "jetson@192.0.2.7", "--live", "robot"]
+    words, text = command("live=robot", "beside=twin", "set=sets/a table", "seed=3", "data=rec")
+    assert words == ["start", "S", "--live", "robot", "--beside", "twin", "--set", "/home/x/sets/a table", "--seed", "3"]
+    assert text.startswith("DATA=rec ")
+    assert "needs set=" in command("live=robot", "beside=twin") and "goes with live=robot" in command("beside=twin") and "say beside=twin" in command("live=robot", "seed=2")
     assert "needs from= and after=" in command("live=recording") and "got 'live'" in command("live")

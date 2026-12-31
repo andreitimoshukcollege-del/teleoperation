@@ -595,9 +595,10 @@ namespace Teleop.RobotHost.Tests.Live
             public readonly List<CorrectionOutcome> Outcomes = new();
             public readonly List<byte> Shapes = new();
             public int ArmMoved;
+            public ReportedThing[] Reported = Array.Empty<ReportedThing>();
 
             public void ObserveCopy(long sensedTicks, ReadOnlySpan<CopyThing> things) { }
-            public void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things, ReadOnlySpan<Pose> otherPoses, ReadOnlySpan<byte> couldBe) { }
+            public void ObserveReport(in SceneReport report, ReadOnlySpan<ReportedThing> things, ReadOnlySpan<Pose> otherPoses, ReadOnlySpan<byte> couldBe) => Reported = things.ToArray();
             public void ObserveOutcome(in SceneCorrection correction, CorrectionOutcome outcome, long nowTicks) => Outcomes.Add(outcome);
             public void ObserveArmMoved(long nowTicks) => ArmMoved++;
             public void ObserveShape(byte id, long nowTicks) => Shapes.Add(id);
@@ -1026,6 +1027,9 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Null(Args(out _, true)!.Value.LiveReports);
             Assert.Equal(OwnChanges.KeepUntilRealMoves, a.Value.OwnChanges);
             Assert.Equal(OwnChanges.SetBackToReal, Args(out _, true, "--live-reports", "/tmp/l", "--own-changes", "set-back-to-real")!.Value.OwnChanges);
+            Assert.False(Args(out _, true, "--live-reports", "/tmp/l")!.Value.FollowRobot);
+            Assert.True(Args(out _, true, "--live-reports", "/tmp/l", "--follow-robot", "on")!.Value.FollowRobot);
+            Assert.False(Args(out _, true, "--live-reports", "/tmp/l", "--follow-robot", "off")!.Value.FollowRobot);
 
             foreach ((bool scan, string says, string[] extra) in new[]
             {
@@ -1033,6 +1037,8 @@ namespace Teleop.RobotHost.Tests.Live
                 (true, "snap", new[] { "--live-reports", "/tmp/l", "--corrector", "best" }),
                 (true, "need --live-reports", new[] { "--corrector", "snap" }),
                 (true, "need --live-reports", new[] { "--own-changes", "set-back-to-real" }),
+                (true, "need --live-reports", new[] { "--follow-robot", "on" }),
+                (true, "on or off, not 'yes'", new[] { "--live-reports", "/tmp/l", "--follow-robot", "yes" }),
                 (true, "set-back-to-real, not 'mine'", new[] { "--live-reports", "/tmp/l", "--own-changes", "mine" }),
                 (true, "recorded file only", new[] { "--live-reports", "unix:/tmp/l", "--corrector", "snap", "--live-scan-sha", "any" }),
                 (true, "'any'", new[] { "--live-reports", "/tmp/l", "--corrector", "snap", "--live-scan-sha", "abc" }),

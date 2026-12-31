@@ -2,11 +2,12 @@
 
 ## Status
 
-Proposed, 2026-12-29; as of 2026-12-30. Built: practice in the scanned table (phase 1), and the live correction
-of it (the corrector in Core, new and vanished things, the live scan running beside the simulation). The live scan reads
+Proposed, 2026-12-29; as of 2026-12-30. Built: practice in the scanned table (phase 1), the live correction
+of it (the corrector in Core, new and vanished things, the live scan running beside the simulation), and beside the robot
+(phase 2), which ran whole with a second simulated table as the robot and never with the robot. The live scan reads
 recordings or the robot's two depth cameras (`live=robot`); the second has never run at the robot. Checked without a
-headset and in the editor, never yet on a headset. Not built: beside the robot (phase 2),
-the twin experiment (phase 4). Trials with throw-away code gave the figures marked as theirs.
+headset and in the editor, never yet on a headset. Not built: the twin experiment (phase 4). Trials with throw-away code
+gave the figures marked as theirs.
 
 ## In short
 
@@ -14,7 +15,7 @@ the twin experiment (phase 4). Trials with throw-away code gave the figures mark
 - The headset draws the scan's own meshes where the copy has them. The operator can push, knock over and grasp them.
 - First product: practice in the scanned table. It needs no robot and no new message to the headset.
 - Second: beside the robot. The headset sends each command to the robot and to the copy; the copy answers at once.
-- The robot never depends on the copy. If the copy stops, the headset goes back to today's view and says so.
+- The robot never depends on the copy. If the copy stops, the headset goes back to the predicted arm and says so.
 - The two fixed cameras keep looking at the real table. A new Core algorithm decides which differences to correct.
 - It never pulls a thing the arm touches or holds, and it ignores pictures older than what the operator just did.
 - A person comes first: a hand, the arm and RESET never wait for a correction. In practice what a person changed stays.
@@ -251,10 +252,10 @@ slice inside a second thing.
 ```
 
 - Both hosts get the same bytes, sequence number and capture time. Each link has its own `ClockSync`, keep-alive and
-  disturbance settings. `JetRoverOperatorBridge` holds one host today. Its link classes take transport and clock from
-  outside, so a second one is new wiring, not a new protocol.
+  disturbance settings. `CommandFan` gives each command to the robot's link first, then to the copy's, and swallows what
+  the copy's throws.
 - **The robot never depends on the copy.** No command to the robot passes through it, and nothing it says changes one.
-  If it stops, the headset falls back to today's view (still scan, predicted arm) and says so.
+  If it stops, the headset goes back to the predicted arm and says so. The things stay where the simulation last had them.
 - **The robot's state wins.** When the robot is off, stopped, refused or in fault, the headset stops commanding the copy
   too and shows the robot's reason.
 - The mode is offered only after the copy's arm stands at the robot's joints, which come with the reports.
@@ -490,10 +491,11 @@ RobotHost decides both and sends them in the message `0x98` (`docs/recon-scan-de
 `--live-reports`. The limits (2 s, 5 s, 15 mm, 5 degrees) are starting values. Tested from the reports' lines through RobotHost to
 the label's words and the grey things; how it looks was checked in the editor, not on a headset.
 
-Planned with phase 2, not built:
+Built with phase 2 and checked in the editor, not on a headset:
 
 - The outline for a large difference (section 10), the faint robot arm (section 7), and a label while a person or a hand is over
-  the table (`0x98` already says whether a person is; nothing shows it). The robot's colour video stays one press away.
+  the table (`0x98` says whether one is). The robot's colour video is meant to stay one press away; nobody has looked at it in
+  this mode.
 
 ### 13. What is recorded
 
@@ -525,7 +527,20 @@ than what we have today? At which delay does it pay?
 - **The fixed cameras** are mostly an error model with a seeded generator, fitted to what the live scan measures on
   simulated tables with exact truth. For a few runs they are the real live scan on rendered depth pictures.
 
-**Not built, not run.** What exists is the offline bench of the corrector (`Teleop.Eval scene-correct`) and the checks of
+**Not built, not run.** A first look at its question came with phase 2's runs, in real time and with the delays above 0
+re-timed, not run (`docs/metrics.md` section 14, `seen.md`). Over the 20 s after a thing began to move, median of the cases,
+for a delay of 0 to 800 ms each way: after a push of the arm the copy stood 6 to 10 mm from the truth of that same moment, with or without
+correction, and the newest place the live scan alone had reported 20 to 22 mm. After a move by hand the corrected copy
+(31 to 35 mm) was no better than that newest place (30 to 34 mm), and the uncorrected copy stayed 77 mm off. The delay itself
+changed none of these by more than 4 mm: what the live scan is unsure of, and the seconds it needs, weigh more.
+Compared instead with the table that his next command will meet (`on-arrival`, `results/2026-12-30-scan-beside-on-arrival/`,
+not in git), in the first 3 s after a push the copy stood 5 mm off without correction and 7 mm with it at every delay, the newest
+reported place 34 mm, and a perfect look that is only late 0 to 16 mm: at 800 ms the corrected copy was nearer than even that
+look in 21 of 30 events and farther in 8, at 300 ms in 10 and 12, at 100 ms in 0 and 17. After a move by hand the copy brought
+nothing there either (in the first 3 s nearer than the newest reported place in 3 of 18 events and farther in 2, over 20 s in 5
+and 2), and after a push the corrections did not help (over 20 s 2 of 13 cases better, 3 worse).
+
+What exists is the offline bench of the corrector (`Teleop.Eval scene-correct`) and the checks of
 phase 3. The experiment runs with `--own-changes set-back-to-real`: world R makes the same moves as world C.
 
 | condition | what is shown |
@@ -576,7 +591,20 @@ correction cost are reported together.
 
 2. **Beside the robot,** first with the second twin as the robot.
    *Gate:* the robot's host gets the same bytes with the copy on, off, and killed in the middle. The fallback shows
-   within 0.5 s.
+   within 0.5 s. **Passed without the robot;** `beside=robot` was never tried and has no test:
+   - Two real RobotHosts, a stand-in for each arm (`robot/isaac/beside_drive_check.py`): the robot's record has the same 566 of
+     566 commands, byte for byte, with the same outcomes and joint targets, with the copy on, off and killed. In the editor the
+     fallback showed after 0.32 s.
+   - The whole chain with a second simulated table as the robot: 25 runs on three made-up tables
+     (`robot/isaac/beside_measure.py`, `docs/metrics.md` section 14, `results/2026-12-30-scan-beside/`; the folder is not in git).
+     The robot's arm trailed the copy's by 30 ms under `lan` and by 310 ms under `150ms-20j-0.5loss` (median).
+   - After a push of the arm a thing stood 9 mm apart in the two worlds (median at rest; one in ten more than 16 mm under `lan`
+     and more than 51 mm under the slow profile). Of 59 pushed things 28 were within 10 mm and 10 degrees all along, 5 came there
+     within 10 s and 26 never did: the live scan repairs little of what a push leaves.
+   - Of 40 things that moved when a hand moved something on the second table, 28 ended right; the thing the hand had meant, in 25
+     of 34 cases, 3 to 15 s after it came to rest. With the live scan off, 0 of 17.
+   - **20 of the 54 corrections made the gap larger:** 8 took away a thing that stood elsewhere on the second table, 9 brought it
+     nearer but turned it more, 3 did neither. None was of a thing nobody had moved, and none came while the arm touched it.
 3. **Correction:** the corrector in Core, the messages `0x94`, `0x97` and `0x98`, the live scan beside the simulation.
    *Gate:* ten untouched minutes give no correction. A moved thing is right within 3 s. No touched or held thing is ever moved.
    Two runs decide alike. The cure of section 11 holds on a full, stacked table, or the fallback is built. **Not passed:**

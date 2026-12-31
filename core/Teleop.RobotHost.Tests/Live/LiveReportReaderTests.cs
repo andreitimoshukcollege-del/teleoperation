@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using Teleop.Core.Types;
+using Teleop.RobotArm.Wire;
 using Teleop.RobotHost.Live;
 using Xunit;
 
@@ -139,6 +140,17 @@ namespace Teleop.RobotHost.Tests.Live
             }
 
             Assert.False(Reader().TryRead(Line(Thing("box", "hidden"), ages: "{\"left\":null,\"right\":null}"), out _, out _));
+        }
+
+        [Fact]
+        public void TheRobotsJointsAreRead_AndAReportWithoutThemHasNone()
+        {
+            string line = Line(Thing("box", "hidden"));
+            Assert.Empty(Read(Reader(), line).Joints);
+            Assert.Empty(Read(Reader(), line[..^1] + ",\"joints\":null}").Joints);
+            JointSample[] joints = Read(Reader(), line[..^1] + ",\"joints\":[[1,0.5],[2,null],[10,0.25]]}").Joints;
+            Assert.Equal(new (byte, float)[] { (1, 0.5f), (10, 0.25f) }, Array.ConvertAll(joints, j => (j.MotorId, j.Value)));
+            Assert.False(Reader().TryRead(line[..^1] + ",\"joints\":[[1]]}", out _, out _));
         }
     }
 }

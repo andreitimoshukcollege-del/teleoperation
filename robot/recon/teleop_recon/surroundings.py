@@ -515,16 +515,22 @@ def surface_samples(V, F, step=0.005):
 # ------------------------------------------------------------------------------------------------------- the layer
 class Surroundings:
     def __init__(self, support, plates, depth_views, scan_parts, floor_h, centre, R, plate_gains=None, people=None,
-                 steady=None, segmenter=None, wires=None, log=print, warn=None):
+                 steady=None, segmenter=None, wires=None, table=None, log=print, warn=None):
         """support: surfaces.Support; plates {cid: dict(img, valid, K, T, w, h)}; depth_views {cid: (PinView, D)} (the
         fixed cameras' median depth); scan_parts [part dict(name, V, F, meta)] (what the scan already draws, without the
         room); floor_h: the floor's height relative to the support (negative); centre (3,), R: the backdrop's;
         people: a PeopleMasker (None: one is made, mode auto); steady {cid: (h, w)}: the share of each depth pixel's
         frames that agree with the median (None: every pixel steady); segmenter(img uint8, box, points) -> (mask (h, w)
         bool, score): the tripods' and bodies' masks (None: SAM 2.1, loaded only when a view sees a body or a tripod);
-        wires: the scan's wirestep.Tubes: depth on one is that wire, and a pixel one covers paints nothing behind it."""
+        wires: the scan's wirestep.Tubes: depth on one is that wire, and a pixel one covers paints nothing behind it;
+        table: ((V, F) of the support's cells, (V, F, cls) of the drawn table past the box or None), where the drawn table
+        ends at its found sides (tableoutline): what is table and what stands on it is still told from the cells, and
+        support_extension is that mesh."""
         self.sp, self.plates, self.depth_views = support, plates, depth_views
         self.scan = [p for p in scan_parts if p["meta"].get("kind") not in ("backdrop", "floor")]
+        self.drawn, self.table = self.scan, table
+        if table is not None:
+            self.scan = [dict(p, V=table[0][0], F=table[0][1]) if p["name"] == "support" else p for p in self.scan]
         self.floor_h, self.centre, self.R = float(floor_h), np.asarray(centre, float), float(R)
         self.gains = plate_gains or {}
         self.steady = steady or {}
@@ -987,6 +993,16 @@ class Surroundings:
         self._ext_cells = (cells, lo)
         return (V, F), dict(cells=int(ext.sum()), area_m2=round(area, 3), overlap_cells_under_support=int(ring.sum()))
 
+    def _told_extension(self, info):
+        """The drawn table past the box (V, F, cls), lowered as the cells' own is, with its area in info; None without one."""
+        past = self.table[1]
+        if past is None:
+            info["note"] = "the drawn table ends at the workspace box"
+            return None
+        V, F, cls = past
+        info["area_m2"] = round(float(np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1).sum() / 2), 3)
+        return V - EXT_DROP_M * self.sp.n, F, cls
+
     # -------------------------------------------------------------------------------------------- visibility
     def _outline(self, img, box, pts):
         """SAM's outline of one small thing, from an enlarged crop (sharp.segment): (mask, score)."""
@@ -1187,13 +1203,15 @@ class Surroundings:
         self.info["confetti_faces_dropped"] = conf
         rig_meshes = {cid: self._rig_mesh(cid, cams, rigs, tp.SEG_MESH) for cid in cams}
         meshes, self.info["floating"] = self._drop_floating(meshes, rig_meshes, ext)
+        if self.table is not None:
+            ext = self._told_extension(ext_info)
         # every mesh that may stand in front of a texel
         cam_meshes = {}
         for cid, (T, cx) in cams.items():
             Vc, Nc, UVc, Fc = camera_mesh(cx)
             cam_meshes[cid] = (to_base(T, Vc), Nc @ T[:3, :3], UVc, Fc)
-        allm = ([(p["V"], np.asarray(p["F"])) for p in self.scan] + [(t["geo"][0], t["geo"][3]) for t in things] + list(rig_meshes.values())
-                + [m for m in meshes.values() if len(m[1])] + ([ext] if ext is not None else []))
+        allm = ([(p["V"], np.asarray(p["F"])) for p in self.drawn] + [(t["geo"][0], t["geo"][3]) for t in things] + list(rig_meshes.values())
+                + [m for m in meshes.values() if len(m[1])] + ([ext[:2]] if ext is not None else []))
         zbs = {cid: self._zbuf(allm, pm["K"], pm["T"], pm["w"], pm["h"]).cpu().numpy() for cid, pm in self.mp.items()}
         out = []
         looks = {cid: self._camera_look(cid, cams[cid][1], zbs) for cid in cam_meshes}
@@ -1455,7 +1473,7 @@ class Surroundings:
                     unlit=True, texel_completed_share=share, meta=meta)
 
     def _extension_part(self, ext, zbs, info):
-        V, F = ext
+        V, F, cls = ext if len(ext) == 3 else (*ext, np.zeros(len(ext[0]), np.uint8))
         sp = self.sp
         a = (V - sp.o) @ sp.u
         b = (V - sp.o) @ sp.v
@@ -1465,13 +1483,13 @@ class Surroundings:
         X = sp.o - EXT_DROP_M * sp.n + A[..., None] * sp.u + B[..., None] * sp.v
         col, seen = self._wta(X.reshape(-1, 3), zbs)
         col, seen = col.reshape(th, tw, 3), seen.reshape(th, tw)
-        # coverage: texels inside the extension's cells
-        cells, lo = self._ext_cells
-        I = np.floor(A / sp.cell).astype(int) - lo[0]
-        J = np.floor(B / sp.cell).astype(int) - lo[1]
-        okc = (I >= 0) & (I < cells.shape[0]) & (J >= 0) & (J < cells.shape[1])
-        cover = np.zeros((th, tw), bool)
-        cover[okc] = cells[I[okc], J[okc]]
+        import cv2
+        # coverage: texels on the mesh; one its edge crosses is filled, not painted with what lies past the edge
+        fill = np.zeros((th, tw), np.uint8)
+        at = np.round(np.stack([(a - a0) / EXT_TEXEL - 0.5, (b1 - b) / EXT_TEXEL - 0.5], 1) * 256).astype(np.int32)
+        for t in at[F]:
+            cv2.fillConvexPoly(fill, t, 1, shift=8)
+        cover = erode(fill > 0, 1)
         seen &= cover
         rgb = (np.clip(col, 0, 1) * 255 + 0.5).astype(np.uint8)
         flat = support_flat(X.reshape(-1, 3), self.depth_views, sp.n, sp.d).reshape(th, tw)
@@ -1488,7 +1506,7 @@ class Surroundings:
                     lowered_m=EXT_DROP_M, seen_texel_share=round(1 - share, 3),
                     depth_flat_share=round(float(flat[cover].mean()), 3) if cover.any() else 0.0, **info)
         return dict(name="support_extension", label="the table past the workspace box (measured)", V=V,
-                    N=np.tile(sp.n, (len(V), 1)), UV=np.clip(UV, 0, 1), F=F, cls=np.zeros(len(V), np.uint8), tex=tex,
+                    N=np.tile(sp.n, (len(V), 1)), UV=np.clip(UV, 0, 1), F=F, cls=cls, tex=tex,
                     cls_tex=np.where(seen, 0, 255).astype(np.uint8), optional=False, unlit=True,
                     texel_completed_share=share, meta=meta)
 

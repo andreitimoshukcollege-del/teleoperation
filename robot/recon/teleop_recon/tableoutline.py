@@ -327,7 +327,7 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
         b = h[P, k] > 0
         ok[b] &= _closed(g, C[P[b]], m, found)
     keep[P] |= ok & bool(found)
-    gone = np.zeros(len(C), bool)
+    gone, joins = np.zeros(len(C), bool), ndimage.binary_dilation(M)
     for s in found:
         t = np.arange(s.t[0] + STEP_M / 2, s.t[1], STEP_M)
         if not len(t):
@@ -344,7 +344,7 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
         a, b = s.st(C)
         along = (b > s.t[0]) & (b < s.t[1])
         k = np.clip(((b - s.t[0]) / STEP_M).astype(int), 0, len(t) - 1)
-        near = g.get(M, s.at(t, -np.maximum(first + 0.5, 0) * g.cell)) & (first < 3)     # past the box only to join what was measured there
+        near = g.get(joins, s.at(t, -np.maximum(first + 0.5, 0) * g.cell)) & (first < 3)     # past the box only to join what was measured there
         keep |= along & (inside | near[k]) & (a < 0) & (-a < depth[k])
         gone |= along & (a > 0) & (a < over[k])
     for i, a in enumerate(found):                                        # what lies past both sides of a corner, near it
@@ -376,7 +376,8 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
     seen[F[look[of]]] = True
 
     E = _rim(F, len(V))
-    label = _labels(g, V, E, found, edges + cuts)
+    loops = _loops(E)
+    label = _settled(V, E, _labels(g, V, E, found, edges + cuts), loops)
     fixed = np.zeros(len(V), bool)
     fixed[E[label != MEASURED]] = True
     for l in edges + cuts + [s.line() for s in found]:
@@ -384,7 +385,7 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
     loose = np.zeros(len(V), bool)
     loose[E] = True
     V2 = _smooth(V, F, E, loose & ~fixed, past)
-    table = told(V2, E, label, found, sp)
+    table = told(V2, E, label, loops, found, sp)
     W = sp.o + V2[:, :1] * sp.u + V2[:, 1:] * sp.v
     if np.cross(sp.u, sp.v) @ sp.n < 0:
         F = F[:, [0, 2, 1]]
@@ -407,6 +408,31 @@ def _labels(g, V, E, found, straight):
         a, b = s.st(A), s.st(B)
         on = (np.abs(a[0]) <= 2 * ON_LINE_M) & (np.abs(b[0]) <= 2 * ON_LINE_M) & (out @ s.m > 0.5)
         label[on & (np.minimum(a[1], b[1]) >= s.t[0] - g.cell) & (np.maximum(a[1], b[1]) <= s.t[1] + g.cell)] = i
+    return label
+
+
+def _from_a_turn(loop, label):
+    """(the loop from an edge on whose label is not that of the one before it, its labels)"""
+    L = label[loop]
+    turn = np.flatnonzero(L != np.roll(L, 1))
+    k = int(turn[0]) if len(turn) else 0
+    return np.roll(loop, -k), np.roll(L, -k)
+
+
+def _settled(V, E, label, loops):
+    """The labels, short stretches among the edges that are on no line taking their neighbours'."""
+    size, label = np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1), label.copy()
+    for loop in loops:
+        loop, L = _from_a_turn(loop, label)
+        for _ in range(20):
+            cut = np.r_[0, np.flatnonzero(np.diff(L)) + 1, len(L)]
+            short = [(size[loop[a:b]].sum(), a, b) for a, b in zip(cut[:-1], cut[1:])
+                     if CUT < L[a] < 0 and size[loop[a:b]].sum() < SHORT_M and CUT < L[a - 1] < 0 and CUT < L[b % len(L)] < 0 and L[a - 1] != L[a]]
+            if not short:
+                break
+            _, a, b = min(short)
+            L[a:b] = L[a - 1]
+        label[loop] = L
     return label
 
 
@@ -473,28 +499,16 @@ def _chain(P, tol):
     return sorted(keep)
 
 
-def told(V, E, label, found, sp):
+def told(V, E, label, loops, found, sp):
     """The outline for the scan file: straight pieces in order, the table to their left seen from above, the largest loop first; a piece
     that does not begin where the one before it ends begins the next loop (another piece of table, or a hole)."""
-    size = np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1)
-    loops, out = _loops(E), []
+    out = []
     area = lambda l: float((V[E[l, 0], 0] * V[E[l, 1], 1] - V[E[l, 0], 1] * V[E[l, 1], 0]).sum() / 2)
     at = lambda p: np.round(sp.o + p[0] * sp.u + p[1] * sp.v, 5).tolist()
     for loop in sorted(loops, key=lambda l: -abs(area(l))):
         if abs(area(loop)) < 1e-5:
             continue
-        L = label[loop].copy()
-        turn = np.flatnonzero(L != np.roll(L, 1))
-        k = int(turn[0]) if len(turn) else 0
-        loop, L = np.roll(loop, -k), np.roll(L, -k)
-        for _ in range(20):                                              # the short ones among the edges that are on no line
-            cut = np.r_[0, np.flatnonzero(np.diff(L)) + 1, len(L)]
-            short = [(size[loop[a:b]].sum(), a, b) for a, b in zip(cut[:-1], cut[1:])
-                     if CUT < L[a] < 0 and size[loop[a:b]].sum() < SHORT_M and CUT < L[a - 1] < 0 and CUT < L[b % len(L)] < 0 and L[a - 1] != L[a]]
-            if not short:
-                break
-            _, a, b = min(short)
-            L[a:b] = L[a - 1]
+        loop, L = _from_a_turn(loop, label)
         cut = np.r_[0, np.flatnonzero(np.diff(L)) + 1, len(L)]
         for a, b in zip(cut[:-1], cut[1:]):
             P = V[np.r_[E[loop[a:b], 0], E[loop[b - 1], 1]]]

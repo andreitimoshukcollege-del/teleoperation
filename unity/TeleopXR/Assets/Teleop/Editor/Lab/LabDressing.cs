@@ -188,6 +188,7 @@ namespace Teleop.XR.Editor
             var feedSo = new SerializedObject(feed);
             feedSo.FindProperty("panel").objectReferenceValue = display.Screen;
             feedSo.FindProperty("panelHeightMeters").floatValue = LabDisplay.ScreenHeight;
+            feedSo.FindProperty("panelMaxWidthMeters").floatValue = LabDisplay.ScreenWidth; // a wide picture stays inside the bezel
             feedSo.FindProperty("armRig").objectReferenceValue = null; // the display places itself
             feedSo.ApplyModifiedPropertiesWithoutUndo();
             rigSo.FindProperty("reachWarningRenderer").objectReferenceValue = wristLed;

@@ -36648,7 +36648,7 @@ MonoBehaviour:
   panelHeightMeters: 0.9
   armRig: {fileID: 0}
   offsetFromArmBase: {x: 0.35, y: 0.25, z: 0}
-  panelMaxWidthMeters: 0
+  panelMaxWidthMeters: 1.2
   feedName: JETROVER CAM
   addressSource: 0
   robotPort: 6003

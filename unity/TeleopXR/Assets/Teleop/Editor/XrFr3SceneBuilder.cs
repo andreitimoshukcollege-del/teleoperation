@@ -148,10 +148,10 @@ namespace Teleop.XR.Editor
             SerialChainArmRig measured = Fr3DuoModel.Build(robot, "MeasuredTwin", links, body, visualMeshes: false, fixedBody: false);
             Color ghost = XrControlSetup.TwinColors.Commanded;
             ghost.a = 0.25f;
-            XrControlSetup.SetAppearance(commanded.gameObject, LabMaterials.Transparent("TwinGhost", ghost), null);
+            XrControlSetup.SetAppearance(commanded.gameObject, LabMaterials.TwinArm("TwinGhost", ghost, 1), null);
             Color faint = XrControlSetup.TwinColors.Measured;
             faint.a = 0.3f;
-            XrControlSetup.SetAppearance(measured.gameObject, LabMaterials.Transparent("TwinMeasured", faint), null);
+            XrControlSetup.SetAppearance(measured.gameObject, LabMaterials.TwinArm("TwinMeasured", faint, 0), null);
             // The bridge shows them once there is something to show: previews and the editor see the solid twin alone.
             commanded.gameObject.SetActive(false);
             measured.gameObject.SetActive(false);

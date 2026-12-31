@@ -521,7 +521,7 @@ namespace Teleop.XR.Editor
             var reachLed = rigSo.FindProperty("reachWarningRenderer").objectReferenceValue as Renderer;
             Color ghost = TwinColors.Commanded;
             ghost.a = 0.25f;
-            SetAppearance(rig.gameObject, LabMaterials.Transparent("TwinGhost", ghost), reachLed);
+            SetAppearance(rig.gameObject, LabMaterials.TwinArm("TwinGhost", ghost, 1), reachLed);
             // The clutch's "you are driving" cue on the commanded arm's wrist LED is its colour too.
             var commandedRigSo = new SerializedObject(rig);
             commandedRigSo.FindProperty("highlightColor").colorValue = TwinColors.Commanded;
@@ -533,7 +533,7 @@ namespace Teleop.XR.Editor
             JetRoverArmRig measured = CloneArm(rig, MeasuredArmName, out TwinGripper measuredGripper);
             Color faint = TwinColors.Measured;
             faint.a = 0.3f;
-            SetAppearance(measured.gameObject, LabMaterials.Transparent("TwinMeasured", faint), null);
+            SetAppearance(measured.gameObject, LabMaterials.TwinArm("TwinMeasured", faint, 0), null);
             // Each arm's wrist LED rests in its own colour, so even the solid predicted arm is marked.
             SetLedColor(predicted, TwinColors.Predicted);
             SetLedColor(measured, TwinColors.Measured);

@@ -185,6 +185,37 @@ def test_one_picture_alone_must_tell_two_things_clearly(monkeypatch, real, whole
     assert len(np.unique(a["lab"])) == pieces and (pieces == 1 or (np.unique(b["lab"]).tolist(), a["told"], b["told"]) == ([0], [0], [0]))
 
 
+@pytest.mark.parametrize("cut_off, count", [(True, 2), (False, 3)])
+def test_a_piece_its_pictures_end_cuts_off_is_part_of_what_the_other_picture_shows_there(cut_off, count):
+    """A bowl beside a notebook. One picture ends in the bowl: it shows 6 cm2 of its far rim, 28 to 37 mm high. The other one
+    shows the bottom inside, 11 mm high: no common surface, two heights, and they were two things."""
+    x = np.stack(np.meshgrid(np.arange(-0.08, 0.3, 0.004), np.arange(-0.1, 0.1, 0.004)), -1).reshape(-1, 2)
+    r = np.linalg.norm(x, axis=1)
+    book, bottom, rim = x[x[:, 0] > 0.07], x[r < 0.05], x[(r > 0.05) & (r < 0.057) & (x[:, 0] > 0.02)]
+    def view(piece, h, **more):
+        P = np.r_[np.c_[book, 0.028 + 0 * book[:, 0]], np.c_[piece, h]]
+        return dict(P=P, N=np.tile((0.0, 0.0, 1.0), (len(P), 1)), h=P[:, 2], pitch=np.full(len(P), 0.004), area=np.full(len(P), 1.6e-5),
+                    lab=np.r_[np.zeros(len(book), int), np.ones(len(piece), int)], meet={(0, 1): (50, 1.0)}, **more)
+    a = view(bottom, 0.011 + 0 * bottom[:, 0], top={0: 0.028, 1: 0.011})
+    b = view(rim, np.linspace(0.028, 0.037, len(rim)), top={0: 0.028})
+    a["edge"], b["edge"] = np.zeros(len(a["P"]), bool), cut_off & (b["lab"] == 1)
+    L = divide.things([a, b], np.eye(3)[:, :2])
+    assert len(np.unique(np.concatenate(L))) == count and L[0][0] == L[1][0] != L[1][-1]
+    assert (L[0][-1] == L[1][-1]) == cut_off
+
+
+def test_a_picture_ends_where_it_holds_nothing_more():
+    """eyes() marks the points beside the end of what a camera sees, and none in the middle of it."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.12, 0.12, 0.05)), False)])
+    assert not any(e["edge"][e["on"]].any() for e in divide.eyes(s, cams))
+    v, _, px, *_ = cams[0]
+    end = np.median(px[:, 0])
+    v["near"]["valid"] = v["near"]["valid"].copy()
+    v["near"]["valid"][:, int(end):] = 0
+    e = divide.eyes(s, cams)[0]
+    assert e["edge"][np.abs(e["px"][:, 0] - end) < 1].all() and not e["edge"][e["px"][:, 0] < end - 40].any()
+
+
 def test_a_mallet_that_touches_a_roll_is_not_cut_with_it():
     """The few questions have an outline around head and handle and leave the roll out; asked all over, the pictures show head
     and handle too, with a real border and tops at two heights."""

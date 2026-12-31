@@ -73,7 +73,7 @@ class Made:
 
     def __init__(self, folder, truth=SCENE, static=(), unfair=(), arm=None):
         self.dir, self.truth = folder, dict(truth)
-        self.static = dict(table=(grid((1200, 1400, 30), -30, 2), False), **dict(static))
+        self.static = {"table": (grid((1200, 1400, 30), -30, 2), False), **dict(static)}
         t = folder / "truth"
         for sub, ms in (("objects", self.truth), ("static", {k: v[0] for k, v in self.static.items()})):
             (t / sub).mkdir(parents=True, exist_ok=True)
@@ -89,14 +89,15 @@ class Made:
         if arm is not None:
             np.savez(t / "frames.npz", front_depth_T_base_cam=np.array(arm))
 
-    def scan(self, objects, other=(), X=np.eye(4), tag="measured"):
-        """objects: {part: mesh}; other: {part: (kind, mesh)}. X moves the scan and its cameras, in m."""
+    def scan(self, objects, other=(), X=np.eye(4), tag="measured", physics=None):
+        """objects: {part: mesh}; other: {part: (kind, mesh)}. X moves the scan and its cameras, in m. physics: a hull, mm."""
         parts, meta = [], {}
-        for n, (kind, (V, F)) in dict(support=("support", grid((1250, 1450, 1), -1, 8)), **{n: ("object", m) for n, m in objects.items()}, **dict(other)).items():
+        for n, (kind, (V, F)) in {"support": ("support", grid((1250, 1450, 1), -1, 8)), **{n: ("object", m) for n, m in objects.items()}, **dict(other)}.items():
             V = apply(X, V / 1000 + [0, 0, TABLE])
             meta[n] = dict(kind=kind)
             parts.append(scan_file.Part(n, n, tag if n in dict(other) else "measured", V, np.tile([0, 0, 1.0], (len(V), 1)), np.zeros((len(V), 2)), F, texture_png=PNG))
-        scan_file.save(str(self.dir / "scan.tscan"), scan_file.Scan("t", 1000, 1000, [], parts, manifest=dict(part_meta=meta)))
+        scan_file.save(str(self.dir / "scan.tscan"), scan_file.Scan("t", 1000, 1000, [], parts, manifest=dict(part_meta=meta, **({} if physics is None else dict(
+            physics=dict(table=dict(pieces=[dict(hull=apply(X, np.asarray(physics) / 1000 + [0, 0, TABLE]).tolist())])))))))
         s = dict(width=640, height=576, K=[380, 380, 319.5, 287.5])
         cams = {c: dict(kind="femto", streams={k: dict(s, pose=dict(frame="base", T_base_cam=(X @ E).tolist())) for k in ("color", "depth")}) for c, E in EYES.items()}
         cams["wrist"] = dict(kind="dabai", streams={k: dict(s, pose=dict(frame="link", link="l", T_link_cam=np.eye(4).tolist())) for k in ("color", "depth")})
@@ -320,3 +321,152 @@ def test_the_picture_and_the_table_of_several(tmp_path, capsys):
     assert "made-01         4/5" in out and "became right: 1" in out and "made-01 can (can): was missing" in out
     assert "became wrong: 1" in out and "grew by over 1 mm: 1" in out and "L 0.0 -> 5.0" in out
     assert tc.main(["--table", str(tmp_path / "a" / "truth")]) == 2
+
+
+# --------------------------------------------------------------------------------------------------- the table's outline
+TOP = (1200, 800)               # its sides at y = -400 and 400 cross the reach, those at x = -600 and 600: only the second
+
+
+def plate(x0, x1, y0, y1, n=6):
+    """A flat piece of table."""
+    x, y = np.meshgrid(np.linspace(x0, x1, n + 1), np.linspace(y0, y1, n + 1), indexing="ij")
+    i = (np.arange(n)[:, None] * (n + 1) + np.arange(n)).ravel()
+    return np.stack([x.ravel(), y.ravel(), 0 * x.ravel()], 1), np.vstack([np.c_[i, i + n + 1, i + n + 2], np.c_[i, i + n + 2, i + 1]])
+
+
+WHOLE = plate(-600, 600, -400, 400)
+
+
+def on_table(folder, truth=(), eyes=None, monkeypatch=None):
+    if eyes is not None:
+        monkeypatch.setitem(EYES, "left", eyes)
+        monkeypatch.setitem(EYES, "right", eyes)
+    m = Made(folder, dict(truth), static=dict(table=(grid((*TOP, 30), -30, 2), False)))
+    f = folder / "truth" / "truth.json"
+    d = json.loads(f.read_text())
+    d["table"]["outline_m"] = [[-.6, -.4], [.6, -.4], [.6, .4], [-.6, .4]]
+    f.write_text(json.dumps(d))
+    return m
+
+
+def outline_of(made, *tables, objects=(), **more):
+    parts = {f"t{i}": ("support_extension", t) for i, t in enumerate(tables[1:])}
+    o = made.scan(dict(objects), dict(support=("support", tables[0]), **parts), **more)["table"]["outline"]
+    return o, {s["faces"]: s for s in o["sides"]}
+
+
+def ends(s):
+    return s["lowest_mm"], s["highest_mm"]
+
+
+def test_the_outline_of_an_exact_table_is_right(tmp_path, capsys):
+    o, s = outline_of(on_table(tmp_path), WHOLE)
+    assert [(k, v["counts"], v["right"]) for k, v in s.items()] == [("-y", True, True), ("+x", True, True), ("+y", True, True), ("-x", False, False)]
+    assert s["-y"]["places"] == 138 and s["-x"]["places"] == 0          # x -100 to 590, y all; 5 mm apart, 10 mm from the corners
+    assert all(np.abs(v["error_mm"]).max() < 0.01 for v in s.values() if v["places"])
+    assert (o["past_cm2"], o["lacks_cm2"], o["pieces"], o["holes"], o["simulation"]) == (0, 0, 1, 0, None) and o["farthest_mm"] < 0.01
+    out = capsys.readouterr().out.strip().split("\n")
+    i = next(i for i, x in enumerate(out) if x.startswith("table: "))
+    assert out[i + 1].startswith("outline: 3 of 3 sides right (-y 100 %, ") and "outline" not in out[-1]
+
+
+def test_the_outline_after_the_common_move(tmp_path):
+    X = np.eye(4)
+    X[:3, :3] = Rotation.from_rotvec(np.radians(3) * np.array([0.1, 0.2, 0.97])).as_matrix()
+    X[:3, 3] = [0.012, -0.015, 0.006]
+    o, s = outline_of(on_table(tmp_path), WHOLE, X=X, physics=np.vstack([WHOLE[0], WHOLE[0] - [0, 0, 20]]))
+    assert max(np.abs(v["error_mm"]).max() for v in s.values() if v["places"]) < 0.05
+    assert o["farthest_mm"] < 0.05 and o["simulation"]["farthest_mm"] < 0.05
+
+
+def test_a_table_moved_by_five_millimetres(tmp_path):
+    o, s = outline_of(on_table(tmp_path), plate(-600, 600, -395, 405))
+    assert ends(s["+y"]) == pytest.approx((5, 5), abs=0.05) and ends(s["-y"]) == pytest.approx((-5, -5), abs=0.05) and s["+x"]["right"]
+    assert not s["+y"]["right"] and s["+y"]["near"] == 0 and s["+y"]["p50_mm"] == pytest.approx(5, abs=0.05)
+    assert o["farthest_mm"] == pytest.approx(5, abs=0.05) and o["past_cm2"] == pytest.approx(60, abs=6) and o["lacks_cm2"] == pytest.approx(35, abs=3.5)
+
+
+def test_a_table_turned_by_two_degrees(tmp_path):
+    _, s = outline_of(on_table(tmp_path), at(plate(-600, 600, -400, 400), 0, 0, 2))
+    x = np.array(s["+y"]["at_mm"])[:, 0]
+    want = 400 / np.cos(np.radians(2)) + x * np.tan(np.radians(2)) - 400
+    e = np.array(s["+y"]["error_mm"])
+    far = x < 580                                                       # nearer to the corner the other side has come in, by 14 mm
+    assert np.abs(e - want)[far].max() < 0.02 and s["+y"]["highest_mm"] > 20 and e[far].min() < 0
+    assert e[x == 587.5] == pytest.approx(-31.6, abs=0.1) and s["+y"]["lowest_mm"] < -31
+
+
+def test_teeth_of_ten_millimetres(tmp_path):
+    teeth = [plate(x, x + 10, 400, 410, 1) for x in range(0, 200, 20)]
+    o, s = outline_of(on_table(tmp_path), WHOLE, *teeth)
+    y = s["+y"]
+    assert ends(y) == pytest.approx((0, 10), abs=0.05) and not y["right"] and s["-y"]["right"]
+    assert sum(e > 5 for e in y["error_mm"]) == 20 and y["near"] == pytest.approx(1 - 20 / y["seen"])
+    assert o["past_cm2"] == pytest.approx(10, abs=0.5) and o["farthest_mm"] == pytest.approx(10, abs=0.05) and o["pieces"] == 1
+
+
+def test_an_island_past_the_edge(tmp_path):
+    o, s = outline_of(on_table(tmp_path), WHOLE, plate(100, 140, 430, 445, 1))
+    assert s["+y"]["highest_mm"] == pytest.approx(45, abs=0.05) and s["+y"]["p50_mm"] == pytest.approx(0, abs=0.05)
+    assert o["pieces"] == 2 and o["past_cm2"] == pytest.approx(6, abs=0.3) and o["farthest_mm"] == pytest.approx(45, abs=0.05)
+
+
+@pytest.mark.parametrize("gap,pieces", [(1.4, 1), (2.6, 2)])
+def test_a_crack_parts_the_table_from_two_millimetres_on(tmp_path, gap, pieces):
+    assert outline_of(on_table(tmp_path), WHOLE, plate(100, 140, 400 + gap, 430, 1))[0]["pieces"] == pieces
+
+
+def test_a_gap_at_the_edge_and_a_hole(tmp_path):
+    # the table ends 20 mm short between x = 100 and 200, with a strip left at the very edge; and a hole of 30 x 40 mm in the middle
+    rest = [plate(-600, 0, -400, 380), plate(0, 600, -400, 0), plate(0, 600, 40, 380), plate(0, 285, 0, 40), plate(315, 600, 0, 40),
+            plate(-600, 100, 380, 400), plate(200, 600, 380, 400), plate(100, 200, 397, 400)]
+    o, s = outline_of(on_table(tmp_path), *rest)
+    e, x = np.array(s["+y"]["error_mm"]), np.array(s["+y"]["at_mm"])[:, 0]
+    assert e[(x > 100) & (x < 200)] == pytest.approx(-20, abs=0.05) and np.abs(e[(x < 100) | (x > 200)]).max() < 0.05
+    assert o["pieces"] == 1 and o["holes"] == 2 and o["lacks_cm2"] == pytest.approx(12 + 17, abs=0.8)
+
+
+def test_no_table_at_all_is_sixty_short():
+    assert [tc.place_error(r) for r in ([], [(-200, -0.8)], [(-200, -5), (-4.5, 0)], [(-200, -5), (-3, 0)], [(-200, 0), (20, 400)], [(-59, 2)])] == \
+        [-60, -0.8, 0, -5, 150, 2]
+
+
+def test_a_side_nobody_sees_is_not_judged(tmp_path, monkeypatch):
+    wall = dict(box=at(grid((1000, 20, 500), 0, 4), 250, 360))
+    m = on_table(tmp_path / "a", wall)
+    o, s = outline_of(m, plate(-600, 600, -400, 420), objects=wall)
+    assert s["+y"]["counts"]                                            # the left camera stands beyond the wall and sees the edge
+    low = inv(look_at(np.array([0.1, -0.9, 0.6]), [0.3, 0.1, TABLE]))   # both cameras before the wall
+    o, s = outline_of(on_table(tmp_path / "b", wall, low, monkeypatch), plate(-600, 600, -400, 420), objects=wall)
+    assert s["+y"]["seen"] == 0 and not s["+y"]["counts"] and s["+y"]["near"] is None and s["-y"]["counts"]
+    away = inv(look_at(np.array([0.3, -0.5, 0.2]), [0.3, -0.35, TABLE]))    # and near the other edge: the far one is outside the picture
+    o, s = outline_of(on_table(tmp_path / "c", {}, away, monkeypatch), plate(-600, 600, -400, 420))
+    assert s["+y"]["seen"] == s["+y"]["seen_in_depth"] == 0 and s["-y"]["seen"] > 0
+
+
+def test_the_simulations_table(tmp_path, capsys):
+    big = plate(-612, 612, -412, 412)[0]
+    o, s = outline_of(on_table(tmp_path), WHOLE, physics=np.vstack([big, plate(-650, 650, -450, 450)[0] - [0, 0, 30]]))    # wider below: only the top counts
+    assert o["simulation"]["farthest_mm"] == pytest.approx(12 * 2 ** 0.5, abs=0.05) and o["simulation"]["lacks_cm2"] == 0
+    assert o["simulation"]["past_cm2"] == pytest.approx((122.4 * 82.4 - 120 * 80), abs=10) and all(s[k]["right"] for k in ("-y", "+x", "+y"))
+    assert "the simulation's: " in capsys.readouterr().out
+
+
+def test_a_result_without_an_outline_reads_as_before(made, capsys):
+    res = made.scan(SCENE)
+    whole = capsys.readouterr().out.strip().split("\n")
+    f = made.dir / "o.json"
+    assert tc.main(["--table", str(f)]) == 0
+    new = capsys.readouterr().out
+    del res["table"]["outline"]
+    f.write_text(json.dumps(res))
+    assert tc.main(["--table", str(f)]) == 0
+    assert capsys.readouterr().out == new and tc.report(res).split("\n") == [x for x in whole if not x.startswith("outline: ")]
+
+
+def test_a_full_report_keeps_every_line_it_had(tmp_path, capsys):
+    many = {f"n{i:02d}": at(grid((40, 30, 35), n=2), -50 + 90 * (i % 8), -400 + 90 * (i // 8)) for i in range(42)}
+    res = Made(tmp_path, many).scan({n: m for n, m in many.items() if n > "n38"})
+    new = capsys.readouterr().out.strip().split("\n")
+    del res["table"]["outline"]
+    assert [x.split("; outline: ")[0] for x in new] == tc.report(res).split("\n") and "; outline: " in "".join(new)

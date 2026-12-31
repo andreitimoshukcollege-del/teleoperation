@@ -1,4 +1,5 @@
 """The state a build keeps for the second pass (teleop_recon.second.state): what goes in comes out, and a bad file is named as one."""
+import datetime
 import types
 import zipfile
 
@@ -26,6 +27,7 @@ def made_up(arm=True):
         seeds=seeds, plane=(np.array([0, 0, 1.0]), 0.0), median_depth={"left": (pin, depth)}, held_depth={}, view_list=[view, other],
         results={0: dict(accepted=True, describe="box", res="a large thing"), 1: dict(keep="hull", why="so")}, stacks=[("whole", ["masks"], {0, 1})],
         arm_kept=(K, [(np.eye(4) * (k + 1), depth + k) for k in range(5)]) if arm else None, V=rng.random((300, 3)), F=np.arange(300).reshape(-1, 3),
+        scan_id="2026-12-20-2141", built=datetime.datetime.fromtimestamp(1797363095.123, datetime.timezone.utc),
         fit_inputs=lambda s: ([(pin, mask, ~mask)], ["depth"], np.eye(4) * s.id))
     return build, mask, depth
 
@@ -36,6 +38,7 @@ def test_what_goes_in_comes_out(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["a.state"]          # nothing half written stays beside it
     s = state.State(tmp_path / "a.state")
 
+    assert s.get("scan") == dict(scan_id="2026-12-20-2141", built_utc_ms=1797363095123)
     t = s.get("table")
     assert t["ids"] == [0, 1] and t["held_depth"] == {} and t["plane"][1] == 0.0
     assert np.array_equal(t["median_depth"]["left"][1], depth) and t["median_depth"]["left"][1].dtype == np.float32

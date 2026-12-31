@@ -6,6 +6,7 @@
 A finished scan holds bodies and paint, no pictures; the second pass needs the pictures, the masks and the measured depth again.
 The entries:
 
+    scan        whose state it is: scan_id and built_utc_ms, as the scan file has them; a scan's second pass leaves both as they are
     table       plane, median_depth, held_depth, the seeds' ids and centres, what the fit said of each
     views       {name: the picture (jpg), its camera, the scan's own depth in it (depth_png, 0.1 mm)}
     others      the seeds, and the stacks that were split
@@ -131,6 +132,7 @@ def save(path, build):
 def _entries(w, build):
     said = {i: {k: r.get(k) for k in ("accepted", "keep", "describe", "why", "solids", "union", "sil_views", "dep_views")}
             for i, r in build.results.items()}
+    w.put("scan", dict(scan_id=build.scan_id, built_utc_ms=int(build.built.timestamp() * 1000)))
     w.put("table", dict(ids=[s.id for s in build.seeds], centres={s.id: s.centre for s in build.seeds}, plane=build.plane, said=said,
                         median_depth=build.median_depth, held_depth=getattr(build, "held_depth", None)))
     w.put("views", {v["name"]: _view(v) for v in build.view_list})

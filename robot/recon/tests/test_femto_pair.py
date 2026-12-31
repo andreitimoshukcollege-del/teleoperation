@@ -77,3 +77,32 @@ def test_a_comparison_that_cannot_run_is_said_and_not_hidden(monkeypatch):
     r = cli.compare_femtos(NS(recording="r", out="o"), "t", _cams(ok=False), said.append)
     assert "failed its own checks" in r["why"]
     assert cli.compare_femtos(NS(recording="r", out="o"), "t", {"left": _cams()["left"]}, said.append) is None
+
+
+def test_the_comparison_runs_on_a_build_that_is_only_loaded(monkeypatch):
+    """clouds() asks a Build that never went through its steps for the two still tables. From 2026-12-28 on static_cloud()
+    wrote into something only register() made, so every calibrate said NOT SHOWN here."""
+    import torch
+    from teleop_recon import build as bd
+    n, K = 96, np.array([[90.0, 0, 47.5], [0, 90.0, 47.5], [0, 0, 1]])
+    down = np.array([[0, -1.0, 0, 0], [-1.0, 0, 0, 0.4], [0, 0, -1.0, 0.45], [0, 0, 0, 1]])     # over the table, looking at it
+
+    def load(self):
+        self.frames = [NS(cam=NS(id=c, T_depth_base=lambda: down), fixed=True, depth_t=np.arange(8.0), depth_paths=list(range(8)),
+                          qd=np.zeros((8, 6)), rect=NS(K=K, w=n, h=n)) for c in ("left", "right")]
+
+    def plates(self):
+        self.plate = {c: dict(T=down, K=K, w=n, h=n, valid=np.ones((n, n), bool), img=np.full((n, n, 3), 128, np.uint8))
+                      for c in ("left", "right")}
+
+    def process(self, cf, idx):
+        up = 0.0 if cf.cam.id == "left" else 0.013      # the right table stands 13 mm over the left one
+        noise = np.random.default_rng(len(idx)).normal(0, 0.0005, (len(idx), n, n))
+        return torch.from_numpy((0.65 - up + noise).astype(np.float32)), None, None, None
+
+    for name, f in (("load", load), ("plates", plates), ("_process", process)):
+        monkeypatch.setattr(bd.Build, name, f)
+    parts = fp.clouds(["a recording"], "a calibration")
+    assert len(parts) == 3 and all(len(p[c][0]) > 1000 for p in parts for c in ("left", "right"))
+    r = fp.measure(parts)
+    assert r["result"] == fp.APART and abs(abs(r["whole"]["height_mm"]) - 13) < 1

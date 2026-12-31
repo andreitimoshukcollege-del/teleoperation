@@ -56,9 +56,9 @@ namespace Teleop.Bridge
         {
             BesideHost robot = default, copy = default; // what stays if something throws: a copy that is not in step, so it is lost
             BesideTable table = default;
-            _controls.ClearRealPlaces(); // out here, or the outlines of the last good frame would stay
             try
             {
+                _controls.ClearRealPlaces(); // before anything of the copy, or the outlines of the last good frame would stay
                 robot = _robot.ForBeside(now);
                 Copy.Tick(now);
                 TakeMarks(now);

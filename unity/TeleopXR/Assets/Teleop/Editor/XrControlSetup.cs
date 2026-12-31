@@ -696,9 +696,10 @@ namespace Teleop.XR.Editor
             }
 
             float z = LabLayout.BenchNearZ + 0.12f;
+            // Its label lies low behind it: standing higher, it covered the predictor and network buttons behind for a standing operator.
             Transform power = BuildButton(MotionButtonName, new Vector3(LabLayout.ArmBase.x - 0.5f, LabLayout.BenchTop, z), 0.11f, 0.06f,
                 "MotionButtonCap", new Color(0.9f, 0.12f, 0.1f), out Renderer powerCap); // red = off; recoloured at runtime
-            TextMeshPro powerLabel = LabParts.Label("Label", power, new Vector3(0f, 0.11f, 0.075f), Quaternion.Euler(15f, 0f, 0f),
+            TextMeshPro powerLabel = LabParts.Label("Label", power, new Vector3(0f, 0.045f, 0.075f), Quaternion.Euler(15f, 0f, 0f),
                 "ROBOT OFF", 0.45f, Color.white, new Vector2(0.3f, 0.1f), TextAlignmentOptions.Center, FontStyles.Bold);
             WireButton(power, MotionToggleButton.Role.Power, powerCap, powerLabel, 0.03f);
 

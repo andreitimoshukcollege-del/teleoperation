@@ -3250,7 +3250,7 @@ class Build:
                     Xt = tpos[y0:y0 + bh, x0:x0 + bw].cpu().numpy()[mine]
                     flat[mine] = surr.support_flat(Xt, md, self.support.n, self.support.d)
                 out, med = tx.matte_support(rgb[y0:y0 + bh, x0:x0 + bw], known, p["texel"] * atlas.scale, flat=flat,
-                                            mine=mine)
+                                            mine=mine, detail=info["support_detail"].get(pi))
                 rgb[y0:y0 + bh, x0:x0 + bw] = out
                 if med is not None:
                     matte[p["name"]] = [round(float(c), 3) for c in med]

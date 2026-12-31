@@ -2641,6 +2641,12 @@ class Build:
                 continue
             hs_f = fc @ s.plane[0] + s.plane[1]
             foot = s.footprint_fn(0.01)(fc) & (hs_f > 0.003)
+            if s.platform and s.top_m is not None:
+                # what rises over its level where a thing beside it stands is that thing's, whichever of the two comes first here
+                over = np.nonzero(foot & (hs_f > s.top_m + ob.PLATFORM_BAND))[0]
+                for o in self.seeds:
+                    if o is not s and o.on is s.on and len(over):
+                        foot[over[o.footprint_fn(0.01)(fc[over])]] = False
             if s.level == 0:
                 foots.append(s.footprint_fn(0.0))
             meta = dict(kind="object", seed_footprint_cm2=round(float(s.cells[0].sum() * s.grid ** 2 * 1e4), 1),

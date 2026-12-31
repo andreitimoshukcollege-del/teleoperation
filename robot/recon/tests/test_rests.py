@@ -4,9 +4,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from teleop_recon import keep, objects as ob, rests, turned
+from teleop_recon import build, keep, objects as ob, rests, turned
 from test_hollow import rounded, lathe
 from test_objects_evaluate import _box_surface, _drop_covered
+from test_scene_cleanup import grid, join
 from test_turned import arm_views, bottle, inputs, sizes
 
 PLANE = (np.array([0.0, 0.0, 1.0]), 0.0)
@@ -45,6 +46,23 @@ def test_a_thing_on_a_board_stays_there_even_at_its_edge(x0):
     before = thing.P.copy()
     assert rests.beside([board, thing], raw) == set()
     assert thing.on is board and thing.level == 1 and board.platform and np.array_equal(thing.P, before)
+
+
+def test_a_board_does_not_get_the_front_of_what_was_put_down_beside_it():
+    """A cloth with a vase on it and a bottle close beside it: once the bottle stood on the table too, the cloth was made first and
+    kept the bottle's front, 1 cm deep, as a thing with no name on it: a tower of 11 cm. What does stand on it nameless stays."""
+    (board, tin), raw = two(0.303)
+    assert rests.beside([board, tin], raw) == {tin.id}
+    board.platform, board.top_m = True, 0.02                     # the vase
+    V, F = join(grid(12, 12, 0.005, (0.303, -0.03, 0.10)), grid(6, 6, 0.005, (0.15, 0.0, 0.05)))      # the tin's top, and a toy's on the board
+    b = build.Build.__new__(build.Build)
+    hull = lambda s: dict(dep_views=2, keep="hull", why="", hull=(s.P[:3], np.array([[0, 1, 2]])))
+    b.__dict__.update(V=V, F=F, h=V[:, 2], seeds=[board, tin], support=None, log=print, scores={}, results={s.id: hull(s) for s in (board, tin)},
+                      robot_footprint=lambda: None, take_wires=lambda fc, parts: np.ones(len(fc), bool))
+    part = {p["name"]: p for p in b.parts_geometry()}
+    assert set(part) >= {f"object_{board.id}", f"object_{tin.id}"}
+    got = part[f"object_{board.id}"]
+    assert got["meta"]["on_top"]["pieces"] == 1 and abs(got["V"][:, 2].max() - 0.05) < 1e-6 and got["V"][:, 0].max() < 0.301
 
 
 @pytest.mark.parametrize("y1", [0.10, -0.04])

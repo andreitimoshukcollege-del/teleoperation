@@ -289,6 +289,26 @@ def test_the_told_table_past_the_box_is_drawn_and_painted_as_it_is_and_the_rest_
         assert np.abs(p["tex"].reshape(-1, 3).astype(int) - [110, 110, 115]).max() < 30        # table right up to the edge, no floor and nothing unpainted
 
 
+def test_what_stood_on_the_filled_table_is_not_painted_on_it():
+    """The table past the box is filled where a thing the scan lacks hid it: no camera's depth has the table there, so the
+    thing's colour stays off it."""
+    sp, plates, depth, scan, _ = _bench()
+    V, F, _ = sp.mesh()
+    patch = np.stack(np.meshgrid(np.arange(0.68, 0.76, 0.001), np.arange(-0.1, 0.0, 0.001)), -1).reshape(-1, 2)
+    P = np.c_[patch, np.full(len(patch), TABLE_Z)]
+    for cid, (view, D) in depth.items():
+        q = np.round(view.project(P)[0]).astype(int)        # the plates have the depth's own cameras
+        q = q[(q >= 0).all(1) & (q[:, 0] < D.shape[1]) & (q[:, 1] < D.shape[0])]
+        D[q[:, 1], q[:, 0]], plates[cid]["img"][q[:, 1], q[:, 0]] = 0, (230, 25, 25)
+    E = np.array([(0.62, -0.31, TABLE_Z), (0.81, -0.31, TABLE_Z), (0.81, 0.30, TABLE_Z), (0.62, 0.30, TABLE_Z)])
+    p = next(p for p in su.Surroundings(
+        sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
+        table=((V, F), (E, np.array([(0, 1, 2), (0, 2, 3)]), np.zeros(4, np.uint8))), people=su.PeopleMasker(mode="off"),
+        segmenter=_no_sam, log=lambda *a: None).parts() if p["name"] == "support_extension")
+    red = p["tex"][..., 0].astype(int) - p["tex"][..., 1]
+    assert (p["cls_tex"] == 0).mean() > 0.5 and (red > 40).mean() < 0.01, (red > 40).mean()      # a rim of mixed pixels
+
+
 def test_what_moved_during_the_recording_is_not_kept():
     """A pole the frames disagree about (the arm's cables passing, a person) is not drawn; with every pixel steady it
     is (the same bench as above)."""

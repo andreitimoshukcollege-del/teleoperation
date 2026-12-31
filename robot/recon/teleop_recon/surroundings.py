@@ -1107,13 +1107,28 @@ class Surroundings:
         col = Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.cpu().numpy()
         return sc, col
 
-    def _wta(self, X, zbs, exclude=(), edge_px=0):
+    def _on_ext_cells(self, a, b):
+        """Which places (a, b) along the support's u and v lie on the cells measured as table past the box."""
+        on = np.zeros(a.shape, bool)
+        if self._ext_cells is not None:
+            cells, lo = self._ext_cells
+            i, j = np.floor(a / self.sp.cell).astype(int) - lo[0], np.floor(b / self.sp.cell).astype(int) - lo[1]
+            ins = (i >= 0) & (i < cells.shape[0]) & (j >= 0) & (j < cells.shape[1])
+            on[ins] = cells[i[ins], j[ins]]
+        return on
+
+    def _wta(self, X, zbs, exclude=(), edge_px=0, bare=None):
+        """The best camera's colour of the points X and which were seen; bare (n,) bool: points a camera sees only where its
+        own depth lies on them (TABLE_TOL_M)."""
         best = np.zeros(len(X))
         col = np.zeros((len(X), 3))
         for cid, pm in sorted(self.mp.items()):
             if cid in exclude:
                 continue
             sc, c = self._sample(X, pm, zbs[cid], edge_px=edge_px)
+            if bare is not None and bare.any():
+                own = {cid: self.depth_views[cid]} if cid in self.depth_views else {}
+                sc[np.flatnonzero(bare)[~support_flat(X[bare], own, self.sp.n, self.sp.d, TABLE_TOL_M)]] = 0
             b = sc > best
             best[b] = sc[b]
             col[b] = c[b]
@@ -1481,7 +1496,10 @@ class Surroundings:
         tw, th = int(np.ceil((a1 - a0) / EXT_TEXEL)), int(np.ceil((b1 - b0) / EXT_TEXEL))
         A, B = np.meshgrid(a0 + (np.arange(tw) + 0.5) * EXT_TEXEL, b1 - (np.arange(th) + 0.5) * EXT_TEXEL, indexing="xy")
         X = sp.o - EXT_DROP_M * sp.n + A[..., None] * sp.u + B[..., None] * sp.v
-        col, seen = self._wta(X.reshape(-1, 3), zbs)
+        # where the table was filled up (tableoutline) a camera paints only what its depth has as the table: a thing or the
+        # floor it saw there instead may be missing from the scan, and then nothing else keeps its picture off the table
+        filled = ~self._on_ext_cells(A, B).ravel() if self.table is not None else np.zeros(tw * th, bool)
+        col, seen = self._wta(X.reshape(-1, 3), zbs, bare=filled)
         col, seen = col.reshape(th, tw, 3), seen.reshape(th, tw)
         import cv2
         # coverage: texels on the mesh; one its edge crosses is filled, not painted with what lies past the edge

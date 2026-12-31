@@ -885,6 +885,19 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Equal(90, Degrees(rig.Sim.Things[^1]), 0);
         }
 
+        [Fact]
+        public void ANewThingThatIsFirstHeardOfAfterItWasTurned_GetsTheShapeThatItsPoseTurns()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            Rig rig = FromFile(Enumerable.Range(0, 5).Select(i => Report(i, 200 * i, there, news: Turned())).ToArray());
+            rig.Run(2500);
+            var added = Assert.Single(rig.Sim.Added);
+            Near(new Vector3(0.18f, 0.07f, 0.025f), added.Pose);
+            Assert.Equal(90, Degrees(added.Pose), 0);
+            Vector3[] hull = NewThingFile.Finished(File.ReadAllBytes(added.Path), Convert.ToHexString(added.Sha)).Hull;
+            Assert.Equal(0.06f, hull.Max(v => v.X) - hull.Min(v => v.X), 3); // long along x, as it was before the turn
+        }
+
         [Theory]
         [InlineData(20, 60)] // it was placed there before its file came
         [InlineData(11, 60)] // its file came first, and the reports go on

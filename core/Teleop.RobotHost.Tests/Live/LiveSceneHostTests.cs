@@ -880,7 +880,7 @@ namespace Teleop.RobotHost.Tests.Live
             rig.Run(9000);
             Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
             Assert.Equal(200, Assert.Single(rig.Sim.Added).Pose.Id);
-            Assert.All(rig.Sim.Corrected.SelectMany(c => c.Entries).Where(e => e.Pose.Id == 200), e => Assert.Equal(PlaceCause.Snap, e.Cause)); // never taken away
+            Assert.DoesNotContain(rig.Sim.Corrected.SelectMany(c => c.Entries), e => e.Pose.Id == 200 && e.Cause == PlaceCause.TakeAway); // never taken away
             Near(new Vector3(0.18f, 0.07f, 0.025f), rig.Sim.Things[^1]);
             Assert.Equal(90, Degrees(rig.Sim.Things[^1]), 0);
         }

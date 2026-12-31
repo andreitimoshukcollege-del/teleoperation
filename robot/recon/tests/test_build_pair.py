@@ -164,6 +164,36 @@ def by_arm(build, monkeypatch):
     return make
 
 
+def in_stages(b, monkeypatch, apart=23, lined_up=True):
+    """The build's stages from pair() to the keyframes, where it stops; apart: what "arm depth" measures with the places it first
+    gets. What each stage did, in order."""
+    did, first = [], []
+
+    def arm_depth():
+        did.append("arm depth")
+        far = apart if not first else 4
+        first.append(1)
+        b.scores["arm_depth"] = dict(state="joined" if far <= 15 else "left out", fixed_apart_mm=far)
+        if far > 15:
+            b.calib_notes.append(f"{bd.ARM_UNUSED}: the fixed cameras contradict each other")
+    register = b.register
+    for name in ("load", "arm_begin", "plates", "pair"):        # (pair() has been)
+        monkeypatch.setattr(b, name, lambda: None)
+    monkeypatch.setattr(b, "register", lambda: (did.append("register"), register())[1])
+    monkeypatch.setattr(b, "fuse", lambda: did.append("fuse"))
+    monkeypatch.setattr(b, "add_arm_depth", arm_depth)
+    monkeypatch.setattr(b, "arm_frames", lambda: [0] * lined_up)
+    monkeypatch.setattr(b, "keyframes", lambda: 1 / 0)
+    b.wires = False
+    with pytest.raises(ZeroDivisionError):
+        b.stages()
+    b.sam_ahead.pool.shutdown()
+    return did
+
+
+ONCE = ["register", "fuse", "arm depth"]
+
+
 @pytest.mark.parametrize("deg, mm, moved", [(3, 0, True), (0, 14, True), (1.1, 6, False), (0, 0, False), (9, 0, False), (0, 80, False)])
 def test_the_arms_pictures_place_the_pair_only_where_they_ask_for_much(by_arm, deg, mm, moved):
     """Not within twice their own error (a file that is right stays), nor for more than a calibration is ever off."""
@@ -233,57 +263,88 @@ def test_a_solver_that_fails_says_nothing_of_the_pair(by_arm, monkeypatch, text,
 
 
 UNCERTAIN = dict(FOUND, accept=False, status="uncertain", why="only the depth asks for it")
+AGREE = dict(UNCERTAIN, status="agree")
 FAR_OFF, TURN = (15.2, 8.5), T((2, 0, -1), (12, 0, 5))
 
 
-@pytest.mark.parametrize("found, outline", [(UNCERTAIN, None), (FOUND, FAR_OFF)])
-def test_two_that_contradict_each_other_go_where_the_arms_pictures_say(by_arm, tmp_path, found, outline):
+@pytest.fixture
+def depth_tilts(monkeypatch):
+    """register() moves a depth stream too: the question has to be asked from before that."""
+    def on():
+        monkeypatch.setattr(bd.rg, "decide", lambda *a, **k: (True, "0.67 deg"))
+    return on
+
+
+@pytest.mark.parametrize("found, outline", [(UNCERTAIN, None), (AGREE, None), (FOUND, FAR_OFF)])
+def test_two_that_contradict_each_other_go_where_the_arms_pictures_say(by_arm, monkeypatch, tmp_path, depth_tilts, found, outline):
     """... also when pair() has moved them already. The record then holds the whole way from the calibration's places, so that
     neither the scan's reader nor a re-scan applies half of it, or any of it twice."""
     kw = dict(found=found, outline=outline, pair_dir=str(tmp_path / "pairs"))
-    b, ref, cid = by_arm(TURN, **kw)
+    b, ref, cid = by_arm(TURN, debug_dir=str(tmp_path), **kw)
     old = poses(b)
-    b.register()
+    depth_tilts()
+    assert in_stages(b, monkeypatch) == 2 * ONCE and b.calls == [True, False]
     now, r = poses(b), json.loads(json.dumps(b.registration, default=bd._json_default))
-    assert b.calls == [False, True, False] and r["pair"]["by_arm"] and b.scores["pair"]["status"] == "corrected"
-    for k in ("colour", "depth"):
-        assert np.abs(inv(now[ref, k]) @ now[cid, k] - inv(old[ref, k]) @ TURN @ old[cid, k]).max() < 1e-7
+    assert r["pair"]["by_arm"] and b.scores["pair"]["status"] == "corrected"
+    assert np.abs(inv(now[ref, "colour"]) @ now[cid, "colour"] - inv(old[ref, "colour"]) @ TURN @ old[cid, "colour"]).max() < 1e-7
     assert same({c: b.plate[c]["T"] for c in b.plate}, {c: k.T_color_base() for c, k in b.rig.cameras.items()})
     untouched = by_arm()[0]
     untouched.rig.cameras = cams()
-    apply_registration(untouched.rig.cameras, r)
+    apply_registration(untouched.rig.cameras, r)                # both the pair's way and, once, the depth streams' after it
     assert same(poses(untouched), now, 1e-6)
+    used = json.loads((tmp_path / "calib-used.json").read_text())["cameras"]
+    assert same(now, {(c, k): np.array(used[c]["streams"][s]["pose"]["T_base_cam"]) for c in used
+                      for k, s in (("colour", "color"), ("depth", "depth"))}, 1e-7)
     way = pair._angle(np.array(r["pair"]["moves"][ref]).T @ np.array(r["pair"]["moves"][cid]))
     assert r["pair"]["rotation_deg"] == pytest.approx(way, abs=0.01)
-    rescan = by_arm(pictures=False, **kw)[0]
-    rescan.register()
-    assert rescan.kept["reused"] and rescan.calls == [] and same(poses(rescan), now, 1e-12)
     notes = [n for n in b.calib_notes if "fixed cameras" in n]
     assert len(notes) == 1 and "23 mm apart, and 4 mm once moved" in notes[0]
+    rescan = by_arm(pictures=False, **kw)[0]
+    depth_tilts()
+    rescan.register()
+    assert rescan.kept["reused"] and rescan.calls == [] and same(poses(rescan), now, 1e-12)
 
 
 @pytest.mark.parametrize("found, how, calls", [
-    (UNCERTAIN, dict(apart=(14.9, 1)), [False]),                # no contradiction
-    (FOUND, dict(apart=(11, 1), outline=FAR_OFF), [False]),
-    (UNCERTAIN, dict(tied=(90, 3)), [False]),                   # one alone agrees with itself
-    (UNCERTAIN, dict(why="too few points"), [False, True]),
-    (UNCERTAIN, dict(apart=(41, 16)), [False, True, False]),    # still one
-    (UNCERTAIN, dict(apart=(20, 11)), [False, True, False]),    # ... or not much less of one
-    (UNCERTAIN, dict(C=T((0, 0, 1), (5, 0, 0))), [False, True]),        # within twice its own error
-    (FOUND, dict(C=T((-3, 2, -1.5), (0, 0, 0)), outline=FAR_OFF), [False, True]),   # with pair()'s own more than a calibration is ever off
-    (UNCERTAIN, dict(pictures=False), []), (FOUND, dict(outline=(3, 4.3)), []), (FOUND, dict(outline=(None, 2)), [])])
-def test_two_that_do_not_or_still_would_stay_where_pair_left_them(by_arm, found, how, calls):
-    b, *_ = by_arm(**{"C": TURN, "found": found, **how})
-    old, record, notes = poses(b), json.dumps(b.registration), list(b.calib_notes)
-    b.register()
-    assert b.calls == calls and same(poses(b), old, 1e-15)
-    assert json.dumps({"pair": b.registration["pair"]}) == record and b.calib_notes == notes and not b.warnings
+    (UNCERTAIN, dict(why="too few points"), [True]),
+    (UNCERTAIN, dict(apart=(23, 16)), [True, False]),           # still one
+    (UNCERTAIN, dict(apart=(23, 12)), [True, False]),           # ... or not much less of one
+    (UNCERTAIN, dict(tied=(90, 3)), [True, False]),             # one alone agrees with itself
+    (UNCERTAIN, dict(C=T((0, 0, 1), (5, 0, 0))), [True]),       # within twice its own error
+    (FOUND, dict(C=T((-3, 2, -1.5), (0, 0, 0))), [True])])      # with pair()'s own more than a calibration is ever off
+def test_an_answer_that_is_not_taken_changes_nothing(by_arm, monkeypatch, depth_tilts, found, how, calls):
+    after = []
+    for asks in (True, False):
+        b, *_ = by_arm(**{"C": TURN, "found": found, **how})
+        depth_tilts()
+        if not asks:
+            monkeypatch.setattr(b, "pair_contradicted", lambda: False)
+        assert in_stages(b, monkeypatch) == ONCE and b.calls == calls * asks and not b.warnings
+        after.append((poses(b), json.dumps([b.registration, b.scores, b.calib_notes], default=bd._json_default)))
+    assert same(after[0][0], after[1][0], 1e-15) and after[0][1] == after[1][1]
 
 
-def test_the_outlines_warning_goes_when_it_is_no_longer_so(by_arm):
+@pytest.mark.parametrize("found, how, stages, did", [
+    (UNCERTAIN, {}, dict(apart=15), ONCE), (FOUND, dict(outline=FAR_OFF), dict(apart=11), ONCE), (AGREE, {}, dict(apart=4), ONCE),
+    (UNCERTAIN, dict(pictures=False), {}, ONCE),
+    (UNCERTAIN, dict(outline=FAR_OFF), dict(lined_up=False), ONCE[:2])])     # without the arm's depth it is not known here
+def test_where_no_contradiction_was_found_nothing_is_asked(by_arm, monkeypatch, found, how, stages, did):
+    b, *_ = by_arm(TURN, found=found, **how)
+    asked = []
+    for name in ("pair_again", "pair_by_arm", "arm_plates"):
+        monkeypatch.setattr(b, name, lambda *a, **k: asked.append(a))
+    assert in_stages(b, monkeypatch, **stages) == did and not asked and not b.calls
+
+
+def test_a_refused_pair_was_asked_already(by_arm, monkeypatch):
+    b, *_ = by_arm(TURN, why="too few points")
+    assert in_stages(b, monkeypatch) == ONCE and b.calls == [True]
+
+
+def test_the_outlines_warning_goes_when_it_is_no_longer_so(by_arm, monkeypatch):
     b, *_ = by_arm(TURN, found=FOUND, outline=FAR_OFF)
     b.warnings = [f"[pair] {bd.PAIR_OFF} (15 px)", "[pair] another", "[depth] this"]
-    b.register()
+    in_stages(b, monkeypatch)
     assert b.warnings == ["[pair] another", "[depth] this"]
 
 

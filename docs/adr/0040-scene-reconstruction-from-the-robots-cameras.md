@@ -4115,10 +4115,10 @@ and the lab's own of 20 December).
 ## Amendment 22 (2026-12-31): blades and foot plates, things that touch, round things one camera knows, and what a thing stands on
 
 The full scan's shapes were the limit after amendment 20. So the causes of what was wrong on known simulated tables were
-counted, and the largest ones worked on. Four repairs are in (items 1 to 4); another one and two rules of the live scan are not
-(items 6 and 7). *Right* means: every edge within 3 mm or 2 %, the middle within 10 mm, turned by at most 5 degrees, and 95 %
-of the seen surface within 5 mm. Simulated tables and recordings of the lab; nothing ran at the robot. Spike numbers, not in
-`results/`, so not citable.
+counted, and the largest ones worked on. Four repairs of the shapes are in (items 1 to 4), and one of the fixed cameras' places
+(item 5). Another one and two rules of the live scan are not (items 7 and 8). *Right* means: every edge within 3 mm or 2 %, the
+middle within 10 mm, turned by at most 5 degrees, and 95 % of the seen surface within 5 mm. Simulated tables and recordings of the
+lab; nothing ran at the robot. Spike numbers, not in `results/`, so not citable.
 
 **1. Thin parts of thick things (`thinparts.py`).** A screwdriver's blade or an angle bracket's foot plate is a strip of 4 to 9
 pixels. No depth camera measures it and the outlines were cut to the thick part, so the scan built a grip without its blade.
@@ -4162,24 +4162,43 @@ It moves nothing off a base measured lower than 15.2 mm: the side of such a base
 one flush with its edge, and things flush on bases of 12 to 14 mm would have sunk. What stands beside so low a base ends in the
 air as before.
 
-**5. Items 1 to 3 together, without item 4.** Of the known tables 6 were built again with all of them: 22 of 47 things were
-right before and 31 after, none was lost and no new false part came. 13 tables with items 1 and 2 alone: 41 of 110 before, 46
-after, none lost. The other known tables were not compared. On the lab's five recordings every part is there as before and no
-size changes by more than 1 mm. The steps' own time there is 0.0 to 0.8 s for the thin parts and 0.9 s instead of 0.6 s for item
-2; that of item 3 and of the whole build was not measured.
+**5. Two fixed cameras that contradict each other (how it works: amendment 18, item 5a).** On 2 of 92 known simulated tables the two
+fixed cameras put the same thing 28.0 and 18.4 mm apart, although their pictures had been compared. The scan then used no depth and
+no pictures of the arm camera at all. Now the arm's pictures are asked, and the two cameras put the same thing 4.2 and 5.3 mm apart.
+Right things go from 2 to 5 of 13, by itself and together with items 1 to 4. What it costs:
+- **Two things that were right are lost,** a vase and a tin, and a post that belongs to the room becomes an object.
+- **It missed its limit for the time.** Such a scan takes about 35 s longer (80 -> 115 s and 84 -> 119 s); 25 s were allowed. It is
+  in all the same, because without it the arm camera is lost for the whole scan, and because no other scan is changed or slower.
+- Both tables were used while building it, and no other table shows this fault. So nothing says yet how it does on a new one.
 
-**6. Tried and left out: the arm's outline as a second witness for where the fixed cameras stand.** Where the matches'
+**6. All together.** Things right without items 1 to 5, and with them. Item 5 changes only two of these tables, both in the second row.
+
+| Simulated tables | things | right before | items 1 to 3 | items 1 to 4 |
+|---|---|---|---|---|
+| the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 |
+| ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 (24 with item 5) |
+| ten more unseen ones | 73 | 26 | 28 | not counted |
+
+- **On unseen tables items 1 to 3 gain much less than on those they were made on:** 2 of 142 things. In the first unseen ten, things
+  wrongly joined with another went from 4 to 2. (Item 4 was built on half of the tables in the first two rows.)
+- The lab's five recordings (three days, two of them re-scans) come out as before to the last digit with all five items: the same
+  parts, sizes, places and paint. So there they neither help nor harm.
+- Build time with items 1 to 4, alone on an RTX 5090: the full scan of 2026-12-20 takes 44.3 s (44.4 s before), its re-scan 25.1 s
+  (25.1 s), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of the five. On 23 simulated tables with more things on them the changed steps take 2 s more in the middle and 18 s
+  at most, in builds of about 180 s beside other runs.
+
+**7. Tried and left out: the arm's outline as a second witness for where the fixed cameras stand.** Where the matches'
 correction left that outline over its limit, one solve took both cameras' places from the matches, the table and the outline.
 The outline came under 1.7 pixels on all six tables. But in full builds 3 of the 8 things it was meant for came right, and 5
 others were lost. An outline about 5 pixels off was seen where the two cameras stood 8 to 20 mm wrong to each other and where
 it was 3 mm, so it can't say when to act. Sliding the cameras by 0.5 mm changed 1 or 2 things a table: which single things are
 right there is mostly chance.
 
-**7. Two rules of the live scan are left out too.** They had to bring fewer wrong places than 4 on the known tables and 5 on
+**8. Two rules of the live scan are left out too.** They had to bring fewer wrong places than 4 on the known tables and 5 on
 83 to 88, and both numbers stayed. One of them does take away the only false `moved`: no thing is told `moved` to a place more
 than 15 mm further above everything known there than it stood in the scan.
 
-**8. What is still wrong.** Open boxes: 2 of 10 were right before this, and five came out 6 to 17 mm too big on both sides, with
+**9. What is still wrong.** Open boxes: 2 of 10 were right before this, and five came out 6 to 17 mm too big on both sides, with
 walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box, one beside a low base (item 4) or on something
 wrongly taken for a platform, a flush pile that both pictures show as one, a foot plate without any depth, a ball whose fitted
 shape is nearly as good as the body.

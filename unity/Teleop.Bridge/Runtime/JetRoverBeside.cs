@@ -51,29 +51,42 @@ namespace Teleop.Bridge
         public BesideStage Stage => _rules.Stage;
         public string Text => _rules.Text;
 
-        /// <summary>One frame, after the robot's link had its own <c>Tick</c> and before a command is sent.</summary>
+        /// <summary>One frame, after the robot's link had its own <c>Tick</c> and before a command is sent. If anything of the copy throws, the copy is lost and gets no command.</summary>
         public void Step(long now, JetRoverMotionMode mode)
         {
+            BesideHost robot = default, copy = default; // what stays if something throws: a copy that is not in step, so it is lost
+            BesideTable table = default;
+            _controls.ClearRealPlaces(); // out here, or the outlines of the last good frame would stay
             try
             {
+                robot = _robot.ForBeside(now);
                 Copy.Tick(now);
+                TakeMarks(now);
+                long poses = _controls.World != null ? _controls.World.PosesApplied : 0;
+                if (poses != _posesSeen) (_posesSeen, _posesAt) = (poses, now);
+                table = new BesideTable
+                {
+                    ScanWorldDrawn = _controls.InScanWorld,
+                    SecondsSinceLastFrame = _posesAt == long.MinValue ? float.PositiveInfinity : (now - _posesAt) / (float)_tps,
+                    Person = Copy.Side.LastLook.Person,
+                };
+                copy = Copy.ForBeside(now); // last: only a copy of which nothing threw is in step
             }
             catch (Exception e)
             {
-                Failed("its link", e, now); // no frame came of it, so BesideRobot says that the copy is lost
+                Failed("its frame", e, now);
             }
 
-            long poses = _controls.World != null ? _controls.World.PosesApplied : 0;
-            if (poses != _posesSeen) (_posesSeen, _posesAt) = (poses, now);
-            var table = new BesideTable
+            _rules.Update(now, JetRoverJointStateLink.ToWire(mode), robot, copy, table);
+            try
             {
-                ScanWorldDrawn = _controls.InScanWorld,
-                SecondsSinceLastFrame = _posesAt == long.MinValue ? float.PositiveInfinity : (now - _posesAt) / (float)_tps,
-                Person = Copy.Side.LastLook.Person,
-            };
-            _rules.Update(now, JetRoverJointStateLink.ToWire(mode), _robot.ForBeside(now), Copy.ForBeside(now), table);
-            Tell();
-            TakeMarks(now);
+                Tell();
+            }
+            catch (Exception e)
+            {
+                Failed("what it says", e, now);
+                _rules.Update(now, JetRoverJointStateLink.ToWire(mode), robot, default, default);
+            }
         }
 
         /// <summary>One encoded command: the robot first, then, while both are together, the copy. The caller tells the robot's link of it, then this one.</summary>
@@ -93,7 +106,17 @@ namespace Teleop.Bridge
             }
         }
 
-        public void SetMotionMode(JetRoverMotionMode mode, long now) => Copy.SetMotionMode(mode, now);
+        public void SetMotionMode(JetRoverMotionMode mode, long now)
+        {
+            try
+            {
+                Copy.SetMotionMode(mode, now);
+            }
+            catch (Exception e)
+            {
+                Failed("its motion mode", e, now);
+            }
+        }
 
         /// <summary>The app is going: the copy hears it too, after the robot.</summary>
         public void FlushOperatorMessage(long now, int copies)
@@ -119,7 +142,6 @@ namespace Teleop.Bridge
         /// <summary>The things to be outlined at their real places this frame: those the copy's host marks in its last look.</summary>
         private void TakeMarks(long now)
         {
-            _controls.ClearRealPlaces();
             foreach (RealElsewhere mark in Copy.Side.LastLook.Marks(now, _tps)) _controls.AddRealPlace(mark.Id, mark.Real);
         }
 

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using Teleop.Bridge;
+using Teleop.Core.Contracts;
 using Teleop.Core.Types;
 using Teleop.RobotArm.Operator;
 using Teleop.RobotArm.Types;
@@ -182,11 +183,34 @@ namespace Teleop.XR.Editor
             run.CheckWords(Bad);
             Done();
 
-            // The later checks find the things where they were.
+            // Whatever of the copy throws, the robot's frame goes on. The app's log says it as an error, which does not end this check.
             run.RobotHost.Power = ArmPowerState.Holding;
             run.CopyHost.Joints = both;
+            Row("7 the copy's link throws");
+            Until(() => run.Beside.DrawCopy, 3, "together");
+            run.CopyClock.Throws = true;
+            try
+            {
+                run.CheckCommands(false, Bad, () =>
+                {
+                    run.Frame();
+                    if (run.Beside.Stage != BesideStage.Lost) Bad($"after the first such frame the stage is {run.Beside.Stage}, expected {BesideStage.Lost}");
+                    Says(BesideRobot.LostText, red);
+                });
+            }
+            catch (Exception e)
+            {
+                Bad($"the frame threw, so the robot got no command: {e.Message}");
+            }
+
+            run.CopyClock.Throws = false;
+            run.Run(BesideRobot.AgainHoldSeconds - 0.1);
+            if (run.Beside.DrawCopy) Bad("together again before the hold was over");
+            Until(() => run.Beside.DrawCopy, WithinSeconds, "together again");
+            Done();
+
+            // The later checks find the things where they were.
             Row("the end");
-            Until(() => run.Beside.DrawCopy, 3, "together again");
             run.Run(0.2);
             run.CheckThings(Bad);
             run.End();
@@ -274,6 +298,18 @@ namespace Teleop.XR.Editor
                 return Off(drawn, t.Middle, new ObjectPose(t.Pose.Id, 0, at.X, at.Y, at.Z, t.Pose.Qw, t.Pose.Qx, t.Pose.Qy, t.Pose.Qz));
             }
 
+            /// <summary>The check's clock as the copy's link reads it; it throws while the switch is on.</summary>
+            public sealed class ThrowingClock : ITimeAuthority
+            {
+                private readonly ITimeAuthority _clock;
+
+                public ThrowingClock(ITimeAuthority clock) => _clock = clock;
+
+                public bool Throws { get; set; }
+                public long TicksPerSecond => _clock.TicksPerSecond;
+                public long NowTicks => Throws ? throw new InvalidOperationException("the check's own error") : _clock.NowTicks;
+            }
+
             /// <summary>The app's frame with a robot and its copy, on this feed's clock and things.</summary>
             public sealed class BesideRun
             {
@@ -315,11 +351,11 @@ namespace Teleop.XR.Editor
                     using var sha = SHA256.Create();
                     byte[] scene = sha.ComputeHash(own);
                     var sync = new ClockSyncConfig(32, 0.2f, 2 * tps, 3.0, 3);
-                    JetRoverJointStateLink Link(BesideCheckHost host) => new JetRoverJointStateLink(host, feed._clock, profile, sync,
+                    JetRoverJointStateLink Link(BesideCheckHost host, ITimeAuthority clock) => new JetRoverJointStateLink(host, clock, profile, sync,
                         new[] { new JointPredictorPresetData { Label = "hold-last", Predictor = "hold-last" } }, "hold-last", 200, 0.4f, new byte[0], null,
                         new WorldState(XrJetRoverWorldSetup.LoadScene(), scene));
-                    _robot = Link(RobotHost);
-                    JetRoverJointStateLink copy = Link(CopyHost);
+                    _robot = Link(RobotHost, feed._clock);
+                    JetRoverJointStateLink copy = Link(CopyHost, CopyClock = new ThrowingClock(feed._clock));
                     _both = new OperatorSideControls(copy.Side, feed._clock, () => feed._armBase, () => true);
                     _both.ScanWorld.SetScan(recon.Scan.Parts, feed._sha); // the twin does this when a scan comes; this one is drawn already
                     Beside = new JetRoverBeside(RobotHost, _robot, CopyHost, copy, _both, tps);
@@ -329,6 +365,7 @@ namespace Teleop.XR.Editor
 
                 public BesideCheckHost RobotHost { get; }
                 public BesideCheckHost CopyHost { get; }
+                public ThrowingClock CopyClock { get; }
                 public JetRoverBeside Beside { get; }
                 public JetRoverArmRig Solid { get; }
                 public JetRoverArmRig Faint { get; }
@@ -473,11 +510,12 @@ namespace Teleop.XR.Editor
                     }
                 }
 
-                /// <summary>What a second of commands does: the robot gets each, and first; the copy the same bytes, or none.</summary>
-                public void CheckCommands(bool copyToo, Action<string> bad)
+                /// <summary>What a second of commands does, and those of <paramref name="first"/> before it: the robot gets each, and first; the copy the same bytes, or none.</summary>
+                public void CheckCommands(bool copyToo, Action<string> bad, Action first = null)
                 {
                     _orders.Clear();
                     _sent = 0;
+                    first?.Invoke();
                     Run(1);
                     int robot = _orders.Count(o => o.To == RobotHost), copy = _orders.Count - robot, expected = copyToo ? _sent : 0;
                     Debug.Log($"{Tag} beside: of {_sent} commands the robot got {robot}, the copy {copy}");

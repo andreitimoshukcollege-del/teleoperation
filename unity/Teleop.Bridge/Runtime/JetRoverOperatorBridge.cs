@@ -165,12 +165,17 @@ namespace Teleop.Bridge
             get => _motionMode;
             set
             {
-                _motionMode = value;
-                _motionModeSet = true;
-                _motionOffReason = "";
-                _jointStateLink?.SetMotionMode(value, NowTicks);
+                SetRobotMotionMode(value);
                 _beside?.SetMotionMode(value, NowTicks);
             }
+        }
+
+        private void SetRobotMotionMode(JetRoverMotionMode value)
+        {
+            _motionMode = value;
+            _motionModeSet = true;
+            _motionOffReason = "";
+            _jointStateLink?.SetMotionMode(value, NowTicks);
         }
 
         private string _motionOffReason = "";
@@ -181,7 +186,7 @@ namespace Teleop.Bridge
         /// <summary>
         /// ROBOT OFF without the button (the headset taken off; docs/adr/0023 decision 5): park, then relax.
         /// The relax request goes out at once, three times, in case the app is about to be suspended and
-        /// cannot repeat it. Does nothing when already off.
+        /// cannot repeat it. The simulated copy hears of it only after that. Does nothing when already off.
         /// </summary>
         public override void TurnOffNow(string reason)
         {
@@ -190,9 +195,10 @@ namespace Teleop.Bridge
                 return;
             }
 
-            MotionMode = JetRoverMotionMode.Off;
+            SetRobotMotionMode(JetRoverMotionMode.Off);
             _motionOffReason = reason ?? "";
             _jointStateLink?.FlushOperatorMessage(NowTicks, 3);
+            _beside?.SetMotionMode(JetRoverMotionMode.Off, NowTicks);
             _beside?.FlushOperatorMessage(NowTicks, 3);
             Debug.Log($"[xr] robot motion -> Off: {MotionOffReason}");
         }

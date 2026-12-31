@@ -4112,13 +4112,13 @@ and the lab's own of 20 December).
 - *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
   estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.
 
-## Amendment 22 (2026-12-31): blades and foot plates, things that touch, round things one camera knows, and what a thing stands on
+## Amendment 22 (2026-12-31): blades and foot plates, things that touch, round things, what a thing stands on, the table's paint
 
 The full scan's shapes were the limit after amendment 20. So the causes of what was wrong on known simulated tables were
 counted, and the largest ones worked on. Four repairs of the shapes are in (items 1 to 4), and one of the fixed cameras' places
-(item 5). Another one and two rules of the live scan are not (items 7 and 8). *Right* means: every edge within 3 mm or 2 %, the
-middle within 10 mm, turned by at most 5 degrees, and 95 % of the seen surface within 5 mm. Simulated tables and recordings of the
-lab; nothing ran at the robot. Spike numbers, not in `results/`, so not citable.
+(item 5). The table's paint is repaired too (item 10). One more repair and two rules of the live scan are not in (items 7 and 8).
+*Right* means: every edge within 3 mm or 2 %, the middle within 10 mm, turned by at most 5 degrees, and 95 % of the seen surface
+within 5 mm. Simulated tables and recordings of the lab; nothing ran at the robot. Spike numbers, not in `results/`, so not citable.
 
 **1. Thin parts of thick things (`thinparts.py`).** A screwdriver's blade or an angle bracket's foot plate is a strip of 4 to 9
 pixels. No depth camera measures it and the outlines were cut to the thick part, so the scan built a grip without its blade.
@@ -4179,34 +4179,44 @@ Right things go from 2 to 5 of 13, by itself and together with items 1 to 4. Wha
   in all the same, because without it the arm camera is lost for the whole scan, and because no other scan is changed or slower.
 - Both tables were used while building it, and no other table shows this fault. So nothing says yet how it does on a new one.
 
-**6. All together.** Things right without items 1 to 5, and with them:
+**6. All together.** Things right without items 1 to 5, and with them. *The two rules* are the ends of items 2 and 4. Item 10
+changes no shape, so it changes nothing here:
 
 | Simulated tables | things | before | items 1 to 3 | items 1 to 4 | all five | and the two rules |
 |---|---|---|---|---|---|---|
-| the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 | 138 | 139 |
-| ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 | 24 | 24 |
-| ten more, unseen for items 1 to 3 | 73 | 26 | 28 | not counted | not counted | 28 |
+| a fourth ten, unseen for everything here | {{THINGS}} | {{MAIN_RIGHT}} | not counted | not counted | not counted | {{PKG_RIGHT}} |
 | a third ten, unseen for all five | 65 | 24 | not counted | not counted | 26 | 29 |
+| ten more, unseen for items 1 to 3 | 73 | 26 | 28 | not counted | not counted | 28 |
+| ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 | 24 | 24 |
+| the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 | 138 | 139 |
 
-- **On unseen tables the repairs gain far less than on those they were made on:** about 70 to 75 of 207 things in the three groups
-  of ten, against 118 to 138 of 265. Only the first figure of a group that was still unseen says what a new table can expect. Item
-  4 was built on half of the tables in the first two rows, and item 5 on two of the second. In the first unseen ten, things
-  wrongly joined with another went from 4 to 2.
+- **The fourth ten, counted once with everything:** {{WON}} things won and {{LOST}} lost. Parts that hang: {{MAIN_HANG}} before,
+  {{PKG_HANG}} after. Things missing or joined together: {{MAIN_GONE}} before, {{PKG_GONE}} after.
+
+OPEN: (if PKG_RIGHT is above MAIN_RIGHT) It is the only ten counted with everything, and more things are right there than before.
+OPEN: (if not) It is the only ten counted with everything, and no more things are right there than before.
+
+- **Only the first count of a group that was still unseen says what a new table can expect.** Over the four groups of ten these
+  first counts add up to {{UNSEEN_BEFORE}} right things before and {{UNSEEN_AFTER}} after, of {{UNSEEN_THINGS}}. In the first three
+  the repairs gained far less than on the tables they were made on: 70 to 74 of 207, against 118 to 138 of 265. Item 4 was built
+  on half of the tables in the last two rows, and item 5 on two of the first unseen ten. In that ten, things wrongly joined with
+  another went from 4 to 2.
 - **The third ten, counted once with all five items, won 5 things and lost 3,** and 7 parts hung instead of 6. All three losses
   were on one table. A notebook was lost to the strip of a bowl's rim (item 2). With the same wrong cut two parts tipped, and a
   near tie between two shapes of a small bin (their losses 0.5 % apart) went the wrong way. A cloth was lost to the front of the
   bottle beside it (item 4).
-- **The two rules at the ends of items 2 and 4 were made from that table,** so the last column is no figure for unseen tables.
-  With them all three are right again. They were then checked on all 65 tables of this list. 16 were built again whole, that table
-  and the second ten among them; on the other 49 the rules have nothing to act on, or decide the same on kept inputs. Outside that
-  one table one more thing came right, and none was lost. In all, 188 of the 472 things were right before the items and 220 are
-  now: 36 won and 4 lost, two of the four being the price of item 5. Of 41 parts that hung 28 are left, and no table has more of
-  them than before.
-- The lab's five recordings (three days, two of them re-scans) come out as before to the last digit with all five items and the
-  two rules: the same parts, sizes, places and paint. So there they neither help nor harm.
-- Build time with items 1 to 4, alone on an RTX 5090: the full scan of 2026-12-20 takes 44.3 s (44.4 s before), its re-scan 25.1 s
-  (25.1 s), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of the five. On 23 simulated tables with more things on
-  them the changed steps take 2 s more in the middle and 18 s at most, in builds of about 180 s beside other runs.
+- **The two rules were made from that table,** so in the last column only the fourth ten's figure is one for unseen tables. With
+  the rules all three are right again. They were then checked on the 65 tables of the other four rows. 16 were built again whole,
+  that table and the second ten among them; on the other 49 the rules have nothing to act on, or decide the same on kept inputs.
+  Outside that one table one more thing came right, and none was lost. In all, 188 of the 472 things on these 65 tables were right
+  before the items and 220 are now: 36 won and 4 lost, two of the four being the price of item 5. Of 41 parts that hung 28 are
+  left, and no table has more of them than before.
+- In the lab's five recordings (three days, two of them re-scans) all shapes, sizes and places come out as before, to the last
+  digit, with everything here. Only the table's paint differs (item 10). So for shapes the repairs neither help nor harm there.
+- Build time, alone on an RTX 5090: the full scan of 2026-12-20 takes {{T_PKG}} s with everything ({{T_MAIN}} s before). With items
+  1 to 4 its re-scan took 25.1 s (25.1 s before), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of the five. On 23
+  simulated tables with more things on them the changed steps of items 1 to 4 take 2 s more in the middle and 18 s at most, in
+  builds of about 180 s beside other runs.
 - Beside the items: a full graphics card is now also known by the text that PyTorch leaves when the driver's files are newer than
   the loaded driver (`device.py`). It wasn't, and such a scan came out without any cable. Now the cables are asked for again after
   the fits, or the build ends without a scan and says why.
@@ -4226,3 +4236,27 @@ than 15 mm further above everything known there than it stood in the scan.
 walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box, one beside a low base (item 4) or on something
 wrongly taken for a platform, a flush pile that both pictures show as one, a foot plate without any depth, a ball whose fitted
 shape is nearly as good as the body.
+The table itself: the scan's goes past the true edge, on fifteen known simulated tables by 7 to 40 mm, about 20 in the middle, and
+near the arm it can also end too early. On a plain dark table item 10's paint can show dark patches on that rim. A separate job.
+
+**10. The table's paint (`support_detail` and `matte_support` in `texture.py`).** The table is painted in its median colour, plus
+the detail that stands out from it. That detail was taken from the blend of all pictures, against the blend's own median. Where one
+picture's footprint, exposure or glare ends the blend has a step, and the step stayed on the table as a smear. To keep those down
+all detail fainter than a tenth was dropped, and seams and wood grain with it. Now each picture's detail is taken against its own
+surroundings and blended after that. That leaves no step, and only detail under 2 % is dropped. What a fixed camera sees more
+strongly than the blend is kept as it sees it. Light detail where two fixed cameras look is kept only if both have it, because a
+lamp's reflection is seen by one. No shape and no other part's paint changes. Against the fixed cameras' photos, where these show
+bare table:
+
+| Scans | detail the photos don't have, cm2 | detail that is missing, cm2 |
+|---|---|---|
+| the lab's three full scans | 117 to 15 | 302 to 196 |
+| the lab's two re-scans | 29 to 9 | 151 to 101 |
+| four simulated tables with a pattern | 32 to 41 | 1946 to 242 |
+
+- The table's seam shows .68, .93 and .55 of its contrast on the full scans of 2026-12-03, 12-15 and 12-20; before .28, .59, .51.
+- **The photos that judge are also those that paint, so these figures are partly so by construction.** Counted over the whole table
+  without photos, what is more than 10 % off the table's colour is 62, 28 and 12 % less on the three full scans.
+- On the patterned tables there is slightly more detail that the photos don't have.
+- Smears at the cables, the arm's base and the table's edge stay.
+- It took 0.1 to 0.6 s more a scan, on one thread of a laptop.

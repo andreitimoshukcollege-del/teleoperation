@@ -207,6 +207,15 @@ namespace Teleop.Eval.Tests.Beside
         }
 
         [Fact]
+        public void TwoViewsOfOneRunAreComparedEventByEvent()
+        {
+            List<BesideSeen.Curve> curves = BesideSeen.Of(Run(0.40), (long)(0.3 * Second), BesideSeen.OnArrival);
+            (double copy, double look) = Assert.Single(Assert.Single(BesideSeen.Same(curves, BesideSeen.OnArrival, curves[0].Event.Kind, BesideSeen.Late, c => c.FirstMeanMm)));
+            Assert.InRange(copy, 0, 0.01);
+            Assert.InRange(look, 19, 21);
+        }
+
+        [Fact]
         public void RepeatsOfARunAreOneCase()
         {
             BesideRun with = Run(0.43, new[] { new Fix(6, 0.40) }), without = Run(0.43, live: "off");

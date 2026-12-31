@@ -253,9 +253,16 @@ namespace Teleop.Eval.Beside
                             return said.Length > 0 ? $"{said} than `{other}`" : $"level with `{other}`";
                         }
 
+                        string EachThan(string other)
+                        {
+                            var all = Same(curves, against, kind, other, of);
+                            string Span(Func<(double With, double Without), bool> which) => all.Min(c => c.Count(which)) is var low && all.Max(c => c.Count(which)) is var high && low == high ? $"{low}" : $"{low} to {high}";
+                            return $"nearer than `{other}` in {Span(Better)} of {all.Max(c => c.Count)} and farther in {Span(Worse)}";
+                        }
+
                         List<List<(double With, double Without)>> cases = pairs.Where(p => p.Against == against && p.Kind == kind).GroupBy(p => p.DelayMs).Select(g => g.Select(pairOf).ToList()).ToList();
                         string Count(Func<(double With, double Without), bool> which) => cases.Min(c => c.Count(which)) is var low && cases.Max(c => c.Count(which)) is var high && low == high ? $"{low}" : $"{low} to {high}";
-                        b.Append(CultureInfo.InvariantCulture, $" {(against == Now ? "Now" : "On arrival")}: {string.Join(", ", Views.Select(v => $"`{v}` {Range(rows[v].Select(r => r.Mm))} mm"))}. The corrected copy is {Than(Look)}, and {Than(Late)}.");
+                        b.Append(CultureInfo.InvariantCulture, $" {(against == Now ? "Now" : "On arrival")}: {string.Join(", ", Views.Select(v => $"`{v}` {Range(rows[v].Select(r => r.Mm))} mm"))}. The corrected copy is {Than(Look)}, and {Than(Late)}. Event by event it is {EachThan(Look)}, and {EachThan(Late)}.");
                         if (cases.Count > 0) b.Append(CultureInfo.InvariantCulture, $" The correction made {Count(Better)} of {cases.Max(c => c.Count)} cases better and {Count(Worse)} worse.");
                     }
 
@@ -264,6 +271,14 @@ namespace Teleop.Eval.Beside
             }
 
             b.Append('\n');
+        }
+
+        /// <summary>The corrected copy and another view of the same thing in the same event of the same run, by delay. A median can jump between two groups of events; this can't.</summary>
+        internal static List<List<(double Copy, double Other)>> Same(IEnumerable<Curve> curves, string against, string kind, string other, Func<Curve, double> of)
+        {
+            static double Far(double mm) => double.IsNaN(mm) ? double.PositiveInfinity : mm;
+            return curves.Where(c => c.Against == against && c.Event.Kind == kind && (c.Line == Corrected || c.Line == other)).GroupBy(c => c.DelayMs).OrderBy(g => g.Key)
+                .Select(g => g.GroupBy(c => (c.Run, c.Event, c.Thing)).Where(e => e.Count() == 2).Select(e => (Far(of(e.Single(c => c.Line == Corrected))), Far(of(e.Single(c => c.Line == other))))).ToList()).Where(l => l.Count > 0).ToList();
         }
 
         private static bool Better((double With, double Without) p) => p.With < p.Without - SameMm;
@@ -318,7 +333,7 @@ namespace Teleop.Eval.Beside
                 + "- `perfect-late-look`: the true place, only late. No way of measuring can do better without a prediction.\n"
                 + "- `copy-uncorrected`: the simulated copy with the live scan off, from its own runs.\n"
                 + "- `copy-corrected`: the simulated copy with the live scan's corrections, each later by the delay.\n\n"
-                + "Mean and largest error are over the time in which the thing stood in both; the seconds in one place only count as above 10 mm.\n\n## Outcome\n\nCalculated from the tables below: medians over the cases, from the lowest to the highest of the delays. Nearer, farther, better and worse mean by more than 3 mm. `copy-uncorrected` comes from other runs than the rest, so whether the correction helps is told by the same cases only.\n\n");
+                + "Mean and largest error are over the time in which the thing stood in both; the seconds in one place only count as above 10 mm.\n\n## Outcome\n\nCalculated from the tables below: medians over the cases, from the lowest to the highest of the delays. Nearer, farther, better and worse mean by more than 3 mm. `copy-uncorrected` comes from other runs than the rest, so whether the correction helps is told by the same cases only. Where the events fall into two groups a median can jump from one to the other: the counts event by event, of views from the same run, are the safer comparison.\n\n");
             Outcome(b, retimed, pairs);
             b.Append("## The short table\n\nAll runs under `lan`. Medians by nearest rank; a thing that never stood in both worlds counts as farther than any.\n\n");
             Short(b, retimed);

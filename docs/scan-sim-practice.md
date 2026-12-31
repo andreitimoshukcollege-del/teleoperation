@@ -97,8 +97,17 @@ What you would see in the headset:
 ## Beside the robot
 
 Your hand is to drive the real robot and its simulated copy at the same time, and the live scan keeps the copy like the real table. This
-section is about the two worlds on the lab's machine. **It has never run with the robot, and never with a headset; so far it has run only in
-parts, with programs in the place of the others.** Until somebody is at the robot, a second simulated table plays it.
+section is about the two worlds on the lab's machine. **It has never run with the robot, and never with a headset. It has run whole with two
+simulated tables and a script in the place of the headset.** Until somebody is at the robot, a second simulated table plays it.
+
+What to expect, from 25 such runs on three tables:
+
+- The solid arm is ahead of the faint one by the network's delay there and back, and hardly more: 0.03 s on the lab's network, 0.31 s with
+  150 ms each way.
+- After a push a thing stands about 1 cm beside the real one, now and then 5 cm and more, and the live scan seldom repairs that. Don't trust
+  its place to the centimetre.
+- A thing that somebody moves on the real table is in its right place after 3 to 15 seconds in three of four cases. The others stay wrong, or
+  vanish though they are still there.
 
 **With a second simulated table as the robot:**
 

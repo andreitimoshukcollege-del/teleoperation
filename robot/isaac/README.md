@@ -160,6 +160,12 @@ while a thing falls, exchanges a shape, takes them away, resets, and holds the s
 recorded pictures at their own pace, and writes `table.txt` (figures: docs/metrics.md section 13); `<command>` starts the scan's Python, and
 `inputs.json` names each table's calibration and recordings. `scan_film.py` takes the same arguments and makes one session to look at.
 
+`second_table.sh` is a second simulated world that plays the robot and its real table (docs/adr/0041 section 8); `scan_host.sh` starts it with
+`--beside twin`. `second_table_scan.py` puts its things where they truly stood and changes their masses and friction, `second_table_cameras.py`
+draws what the two fixed cameras see, and `second_table_check.py` holds the live scan against it. `beside_measure.py` makes the runs of
+`docs/metrics.md` section 14, which `Teleop.Eval beside-score` counts. `beside_drive_check.py` needs no Isaac: two RobotHosts with a stand-in
+for each arm, and the robot's record must be the same with the copy there, without it, and with the copy killed in the middle.
+
 ## The renderer and the feeds (docs/adr/0032 decisions 2 and 3)
 
 `renderer.py` is a second, headless Kit process beside the bridge, on cores 8–23 while the bridge has 2–5. Its log is

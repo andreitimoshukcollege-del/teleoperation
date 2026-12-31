@@ -43,6 +43,16 @@ FALSE_NEAR_MM = 20.0                # an object part with most of its surface fu
 STATIC_FAR_MM = 50.0                # static surface further than this from every true surface
 STATIC_NEAR_MM = 20.0               # the scan has a point of the table or of a static thing when it is this near
 REACH = np.array([[-100.0, 700.0], [-500.0, 500.0], [-50.0, 500.0]])   # x, y, height over the table
+# ---- the table's outline
+SIDE_MM = 3.0                       # a side is right when every seen place of it is this near to the true edge
+SIDE_LEAST_MM = 300.0               # a side counts with at least this much of it seen
+OUTLINE_REACH = np.array([[-100.0, 700.0], [-550.0, 550.0]])
+PLACE_MM, CORNER_MM = 5.0, 10.0     # a place every so far along a side; none this near to a corner
+LOOK_IN_MM, LOOK_OUT_MM = 60.0, 150.0   # how far from the true edge a place's error is looked for
+CRACK_MM, APART_MM = 1.0, 2.0       # a wider gap ends the table at a place; a gap this wide parts two pieces
+FLAT_MM = 15.0                      # a face of the scan's table lies on the plane when all of it is this near
+INSIDE_MM, OVER_MM, BORDER_PX = 3.0, 1.0, 3     # the point a camera has to see: inside the edge, over the table; and the picture's border
+CELL_MM = 0.5                       # areas, pieces and holes are counted in squares of this size, by their middles
 # ---- what a camera sees, when surface.npz does not say it
 GRAZE = np.sin(np.radians(10))
 ARM_FRAMES, ARM_RANGE_MM = 40, (200.0, 1200.0)
@@ -186,6 +196,13 @@ class Truth:
         self.static_rays = rays_of(self.meshes[len(self.objects):])
         self.object_rays = rays_of(self.meshes[:len(self.objects)])
         self._look(folder, rig)
+        self.pictures = {}                              # {(camera, stream): (true pose in the level frame, lens)}
+        for c, v in d["cameras"].items():
+            cam = rig.cameras.get(c)
+            if c in ("left", "right") and c in self.cams and cam is not None:
+                self.pictures[c, "colour"] = L @ in_mm(v["T_base_color"]) if "T_base_color" in v else self.cams[c] @ inv(in_mm(cam.T_color_depth)), cam.color
+                if cam.depth is not None:
+                    self.pictures[c, "depth"] = self.cams[c], cam.depth
         for o in self.objects:
             o.prepare()
             want = np.asarray(o.e.get("size_mm") or o.box.size, float)
@@ -586,8 +603,170 @@ def score_static(truth, parts):
     return out, np.vstack(pts) if pts else np.zeros((0, 3))
 
 
-def score(truth, parts, M, moves):
-    """(the result as plain data, what the picture needs)."""
+# --------------------------------------------------------------------------------------------------- the table's outline
+def rim(T):
+    """The edges (from, to) of triangles (n, 3, 2), all turned the same way round, so that a shared edge cancels."""
+    u, v = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+    T = np.where((u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0] < 0)[:, None, None], T[:, ::-1], T)
+    return T.reshape(-1, 2), np.roll(T, -1, 1).reshape(-1, 2)
+
+
+def crossings(A, B, first, step, n):
+    """Where the edges A to B cross the lines y = first + k * step, k < n: (k, x, +1 upwards or -1). Exact. The sum of the
+    signs left of a point on such a line is not 0 when the point is covered."""
+    up = B[:, 1] > A[:, 1]
+    lo, hi = np.where(up[:, None], A, B), np.where(up[:, None], B, A)
+    a, b = (np.clip(np.ceil((e[:, 1] - first) / step), 0, n).astype(int) for e in (lo, hi))
+    e = np.repeat(np.arange(len(A)), b - a)
+    k = np.arange(len(e)) - np.repeat(np.cumsum(b - a) - (b - a), b - a) + a[e]
+    lo, hi = lo[e], hi[e]
+    return k, lo[:, 0] + (first + step * k - lo[:, 1]) / (hi[:, 1] - lo[:, 1]) * (hi[:, 0] - lo[:, 0]), np.where(up[e], 1, -1)
+
+
+def cells(A, B, at, shape):
+    """Mask of what the edges enclose: a cell is in when its middle is. at: the outer corner of cell (0, 0)."""
+    k, x, sign = crossings(A, B, at[1] + CELL_MM / 2, CELL_MM, shape[0])
+    i = np.clip(np.ceil((x - at[0]) / CELL_MM - 0.5), 0, shape[1]).astype(int)
+    n = np.bincount(k * (shape[1] + 1) + i, sign, shape[0] * (shape[1] + 1)).reshape(shape[0], -1)
+    return np.abs(np.cumsum(n, 1)[:, :-1]) > 0.5
+
+
+def place_error(runs):
+    """The error of one place, mm. runs: the covered stretches in order along the outward normal, the true edge at 0."""
+    runs = [(max(a, -LOOK_IN_MM), min(b, LOOK_OUT_MM)) for a, b in runs if b > -LOOK_IN_MM and a < LOOK_OUT_MM]
+    past, end = max([0.0] + [b for _, b in runs]), -LOOK_IN_MM
+    for a, b in runs:
+        if a - end > CRACK_MM or end >= 0:
+            break
+        end = max(end, b)
+    short = max(0.0, -end)
+    return past if past >= short else -short
+
+
+def looked_at(truth, P, n):
+    """For each place at a side with outward normal n, the pictures that show it: {(camera, stream): mask}. It lies in the
+    picture, and no true thing but the table stands before the point just inside the edge. The robot is not in the truth
+    and hides nothing here."""
+    things = rays_of([(t.V, t.F) for t in truth.objects + truth.static if not is_table(t)])
+    Q, out = np.c_[P - INSIDE_MM * n, np.full(len(P), OVER_MM)], {}
+    for key, (T, cam) in truth.pictures.items():
+        C = apply(inv(T), np.c_[P, np.zeros(len(P))])
+        ok = C[:, 2] > 0.4 * np.linalg.norm(C, axis=1)  # past 66 degrees the lens model says nothing
+        if ok.any():
+            uv = cv2.projectPoints(C[ok], np.zeros(3), np.zeros(3), cam.K, cam.dist)[0][:, 0]
+            ok[ok] = ((uv >= BORDER_PX) & (uv <= [cam.w - 1 - BORDER_PX, cam.h - 1 - BORDER_PX])).all(1)
+        to = T[:3, 3] - Q
+        far = np.linalg.norm(to, axis=1)
+        if things is not None:
+            ok &= things.cast_rays(o3d.core.Tensor(np.hstack([Q, to / far[:, None]]).astype(np.float32)))["t_hit"].numpy() > far
+        out[key] = ok
+    return out
+
+
+def against_true(T, O):
+    """Triangles seen from above against the true outline: (their cells, the true ones, the grid's corner, figures)."""
+    X = np.vstack([T.reshape(-1, 2), O])
+    lo = X.min(0) - 5.137                               # odd, so that no straight edge of a round size runs through middles
+    shape = tuple(np.ceil((X.max(0) + 5 - lo) / CELL_MM).astype(int)[::-1])
+    have, true = cells(*rim(T), lo, shape), cells(O, np.roll(O, -1, 0), lo, shape)
+    x, y = (lo[i] + CELL_MM * (np.arange(shape[1 - i]) + 0.5) for i in (0, 1))
+    r = ((y >= OUTLINE_REACH[1, 0]) & (y <= OUTLINE_REACH[1, 1]))[:, None] & (x >= OUTLINE_REACH[0, 0]) & (x <= OUTLINE_REACH[0, 1])
+    cm2, ring = CELL_MM ** 2 / 100, O.astype(np.float32)
+    far = [-cv2.pointPolygonTest(ring, (float(a), float(b)), True) for a, b in np.unique(T.reshape(-1, 2), axis=0)]
+    return have, true, lo, dict(past_cm2=float((have & ~true).sum() * cm2), farthest_mm=float(max([0.0] + far)), lacks_cm2=float((true & r & ~have).sum() * cm2))
+
+
+def rings(mask, at):
+    """The borders of a mask as polygons in mm, holes too."""
+    c = cv2.findContours(mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)[0]
+    return [np.round(at + CELL_MM * (cv2.approxPolyDP(x, 1.0, True)[:, 0] + 0.5), 1).tolist() for x in c]
+
+
+def upper_faces(piece):
+    """The top of one convex piece, as triangles from above."""
+    try:
+        h = ConvexHull(piece)
+    except QhullError:
+        return np.zeros((0, 3, 2))
+    return piece[h.simplices[h.equations[:, 2] > 0.99]][:, :, :2]
+
+
+def score_outline(truth, parts, M, physics):
+    """How right the outline of the scan's table is, side by side and as a whole, and that of the simulation's table.
+    physics: the manifest's block, or nothing."""
+    O = truth.outline[:, :2]
+    O = O[np.linalg.norm(O - np.roll(O, 1, 0), axis=1) > 1e-6]
+    if len(O) < 3:
+        return None
+    N = np.roll(O, -1, 0)
+    if (O[:, 0] * N[:, 1] - O[:, 1] * N[:, 0]).sum() < 0:
+        O = O[::-1]
+    F = [p["V"][p["F"]] for p in parts if p["kind"] in ("support", "support_extension")]
+    T = np.vstack([np.zeros((0, 3, 3))] + F)
+    T = T[(np.abs(T[:, :, 2]) <= FLAT_MM).all(1)][:, :, :2]
+    A, B = rim(T)
+    sides = []
+    for i, (a, b) in enumerate(zip(O, np.roll(O, -1, 0))):
+        length = np.linalg.norm(b - a)
+        e = (b - a) / length
+        n = np.array([e[1], -e[0]])
+        t = np.arange(PLACE_MM / 2, length, PLACE_MM)
+        P = a + t[:, None] * e
+        keep = ((P >= OUTLINE_REACH[:, 0]) & (P <= OUTLINE_REACH[:, 1])).all(1) & (np.linalg.norm(P[:, None] - O, axis=2).min(1) > CORNER_MM)
+        E = np.stack([n, e], 1)                         # x out over the edge, y along it
+        k, x, sign = crossings((A - a) @ E, (B - a) @ E, PLACE_MM / 2, PLACE_MM, len(t))
+        o = np.lexsort((x, k))
+        k, x, sign = k[o], x[o], sign[o]
+        err = []
+        for j in np.flatnonzero(keep):
+            u = slice(*np.searchsorted(k, (j, j + 1)))
+            on = np.r_[False, np.cumsum(sign[u]) != 0]
+            err.append(place_error(zip(x[u][~on[:-1] & on[1:]], x[u][on[:-1] & ~on[1:]])))
+        err, by = np.array(err), looked_at(truth, P[keep], n) if keep.any() else {}
+        seen = {s: np.any([m for (_, w), m in by.items() if w == s] or [np.zeros(len(err), bool)], 0) for s in ("colour", "depth")}
+        z, ax = err[seen["colour"]], int(np.abs(n).argmax())
+        sides.append(dict(side=i, faces="-+"[int(n[ax] > 0)] + "xy"[ax], length_mm=float(length), places=len(err), seen=len(z), seen_in_depth=int(seen["depth"].sum()),
+                          counts=bool(len(z) * PLACE_MM >= SIDE_LEAST_MM), right=bool(len(z) and (np.abs(z) <= SIDE_MM).all()),
+                          near=float(np.mean(np.abs(z) <= SIDE_MM)) if len(z) else None,
+                          **{f"p{q}_mm": float(np.percentile(z, q)) if len(z) else None for q in (10, 50, 90)},
+                          lowest_mm=float(z.min()) if len(z) else None, highest_mm=float(z.max()) if len(z) else None,
+                          at_mm=np.round(P[keep], 1).tolist(), error_mm=np.round(err, 2).tolist(), at_seen=seen["colour"].astype(int).tolist()))
+    have, _, lo, whole = against_true(T, O)
+    k, s = np.ones((int(APART_MM / CELL_MM),) * 2, np.uint8), int(APART_MM / CELL_MM) // 2      # closes gaps of up to 3 cells
+    closed = cv2.erode(cv2.dilate(have.astype(np.uint8), k, anchor=(s, s)), k, anchor=(s - 1, s - 1))
+    n, _, st, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    whole["pieces"], whole["pieces_cm2"] = n - 1, sorted((st[1:, 4] * CELL_MM ** 2 / 100).round(2).tolist(), reverse=True)
+    n, _, st, _ = cv2.connectedComponentsWithStats(1 - closed, connectivity=4)      # the first cell lies outside everything
+    holes = [a for x, y, _, _, a in st[1:] if (x, y) != (0, 0) and a * CELL_MM ** 2 > 100]
+    whole.update(holes=len(holes), holes_cm2=float(sum(holes) * CELL_MM ** 2 / 100))
+    sim, top = None, [upper_faces(apply(M, moved(truth.L, p["hull"]))) for p in ((physics or {}).get("table") or {}).get("pieces") or []]
+    if top:
+        S = np.vstack(top)
+        have_s, _, lo_s, sim = against_true(S, O)
+        sim["outline_mm"] = rings(have_s, lo_s)
+    return dict(sides=sides, **whole, simulation=sim, true_outline_mm=np.round(O, 2).tolist(), scan_outline_mm=rings(have, lo),
+                things_mm={p["name"]: footprint(p["V"]) for p in parts if p["kind"] == "object"})
+
+
+def footprint(V):
+    """The hull of a part from above, for the picture; nothing when it is flat as a line."""
+    try:
+        return np.round(V[ConvexHull(V[:, :2]).vertices, :2], 1).tolist()
+    except (QhullError, ValueError):
+        return []
+
+
+def outline_line(o):
+    s = [x for x in o["sides"] if x["counts"]]
+    L = [f"{sum(x['right'] for x in s)} of {len(s)} sides right" + (" (" + ", ".join(f"{x['faces']} {100 * x['near']:.0f} %, {x['lowest_mm']:+.1f} to {x['highest_mm']:+.1f} mm" for x in s) + ")" if s else ""),
+         f"{o['past_cm2']:.0f} cm2 past the edge, by up to {o['farthest_mm']:.0f} mm", f"{o['lacks_cm2']:.0f} cm2 lacking", f"pieces {o['pieces']}, holes {o['holes']}"]
+    if o["simulation"]:
+        L.append(f"the simulation's: {o['simulation']['past_cm2']:.0f} cm2 past, by up to {o['simulation']['farthest_mm']:.0f} mm, {o['simulation']['lacks_cm2']:.0f} lacking")
+    return "outline: " + "; ".join(L)
+
+
+def score(truth, parts, M, moves, physics=None):
+    """(the result as plain data, what the picture needs). physics: that block of the scan's manifest."""
     for p in parts:
         p["V"] = apply(M, p["V"])
         p["rays"] = rays_of([(p["V"], p["F"])])
@@ -600,6 +779,9 @@ def score(truth, parts, M, moves):
     objects, owner, by_objects = score_objects(truth, pieces, others)
     surplus = false_objects(truth, pieces, owner, objects)
     static, pts = score_static(truth, parts)
+    edge = score_outline(truth, parts, M, physics)
+    if edge:
+        static["table"] = dict(static["table"] or dict(height_mm=None, tilt_deg=None), outline=edge)
     fair, rest = [r for r in objects if r["fair"]], [r for r in objects if not r["fair"]]
     count = {w: sum(s["what"] == w for s in surplus) for w in ("false", "static", "double")}
     total = dict(scene=truth.d.get("scene"), right=sum(r["right"] for r in fair), fair=len(fair),
@@ -609,7 +791,7 @@ def score(truth, parts, M, moves):
                  false_objects=count["false"], static_as_object=count["static"], doubles=count["double"], false_static_cm2=round(static["false_static_cm2"], 1))
     res = dict(format=FORMAT, version=1, scene=truth.d.get("scene"), set=truth.d.get("set"), tags=truth.d.get("tags"), result=total,
                limits={k: v for k, v in globals().items() if k in ("EDGE_MM", "EDGE_SHARE", "MIDDLE_MM", "YAW_DEG", "NEAR_MM", "NEAR_UNSEEN_MM", "NEAR_SHARE", "HOLD_MM",
-                                                                   "HOLD_REST", "OWN_SHARE", "PIECE_SHARE", "FALSE_NEAR_MM", "STATIC_FAR_MM", "STATIC_NEAR_MM")},
+                                                                   "HOLD_REST", "OWN_SHARE", "PIECE_SHARE", "FALSE_NEAR_MM", "STATIC_FAR_MM", "STATIC_NEAR_MM", "SIDE_MM", "SIDE_LEAST_MM")},
                common_move=dict(mc.split_move(M, np.array([300.0, 0, 0]), Z), of_each_camera=moves), move_by_objects=by_objects,
                objects=objects, surplus_parts=surplus, **static, notes=truth.notes)
     return res, (pieces, pts)
@@ -656,6 +838,7 @@ def report(res, most=40):
     tb = res["table"]
     tail.append("table: " + ("not in the scan" if not tb or tb["height_mm"] is None else f"height {tb['height_mm']:+.1f} mm, tilt {tb['tilt_deg']:.2f} deg")
                 + (f", {100 * tb['has']:.0f} % of its top" if tb and "has" in tb else ""))
+    edge = len(tail) if tb and tb.get("outline") else 0   # a result from before 31 December 2026 has none
     tail.append(f"common move: {c['shift_mm']:.1f} mm ({c['sideways_mm']:.1f} sideways, {c['up_mm']:+.1f} up), {c['turn_deg']:.2f} deg, from the camera poses"
                 + (f"; the objects would add {b['shift_mm']:.1f} mm, {b['turn_deg']:.2f} deg" if b["fitted"] else ""))
     tail += [f"note: {n}" for n in res["notes"][:4]]
@@ -674,6 +857,11 @@ def report(res, most=40):
     body = [line(r) for r in fair] + (["not counted (clear, mirror, tiny or nearly hidden):"] + [line(r) for r in rest] if rest else [])
     if len(body) > room + bool(rest):
         body = body[:room] + [f"... and {len(body) - room} more lines, see the JSON"]
+    if edge:                                            # its own line, unless that would push out one of the others
+        if len(head) + len(body) + len(tail) < most:
+            tail.insert(edge, outline_line(tb["outline"]))
+        else:
+            tail[edge - 1] += "; " + outline_line(tb["outline"])
     return "\n".join(head + body + tail)
 
 
@@ -836,7 +1024,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, Unreadable) as e:
         print(f"CANNOT READ: {type(e).__name__}: {e}")
         return 2
-    res, (pieces, pts) = score(truth, parts, M, moves)
+    res, (pieces, pts) = score(truth, parts, M, moves, man.get("physics"))
     print(report(res))
     if a.json:
         with open(a.json, "w") as f:

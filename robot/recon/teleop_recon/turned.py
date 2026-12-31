@@ -22,6 +22,7 @@ SIL_PX, DEPTH_M = 0.7, 0.003   # what a border pixel and a depth point are good 
 BEND_M = 0.004                 # ... and how far a radius lies from the line through its two neighbours
 BLUNT_M = 0.001
 STAND_M = 0.001                # the body's lowest point is this near its plane
+HANGS_M, STANDS_M = 0.0025, 0.0001      # one that ends more than this over it is fitted again, this near
 LEAN = 0.05                    # rad; how far a lying body's axis is off the level (a standing one's is upright)
 WALL_M = (0.002, 0.012)        # a hollow one's wall
 FAR_M, FAR_SIGMA_M = (0.0, 0.016), 0.008     # a camera's depth of a thing is too far by some of this: glossy plastic, 5 to 16 mm
@@ -145,7 +146,7 @@ def beside(d, way, part, far):
     return d + (n @ (s * (far / s.norm(dim=1, keepdim=True).clamp_min(1e-9)).clamp_max(1)))[..., 0]
 
 
-def residuals(x, F, lean, pics, points, at=None):
+def residuals(x, F, lean, pics, points, at=None, stand=STAND_M):
     """((B, m) what the solver makes small, the outlines' slices and ways)."""
     b, out, ats = Body(x, F), [], []
     for k, (px, part, C, T, *far) in enumerate(pics):
@@ -157,26 +158,26 @@ def residuals(x, F, lean, pics, points, at=None):
     out = [e.sign() * 2 * torch.log1p((e / 2) ** 2).clamp_min(1e-18).sqrt() for e in out]       # a bad one counts little
     s = b.r ** 2 / b.r.amax(1, keepdim=True)          # in the squares a ball's poles are no bend
     blunt = (0.5 * b.r[:, [1, -2]] - b.r[:, [0, -1]]).clamp_min(0)      # no end is a point one slice long
-    out += [s.diff(n=2, dim=1) / BEND_M, blunt / BLUNT_M, b.lowest()[:, None] / STAND_M, x[:, 3:5] * lean, x[:, 7 + K:] / FAR_SIGMA_M]
+    out += [s.diff(n=2, dim=1) / BEND_M, blunt / BLUNT_M, b.lowest()[:, None] / stand, x[:, 3:5] * lean, x[:, 7 + K:] / FAR_SIGMA_M]
     return torch.cat(out, 1), ats
 
 
-def solve(x, F, lean, pics, points, lo, hi, steps=40):
+def solve(x, F, lean, pics, points, lo, hi, steps=40, stand=STAND_M):
     """(x, cost (B,)): each of the B starts x brought to its nearest minimum (Levenberg and Marquardt)."""
     B, n = x.shape
     h, lam = 1e-6, torch.full((B,), 1e-2, dtype=x.dtype)
-    r, at = residuals(x, F, lean, pics, points)
+    r, at = residuals(x, F, lean, pics, points, stand=stand)
     c = (r * r).sum(1)
     more = lambda a: a.repeat_interleave(n, 0)
     for _ in range(steps):
         J, _ = residuals((x[:, None] + h * torch.eye(n, dtype=x.dtype)).reshape(-1, n), more(F), more(lean), pics, points,
-                         [(more(i), more(w)) for i, w in at])
+                         [(more(i), more(w)) for i, w in at], stand)
         J = (J.reshape(B, n, -1) - r[:, None]) / h * (hi > lo)[..., None]
         A = J @ J.mT
         d = torch.diagonal(A, dim1=1, dim2=2)
         y = x - torch.linalg.solve(A + torch.diag_embed(lam[:, None] * (d + 1e-3 * d.mean(1, keepdim=True))), (J @ r[..., None])[..., 0])
         y = torch.minimum(torch.maximum(y, lo), hi)
-        q, new = residuals(y, F, lean, pics, points)
+        q, new = residuals(y, F, lean, pics, points, stand=stand)
         e = (q * q).sum(1)
         ok = e < c
         if not (ok & (c - e > 1e-4 * c)).any() and (ok | (lam > 1e3)).all():
@@ -280,6 +281,7 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
     x, F, lean, lo, hi = starts(P @ Tpb[:3, :3].T + Tpb[:3, 3], inside is None, len(points))
     if not on_it(dep) and inside is None:
         hi[:, 7 + K:] = FAR_SIGMA_M           # not all of them are as far off in this one direction
+    hung = 0.0
     lies, fixed, pics = torch.arange(len(x)) > 2, len(pics), pics + list(arm)
     for steps in (FIRST_STEPS, 40):
         x, c = solve(x, F, lean, pics, points, lo, hi, steps)
@@ -290,6 +292,9 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
                 if d < SHORTER * c[i] and y[5] < x[i, 5]:
                     x[i], c[i] = y, d
         k = int(torch.where(lies, c, c / LYING).argmin())
+        if steps > FIRST_STEPS and (hung := float(Body(x, F).lowest()[k])) > HANGS_M:
+            # nothing holds it up there: the outlines and the depth of a dark or hidden foot do not say where it ends
+            x[k:k + 1] = solve(x[k:k + 1], F[k:k + 1], lean[k:k + 1], pics, points, lo[k:k + 1], hi[k:k + 1], stand=STANDS_M)[0]
         b = Body(x, F)
         near = []
         for px, part, C, T, *far in pics:
@@ -304,7 +309,7 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
             x, F, lean, lo, hi, lies = (a[k:k + 1] for a in (x, F, lean, lo, hi, lies))
     text = (f"{'lying' if lies[k] else 'standing'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
             f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}, too far by "
-            f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm")
+            f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm" + (f", ended {hung * 1000:.1f} mm over what it stands on: fitted standing" if hung > HANGS_M else ""))
     if arm:
         return b.mesh(k, Tbp), near, deep, text + f", on the arm's {np.round(fine, 2)}", fine
     return b.mesh(k, Tbp), near, deep, text

@@ -1,6 +1,5 @@
 using System;
 using Teleop.Bridge;
-using Teleop.RobotArm.World;
 using TMPro;
 using Unity.XR.CoreUtils;
 using UnityEngine;
@@ -378,8 +377,7 @@ namespace Teleop.XR
                 HandsOff = _holding,
                 EarlierRunHidden = IsEarlierRunHidden(),
                 AutoPending = _autoSeq != 0 || !float.IsNaN(_autoQueuedUntil),
-                LiveScanWatching = _world != null && _world.LastLookText.Length > 0 && _world.LastLookText != LastLookNotice.StartingText
-                    && _world.LastLookText != LastLookNotice.StoppedText,
+                LiveScanWatching = _world != null && _world.LastLookText.StartsWith("LAST LOOK", StringComparison.Ordinal), // not while it starts, nor stopped
             };
             string fullWarnings = Warnings(scan, status, true, out _);
             if (fullWarnings != _warningsSeen)

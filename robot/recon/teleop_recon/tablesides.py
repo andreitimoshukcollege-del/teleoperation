@@ -23,7 +23,6 @@ RIVAL = 0.85                    # a second line nearly as good: the colour does 
 AGREE_M = 0.006                 # two cameras' lines further apart than this are not the same line
 BEYOND, ANY_BEYOND = 0.25, 0.5  # of the plane just past a side looks like table: that camera has no say, or there is no side
 APART_M = 0.010                 # two cameras, or a camera's colour and depth, further apart than this: no side; nor one so unsure
-OPEN_SD_M = 0.008               # how unsure the table's end is where the depth has nothing past it
 INSIDE = 0.3                    # ... and this much of it just inside is table: a wall crosses the plane in a thin strip only
 BEND_M = 0.005                  # the middle of a side this far off the line through its ends: it is not straight
 STEP_BEND_M = 0.0025            # ... and a step in the picture this far: it has read more than one line
@@ -85,15 +84,14 @@ class Eye:
         up[~(z < FAR_M)] = np.nan
         return np.stack([U, V], -1), up
 
-    def border(self, open=False):
+    def border(self):
         """Where the table ends in the depth picture: (n, 2) places, (n, 2) outward directions (both on the plane), (n,)
         how much of the border each stands for (m), (n,) how unsure each is (m). The bad points at a jump in depth lie past
-        the edge, so the edge is half a pixel past the last good one. open: where the depth has nothing past the table instead."""
+        the edge, so the edge is half a pixel past the last good one."""
         if self.X is None:
             self.X, self.up = self.cross()
         X, up = self.X, self.up
         on, below, known = np.abs(up) < ON_M, up < -BELOW_M, ~np.isnan(up)
-        whole = on
         on = cv2.morphologyEx(on.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
         out = []
         for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
@@ -102,16 +100,6 @@ class Eye:
             y, x = y[k], x[k]
             k = ~on[y + dy, x + dx]
             y, x = y[k], x[k]
-            if open:
-                k = ~np.any([known[y + dy * s, x + dx * s] | whole[y + dy * s, x + dx * s] for s in range(1, GAP_PX + 2)], axis=0)
-                y, x = y[k], x[k]
-                p, q = X[y, x], X[y + dy, x + dx]
-                t = X[np.minimum(y + abs(dx), on.shape[0] - 1), np.minimum(x + abs(dy), on.shape[1] - 1)] - p
-                k = np.isfinite(p).all(1) & np.isfinite(q).all(1) & np.isfinite(t).all(1)
-                p, q, t = p[k], q[k], t[k]
-                g = np.linalg.norm(q - p, axis=1)
-                out.append(np.c_[(p + q) / 2, (q - p) / np.maximum(g, 1e-9)[:, None], np.linalg.norm(t, axis=1), np.full(len(p), OPEN_SD_M)])
-                continue
             past = np.zeros(len(y), int)
             stop = np.zeros(len(y), bool)
             for s in range(1, GAP_PX + 2):
@@ -128,9 +116,9 @@ class Eye:
             out.append(np.c_[p + (q - p) / (2 * f[k])[:, None], (q - p) / np.maximum(g, 1e-9)[:, None], np.linalg.norm(t, axis=1), g / f[k] / 2 + g * (f[k] - 1) / f[k] / 4])
         return np.concatenate(out) if out else np.zeros((0, 6))
 
-    def table(self, p, q, out, seen, near, far, known=False):
+    def table(self, p, q, out, seen, near, far):
         """The share of the plane near to far (m) past the seen stretches that this camera measures as table (nan: it sees
-        none of it). known: the share it measures at all."""
+        none of it)."""
         L = np.linalg.norm(q - p)
         t = np.concatenate([np.arange(a, b, 0.01) for a, b in seen])
         P = (p + t[:, None] * (q - p) / L)[:, None] + np.linspace(near, far, 5)[None, :, None] * out
@@ -139,8 +127,6 @@ class Eye:
         h, w = self.up.shape
         k = (z > 0) & (xy >= 0).all(1) & (xy[:, 0] < w) & (xy[:, 1] < h)
         up = self.up[xy[k, 1], xy[k, 0]]
-        if known:
-            return float((~np.isnan(up)).mean()) if len(up) else np.nan
         return float((np.abs(up) < ON_M).sum() / (~np.isnan(up)).sum()) if (~np.isnan(up)).any() else np.nan
 
     def line(self, p, q, out, seen, sd):
@@ -256,10 +242,7 @@ def find(n, d, eyes, colour=True):
     B = [e.border() for e in E]
     who = np.concatenate([np.full(len(b), i) for i, b in enumerate(B)])
     B = np.concatenate(B)
-    sides = search(E, B, who, colour, [])
-    if colour:                                                  # where the depth just stops, the colour has to show the side
-        O = [e.border(open=True) for e in E]
-        sides = search(E, np.concatenate([B, *O]), np.concatenate([who, *(np.full(len(b), i) for i, b in enumerate(O))]), colour, sides, True)
+    sides = search(E, B, who, colour)
     # what ends outside a longer side it runs along is a sheet that lies over that side
     far = lambda s: sum(b - a for a, b in s.seen)
     sides = [s for s in sides if not any(far(k) > far(s) and k.out @ s.out > 0.9 and ((s.a + s.b) / 2 - k.a) @ k.out > 3 * NEAR_M for k in sides)]
@@ -277,12 +260,9 @@ def find(n, d, eyes, colour=True):
     return sides, e.at(B[~explained, :2])
 
 
-def search(E, B, who, colour, sides, open=False):
-    """The straight lines the border points B lie on, longest first, that settle() holds for sides; added to those there are."""
-    left, sides, e = np.ones(len(B), bool), list(sides), E[0]
-    for s in sides:
-        o = np.array([s.out @ e.u, s.out @ e.v])
-        left &= ~((np.abs((B[:, :2] - [(s.a - e.o) @ e.u, (s.a - e.o) @ e.v]) @ o) < 6 * NEAR_M) & (B[:, 2:4] @ o > FACING))
+def search(E, B, who, colour):
+    """The straight lines the border points B lie on, longest first, that settle() holds for sides."""
+    left, sides = np.ones(len(B), bool), []
     ang = np.arange(0, 360, TURN_DEG) * np.pi / 180
     N = np.stack([np.cos(ang), np.sin(ang)], 1)
     i, j = np.nonzero(B[:, 2:4] @ N.T > FACING)                 # every point's votes: for the lines it may face
@@ -315,7 +295,7 @@ def search(E, B, who, colour, sides, open=False):
         if q.sum() < 6:
             left[np.flatnonzero(left)[np.abs(P @ N[j] - k * NEAR_M / 2 + 4) < NEAR_M]] = False
             continue
-        side = settle(E, B, who, q, o, c, colour, open)
+        side = settle(E, B, who, q, o, c, colour)
         left &= ~q
         if side:
             e, o = E[0], np.array([side.out @ E[0].u, side.out @ E[0].v])
@@ -324,9 +304,8 @@ def search(E, B, who, colour, sides, open=False):
     return sides
 
 
-def settle(E, B, who, q, o, c, colour, open=False):
-    """A line of border points (q) with direction o and place c: the side it is, held by the pictures; None: it is none.
-    open: the depth has nothing past it, so a picture must show it."""
+def settle(E, B, who, q, o, c, colour):
+    """A line of border points (q) with direction o and place c: the side it is, held by the pictures; None: it is none."""
     e = np.array([-o[1], o[0]])
     seen = stretches(B[q, :2] @ e, B[q, 4] / 2)
     seen = [s for s in seen if s[1] - s[0] > 0.02]
@@ -350,8 +329,6 @@ def settle(E, B, who, q, o, c, colour, open=False):
     within = [x.table(p, r, o, seen, -0.150, -0.070) for x in E]
     if np.nanmax([*past, 0]) > ANY_BEYOND or np.nanmax([*within, 0]) < INSIDE:
         return None
-    if open and np.nanmax([*(x.table(p, r, o, seen, 0.012, 0.040, True) for x in E), 0]) > BEYOND:
-        return None
     by, got = {}, []
     for i, x in enumerate(E):
         m = q & (who == i)
@@ -373,7 +350,7 @@ def settle(E, B, who, q, o, c, colour, open=False):
         line = cov @ (W @ res)
         sag = np.polyfit(along / L - 0.5, res, 2, w=np.sqrt(ww))[0] / 4 * (length / L) ** 2 if length > MIN_M else 0.0
         sds, sd = np.hypot(np.sqrt(np.diag(cov)), np.median(sd) / 2), float(np.median(sd))
-        ln = x.line(p + off * o, r + off * o, o, [[0.0, L]] if open else own, sd) if colour else None
+        ln = x.line(p + off * o, r + off * o, o, own, sd) if colour else None
         if ln is not None and abs(ln[3]) > STEP_BEND_M:
             ln = None
         mid = float(np.mean([own[0][0], own[-1][1]]))
@@ -384,7 +361,7 @@ def settle(E, B, who, q, o, c, colour, open=False):
     if not got:
         return None
     use = [g for g in got if g["colour"]] or got
-    if open and not use[0]["colour"] or sum(g["length"] for g in got) < MIN_M:
+    if sum(g["length"] for g in got) < MIN_M:
         return None
     lines = [(g["ab"], g["sd"], g["mid"]) for g in got] + [(g["depth"], g["sd"], g["mid"]) for g in got]
     if any(abs(hold(v, s, L, at)[0] - hold(w, s, L, at)[0]) > APART_M for v, s, at in lines for w, _, _ in lines):

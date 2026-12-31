@@ -921,6 +921,23 @@ namespace Teleop.RobotHost.Tests.Live
         }
 
         [Fact]
+        public void AThingThatIsTakenAwayRightAfterItGotItsFinishedShape_LeavesTheSimulation()
+        {
+            NewThingFile file = NewThingFile.Rough("new1_p0", Enumerable.Range(0, 8).Select(i => new Vector3(0.16f + 0.04f * (i & 1), 0.04f + 0.06f * (i >> 1 & 1), 0.08f * (i >> 2))).ToArray(), 1);
+            File.WriteAllBytes(Path.Combine(_dir, "new1_p0.tscan"), file.Bytes);
+            string finished = Built(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes)).ToLowerInvariant()), there = Thing("crate", "there", Shift(0));
+            string Unseen(string state) => Thing("new1_p0", state, null)[..^1] + finished[finished.IndexOf(",\"new_id\"", StringComparison.Ordinal)..];
+            // The arm hides it from the moment its file is named, so no report speaks of the finished shape's place; then it is gone.
+            Rig rig = FromFile(Enumerable.Range(0, 70).Select(i => i >= 20 ? Report(i, 200 * i, there + "," + (i == 20 ? finished : Unseen(i < 40 ? "hidden" : "gone")))
+                : Report(i, 200 * i, there, news: i < 5 ? New(1) : i < 10 ? New(1, ",\"state\":\"unsure\"") : Turned())).ToArray());
+            rig.Run(16000);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Equal(new[] { 1, 2 }, rig.Sim.Added.Select(a => (int)a.Revision)); // it did get its finished shape
+            Assert.Contains(rig.Sim.Corrected.SelectMany(c => c.Entries), e => e.Pose.Id == 200 && e.Cause == PlaceCause.TakeAway);
+            Assert.False(Listed(rig)[^1].Parts[0].Present);
+        }
+
+        [Fact]
         public void AFinishedShapeWhoseAnswerWasLost_IsNotShiftedTwice()
         {
             Rig rig = Finishing(FinishedBox(0.06f, 0.04f, 0.09f, out Vector3 middle), 60);

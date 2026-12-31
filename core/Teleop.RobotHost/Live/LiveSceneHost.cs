@@ -144,7 +144,7 @@ namespace Teleop.RobotHost.Live
             /// <summary>An answer never came: the simulation may have this shape already.</summary>
             public bool Unanswered;
 
-            /// <summary>The simulation has just got a shape that is turned otherwise than the rough one: no report since then speaks of it.</summary>
+            /// <summary>The simulation has just got a shape that is turned otherwise than the rough one: no report since then speaks of it. Until one does it is not placed; it can be taken away.</summary>
             public bool Unreported;
         }
 
@@ -574,7 +574,7 @@ namespace Teleop.RobotHost.Live
 
             if (_watch.SlotOf(c.Id) < 0) return (CorrectionOutcome.Failed, "no movable thing of this scan");
             if (_world.IsEdited(c.Id)) return (CorrectionOutcome.Busy, "the headset is moving it");
-            if (_finished.TryGetValue(c.Id, out Finishing? f) && f.Unreported) return (CorrectionOutcome.Busy, "it has just got its finished shape");
+            if (c.Kind != SceneCorrectionKind.TakeAway && _finished.TryGetValue(c.Id, out Finishing? f) && f.Unreported) return (CorrectionOutcome.Busy, "it has just got its finished shape");
             return IsCorrecting(c.Id) ? (CorrectionOutcome.Busy, "a correction of it is under way") : null;
         }
 

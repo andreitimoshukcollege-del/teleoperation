@@ -160,7 +160,7 @@ namespace Teleop.XR.Editor
         private static void BuildButtons(JetRoverOperatorBridge bridge, XROrigin origin)
         {
             var root = new GameObject(RecordGroupName).transform;
-            // Rows 0.22 m apart: a label stands behind and above its cap, and closer rows read as the next row's.
+            // Rows 0.22 m apart: a label lies before its cap, clear of the row in front also for a sitting operator.
             float top = LabLayout.BenchTop, z = LabLayout.BenchNearZ + 0.24f, x = LabLayout.ArmBase.x;
             XrFr3SceneBuilder.BuildButton(root, "RecordButton", new Vector3(x + 0.48f, top, z), "Fr3RecordCap", new Color(0.85f, 0.15f, 0.15f), "RECORD",
                 Fr3MotionButton.Role.Record, bridge, origin);

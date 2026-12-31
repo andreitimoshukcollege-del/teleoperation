@@ -262,8 +262,7 @@ namespace Teleop.XR.Editor
             }
 
             float top = LabLayout.BenchTop;
-            // Far enough back that the motion button's tall label does not hide the rows from eye height
-            // (anything nearer than about 0.45 m sits behind it), and left of the arm's workcell grid.
+            // Behind the motion button and the status line over the switches, and left of the arm's workcell grid.
             const float left = -0.76f, spacing = 0.068f;
             const float predictorZ = LabLayout.BenchNearZ + 0.36f, networkZ = LabLayout.BenchNearZ + 0.48f;
             var root = new GameObject(ConsoleName).transform;
@@ -684,7 +683,7 @@ namespace Teleop.XR.Editor
 
         /// <summary>
         /// The robot's power button (red off, green on) on the bench's front-left corner, out of the arm's
-        /// reach and to the left of where the right hand clutches, with a label behind it; and the smaller
+        /// reach and to the left of where the right hand clutches, with a label in front; and the smaller
         /// PAUSE button to its left, between it and the speed sliders, labelled in front (docs/adr/0023
         /// decision 5). Both are rebuilt on every run.
         /// </summary>
@@ -696,11 +695,13 @@ namespace Teleop.XR.Editor
             }
 
             float z = LabLayout.BenchNearZ + 0.12f;
-            // Its label lies low behind it: standing higher, it covered the predictor and network buttons behind for a standing operator.
+            // Its label lies flat before it, nearer than PAUSE's and the switches' labels: behind the button it covered the predictor and
+            // network buttons or lay under the status line. The largest word on the bench; a long reason is fitted into the box.
             Transform power = BuildButton(MotionButtonName, new Vector3(LabLayout.ArmBase.x - 0.5f, LabLayout.BenchTop, z), 0.11f, 0.06f,
                 "MotionButtonCap", new Color(0.9f, 0.12f, 0.1f), out Renderer powerCap); // red = off; recoloured at runtime
-            TextMeshPro powerLabel = LabParts.Label("Label", power, new Vector3(0f, 0.045f, 0.075f), Quaternion.Euler(15f, 0f, 0f),
-                "ROBOT OFF", 0.45f, Color.white, new Vector2(0.3f, 0.1f), TextAlignmentOptions.Center, FontStyles.Bold);
+            TextMeshPro powerLabel = LabParts.Label("Label", power, new Vector3(0f, 0.012f, -0.11f), Quaternion.Euler(72f, 0f, 0f),
+                "ROBOT OFF", 0.3f, Color.white, new Vector2(0.28f, 0.06f), TextAlignmentOptions.Center, FontStyles.Bold);
+            LabParts.KeepInBox(powerLabel, 0.2f);
             WireButton(power, MotionToggleButton.Role.Power, powerCap, powerLabel, 0.03f);
 
             Transform pause = BuildButton(PauseButtonName, new Vector3(LabLayout.ArmBase.x - 0.62f, LabLayout.BenchTop, z), 0.07f, 0.04f,

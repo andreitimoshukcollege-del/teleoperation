@@ -1,12 +1,16 @@
 """The second network's runner (shape_net/run_sam3d.py) without the network: its reading, its frames, and how it ends."""
+import base64
+import hashlib
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shape_net"))
+import check  # noqa: E402
 import run_sam3d as run  # noqa: E402
 
 
@@ -57,7 +61,8 @@ def test_it_goes_on_where_it_stopped(folder, capsys):
     inp, out, asked = folder
     assert run.main([str(inp), str(out), "--seeds", "42,7"]) == 0
     assert sorted(p.name for p in out.iterdir()) == sorted(f"{n}{s}.{e}" for n in ("cup", "tin") for s in ("", "_s7") for e in ("ply", "json"))
-    assert asked == [42, 7, 42, 7] and json.loads((out / "cup_s7.json").read_text())["seed"] == 7
+    facts = json.loads((out / "cup_s7.json").read_text())
+    assert asked == [42, 7, 42, 7] and facts["seed"] == 7 and facts["network"] == run.NETWORK
     (out / "tin.json").unlink()                                 # stopped between the two files
     assert run.main([str(inp), str(out), "--seeds", "42,7"]) == 0 and asked[4:] == [42]
     assert "1 bodies to make, 3 are there" in capsys.readouterr().out
@@ -84,3 +89,30 @@ def test_a_full_card_is_said_before_the_network_is_loaded(folder, monkeypatch, c
     monkeypatch.setattr(run, "free_gb", lambda: 9.0)
     monkeypatch.setattr(run, "load", lambda home: pytest.fail("loaded"))
     assert run.main([str(folder[0]), str(folder[1])]) == run.NO_ROOM and "no room on the card: 9.0 GB free" in capsys.readouterr().out
+
+
+def test_a_wheel_without_a_known_hash_is_known_by_its_files(tmp_path, monkeypatch, capsys):
+    """setuptools carries other packages inside it, each with a RECORD of its own: the wheel's is the one that counts."""
+    def pack(code):
+        want = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(b"one = 1").digest()).rstrip(b"=").decode()
+        with zipfile.ZipFile(tmp_path / "a.whl", "w") as z:
+            z.writestr("a/_vendor/b-1.dist-info/RECORD", "b.py,sha256=x,1\n")
+            z.writestr("a/one.py", code)
+            z.writestr("a-1.dist-info/RECORD", f"a/one.py,{want},7\na-1.dist-info/RECORD,,\n")
+        return hashlib.sha256(f"a/one.py,{want}".encode()).hexdigest()
+
+    monkeypatch.setattr(check, "LOCK", tmp_path / "lock.txt")
+    good = pack("one = 1")
+    check.LOCK.write_text(f"index a 1 content:{good} https://example.org\n")
+    assert check.wheel(tmp_path / "a.whl", "a") == 0
+    pack("one = 2")
+    assert check.wheel(tmp_path / "a.whl", "a") == 1 and "a/one.py is not the file" in capsys.readouterr().out
+
+
+def test_every_line_of_the_lock_is_pinned():
+    rows = check.lines("wheel", "index", "build", "code", "weights")
+    pins = {"wheel": (3, "sha256:", 64), "index": (3, "content:", 64), "build": (3, "", 40), "code": (2, "", 40), "weights": (3, "sha256:", 64)}
+    for r in rows:
+        at, kind, n = pins[r[0]]
+        assert r[at].startswith(kind) and len(r[at]) == len(kind) + n, r
+    assert len({r[1] for r in rows}) == len(rows) == len([x for x in check.LOCK.read_text().splitlines() if x[0] != "#"])

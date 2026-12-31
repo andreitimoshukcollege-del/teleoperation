@@ -5,7 +5,7 @@
 
 In, <name>.npz: image (H, W, 3 uint8), mask (H, W bool), pointmap (H, W, 3 float32: x left, y up, z forward, metres, NaN where
 unknown), T_base_cam (4x4). Out: <name>.ply for seed 42, <name>_s<seed>.ply for any other, and beside each a .json with the time,
-the memory and the pose. The .json is written last: what has one is done, and a run that was stopped goes on after it.
+the memory, the pose and the network's name. The .json is written last: what has one is done, and a run that was stopped goes on after it.
 
 It runs in the network's own environment (install.sh, README.md) and imports nothing of teleop_recon, so another network can take
 its place. It never goes to the internet. Exit 0: every body is there; 1: some input failed, the others are done; 75: no room on
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+NETWORK = "SAM 3D Objects (facebookresearch/sam-3d-objects f91db41)"    # goes into every body's .json; the scan names it from there
 ROOM_GB = 22                # the network's peak is 21 GB
 NO_ROOM = 75
 FIRST_SEED = 42             # its bodies carry the input's own name
@@ -62,7 +63,8 @@ def no_room(error):
 
 def load(home):
     """The network, without its depth model: a given pointmap takes that one's place before the seed is set."""
-    os.environ.update(LIDRA_SKIP_INIT="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", TORCH_HOME=str(home / "torch"))
+    os.environ.update(LIDRA_SKIP_INIT="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", TORCH_HOME=str(home / "torch"),
+                      WARP_CACHE_PATH=str(home / "warp"))
     sys.path.insert(0, str(home / "sam-3d-objects"))
     import torch
     from hydra.utils import instantiate
@@ -130,7 +132,7 @@ def main(argv=None):
         try:
             mesh, facts = body(net, *read(f), seed)
             (a.out / f"{name}.ply").write_bytes(mesh.export(file_type="ply"))
-            (a.out / f"{name}.json").write_text(json.dumps({"name": name, **facts}, indent=1))
+            (a.out / f"{name}.json").write_text(json.dumps({"name": name, "network": NETWORK, **facts}, indent=1))
             print(f"{name}: {facts['runtime_s']:.1f} s, {facts['peak_gpu_gb']:.1f} GB", flush=True)
         except Exception as e:      # one bad input must not cost the others
             failed, full = failed + 1, full + no_room(e)

@@ -97,7 +97,8 @@ def draw_first(plt, run, manifest):
     fig.legend(handles, labels, frameon=False, fontsize=10, loc="upper left", bbox_to_anchor=(0.005, 0.96), ncol=2)
     fig.suptitle("How wrong is what the operator sees in the first 3 seconds after a thing begins to move?", x=0.01, ha="left", fontsize=15)
     fig.text(0.01, 0.01, "Both tables are simulations. Delays above 0 are re-timed from runs without delay, not run. The left and right panels have different scales.\n"
-             f"The copy that is never corrected comes from other runs than the rest. {footnote(manifest)}", fontsize=8.5, color="#555555")
+             "The copy that is never corrected comes from other runs than the rest. A median can jump between groups of events: seen.md counts event by event. "
+             f"{footnote(manifest)}", fontsize=8.5, color="#555555")
     fig.tight_layout(rect=(0, 0.05, 1, 0.925))
     write(fig, run / "figures" / "first-3s.png")
 

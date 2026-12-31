@@ -99,16 +99,24 @@ namespace Teleop.Eval.Beside
             {
                 const long ms = BesideRun.Second / 1000;
                 List<BesideRun> lan = scored.Where(r => r.Network == "lan").ToList(), late = scored.Where(r => r.Network == SeenCheckNetwork).ToList();
-                List<BesideSeen.Curve> retimed = SeenDelaysMs.SelectMany(d => lan.SelectMany(r => BesideSeen.Of(r, d * ms))).ToList();
-                List<BesideSeen.Curve> check = lan.SelectMany(r => BesideSeen.Of(r, 150 * ms)).ToList(), recorded = late.SelectMany(r => BesideSeen.Of(r, null)).ToList();
+                static List<BesideSeen.Curve> Both(Func<string, IEnumerable<BesideSeen.Curve>> of) => new[] { BesideSeen.Now, BesideSeen.OnArrival }.SelectMany(of).ToList();
+                List<BesideSeen.Curve> retimed = Both(a => SeenDelaysMs.SelectMany(d => lan.SelectMany(r => BesideSeen.Of(r, d * ms, a))));
+                List<BesideSeen.Curve> check = Both(a => lan.SelectMany(r => BesideSeen.Of(r, 150 * ms, a))), recorded = Both(a => late.SelectMany(r => BesideSeen.Of(r, null, a)));
+                List<BesideSeen.Pair> pairs = BesideSeen.PairsOf(retimed);
                 File.WriteAllText(Path.Combine(outDir, "seen-events.csv"), BesideSeen.EventLines(retimed.Concat(check).Concat(recorded)));
                 File.WriteAllText(Path.Combine(outDir, "seen-curves.csv"), BesideSeen.CurveLines(retimed.Concat(check).Concat(recorded)));
-                string table = BesideSeen.Text(retimed, check, recorded);
+                File.WriteAllText(Path.Combine(outDir, "seen-pairs.csv"), BesideSeen.PairLines(pairs));
+                string table = BesideSeen.Text(retimed, pairs, check, recorded);
                 File.WriteAllText(Path.Combine(outDir, "seen.md"), table);
                 File.WriteAllText(Path.Combine(outDir, "seen-manifest.json"), JsonSerializer.Serialize(new
                 {
                     experimentId = "beside-seen", gitSha = Sha(), runs = inputs, retimedFrom = "lan", oneWayDelaysMs = SeenDelaysMs, checkedAgainst = SeenCheckNetwork,
-                    seconds = BesideSeen.Seconds, stepSeconds = BesideSeen.StepSeconds, farMm = BesideSeen.FarMm,
+                    seconds = BesideSeen.Seconds, stepSeconds = BesideSeen.StepSeconds, farMm = BesideSeen.FarMm, firstSeconds = BesideSeen.FirstSeconds, sameWithinMm = BesideSeen.SameMm,
+                    against = new Dictionary<string, string>
+                    {
+                        [BesideSeen.Now] = "the view at t against the second table at t",
+                        [BesideSeen.OnArrival] = "the same view at t against the second table at t + the one-way delay, when a command given at t is there",
+                    },
                     command = "beside-score --seen --runs <folder> --scans <folder> --out <folder>", generatedAtUtc = DateTime.UtcNow.ToString("o"),
                 }, new JsonSerializerOptions { WriteIndented = true }));
                 Console.Write(table);

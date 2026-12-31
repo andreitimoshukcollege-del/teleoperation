@@ -4134,6 +4134,11 @@ neighbour, and one picture that showed "one thing" stopped every cut. Now a pict
 (`divide.heard`): a piece that lies more than 10 mm outside the outline there stays what the other picture says. A cup's rim
 speaks for the region only when at most 10 cm2 lie outside it. Of ten such things on three tables five came back, and four of
 these are right.
+A piece that its picture's end cuts off shows no outline of a thing, only that one goes on there. So it belongs to what the other
+picture shows at its place (more than half of it no further than 10 mm from that, seen from above), unless a real border or two
+heights of top part them. On one of the third unseen ten tables (item 6) a picture ended inside a bowl and showed 6 cm2 of its rim.
+With no surface in common with the bowl's bottom in the other picture, that strip became a third thing, and the bowl and the
+notebook beside it were cut wrongly.
 
 **3. Round and hollow things (`dish.py`, `turned.py`).** Eleven of them had a right body that was made and then refused. A dish
 or ring is now also made from one camera's depth, if that shows an inside deeper than 15 mm, alike to 2 mm in 80 % of the
@@ -4144,13 +4149,13 @@ The limits were chosen on these same tables. The 15 mm are the first suspect on 
 
 **4. What a thing stands on (`rests.py`, `turned.py`).** Some parts ended in the air. A thing close beside a board or a bowl was
 taken to stand on it: its lower part was never looked for, and its shape ended at the board's height. Now it is put down, with its
-lower part, where its middle lies outside the top that the depth cameras saw and depth of it is found lower down. A thing flush with
-the edge of what it stands on hides that top too; it stays, because a straight side of the lower one goes on under it. What stands on
-a kept part of a re-scan stays as well. Two more causes had the same effect. A level of a stack whose lower neighbour no fixed camera
-shows now reaches down past it. And a turned body that ends more than 2.5 mm over its ground, because its foot is dark or hidden, is
-fitted again, standing; a lying one keeps its first fit where standing it would make it more than 2 mm higher or wider.
-Counted against items 1 to 3 alone; *hanging* is a part whose middle of mass lies outside its own feet, and *drop* and *tip* are
-what parts would do at the first step of a simulation:
+lower part, where its middle lies outside the top that the depth cameras saw and depth of it is found lower down. A thing flush
+with the edge of what it stands on hides that top too; it stays, because a straight side of the lower one goes on under it. What
+stands on a kept part of a re-scan stays as well. Two more causes had the same effect. A level of a stack whose lower neighbour no
+fixed camera shows now reaches down past it. And a turned body that ends more than 2.5 mm over its ground, because its foot is
+dark or hidden, is fitted again, standing; a lying one keeps its first fit where standing it would make it more than 2 mm higher
+or wider. Counted against items 1 to 3 alone; *hanging* is a part whose middle of mass lies outside its own feet, and *drop* and
+*tip* are what parts would do at the first step of a simulation:
 
 | 25 simulated tables each | things | right | hanging | drop | tip |
 |---|---|---|---|---|---|
@@ -4161,6 +4166,9 @@ No false part came on the unseen tables, and it acted on 4 of them. So it is abo
 It moves nothing off a base measured lower than 15.2 mm: the side of such a base shows too little to tell a thing beside it from
 one flush with its edge, and things flush on bases of 12 to 14 mm would have sunk. What stands beside so low a base ends in the
 air as before.
+What rises over the top of a thing that carries others, where another thing stands beside it, belongs to that other thing, whichever
+of the two is made first (`build.py`). Before, a folded cloth that was made before the bottle beside it kept the bottle's front as a
+nameless piece of its own and came out 112 mm too high (item 6).
 
 **5. Two fixed cameras that contradict each other (how it works: amendment 18, item 5a).** On 2 of 92 known simulated tables the two
 fixed cameras put the same thing 28.0 and 18.4 mm apart, although their pictures had been compared. The scan then used no depth and
@@ -4171,21 +4179,37 @@ Right things go from 2 to 5 of 13, by itself and together with items 1 to 4. Wha
   in all the same, because without it the arm camera is lost for the whole scan, and because no other scan is changed or slower.
 - Both tables were used while building it, and no other table shows this fault. So nothing says yet how it does on a new one.
 
-**6. All together.** Things right without items 1 to 5, and with them. Item 5 changes only two of these tables, both in the second row.
+**6. All together.** Things right without items 1 to 5, and with them:
 
-| Simulated tables | things | right before | items 1 to 3 | items 1 to 4 |
-|---|---|---|---|---|
-| the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 |
-| ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 (24 with item 5) |
-| ten more unseen ones | 73 | 26 | 28 | not counted |
+| Simulated tables | things | before | items 1 to 3 | items 1 to 4 | all five | and the two rules |
+|---|---|---|---|---|---|---|
+| the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 | 138 | 139 |
+| ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 | 24 | 24 |
+| ten more, unseen for items 1 to 3 | 73 | 26 | 28 | not counted | not counted | 28 |
+| a third ten, unseen for all five | 65 | 24 | not counted | not counted | 26 | 29 |
 
-- **On unseen tables items 1 to 3 gain much less than on those they were made on:** 2 of 142 things. In the first unseen ten, things
-  wrongly joined with another went from 4 to 2. (Item 4 was built on half of the tables in the first two rows.)
-- The lab's five recordings (three days, two of them re-scans) come out as before to the last digit with all five items: the same
-  parts, sizes, places and paint. So there they neither help nor harm.
+- **On unseen tables the repairs gain far less than on those they were made on:** about 70 to 75 of 207 things in the three groups
+  of ten, against 118 to 138 of 265. Only the first figure of a group that was still unseen says what a new table can expect. Item
+  4 was built on half of the tables in the first two rows, and item 5 on two of the second. In the first unseen ten, things
+  wrongly joined with another went from 4 to 2.
+- **The third ten, counted once with all five items, won 5 things and lost 3,** and 7 parts hung instead of 6. All three losses
+  were on one table. A notebook was lost to the strip of a bowl's rim (item 2). With the same wrong cut two parts tipped, and a
+  near tie between two shapes of a small bin (their losses 0.5 % apart) went the wrong way. A cloth was lost to the front of the
+  bottle beside it (item 4).
+- **The two rules at the ends of items 2 and 4 were made from that table,** so the last column is no figure for unseen tables.
+  With them all three are right again. They were then checked on all 65 tables of this list. 16 were built again whole, that table
+  and the second ten among them; on the other 49 the rules have nothing to act on, or decide the same on kept inputs. Outside that
+  one table one more thing came right, and none was lost. In all, 188 of the 472 things were right before the items and 220 are
+  now: 36 won and 4 lost, two of the four being the price of item 5. Of 41 parts that hung 28 are left, and no table has more of
+  them than before.
+- The lab's five recordings (three days, two of them re-scans) come out as before to the last digit with all five items and the
+  two rules: the same parts, sizes, places and paint. So there they neither help nor harm.
 - Build time with items 1 to 4, alone on an RTX 5090: the full scan of 2026-12-20 takes 44.3 s (44.4 s before), its re-scan 25.1 s
-  (25.1 s), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of the five. On 23 simulated tables with more things on them the changed steps take 2 s more in the middle and 18 s
-  at most, in builds of about 180 s beside other runs.
+  (25.1 s), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of the five. On 23 simulated tables with more things on
+  them the changed steps take 2 s more in the middle and 18 s at most, in builds of about 180 s beside other runs.
+- Beside the items: a full graphics card is now also known by the text that PyTorch leaves when the driver's files are newer than
+  the loaded driver (`device.py`). It wasn't, and such a scan came out without any cable. Now the cables are asked for again after
+  the fits, or the build ends without a scan and says why.
 
 **7. Tried and left out: the arm's outline as a second witness for where the fixed cameras stand.** Where the matches'
 correction left that outline over its limit, one solve took both cameras' places from the matches, the table and the outline.

@@ -4193,7 +4193,7 @@ changes no shape, so it changes nothing here:
 
 - **On new tables the gain is small.** Only the first count of a group that was still unseen says what to expect there. Over the
   four groups of ten these first counts add up to 96 right things before and 103 after, of 275. On the tables the repairs were made
-  on it was 118 before and 138 after, of 265. Item 4 was built on half of the tables in the last two rows, and item 5 on two of the
+  on it was 118 before and 139 after, of 265. Item 4 was built on half of the tables in the last two rows, and item 5 on two of the
   first unseen ten. In that ten, things wrongly joined with another went from 4 to 2.
 - **The fourth ten, the only one counted once with everything, won 3 things and lost none.** They are two screwdrivers that had no
   blade (91 and 108 mm too short) and a roll of tape. Parts that hang went from 5 to 4. Three things are missing as before, none is

@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from teleop_recon import scan_file
+from teleop_recon import physics, scan_file
 from teleop_recon.prim import PinView
 from teleop_recon.second import case as cases, fit, put, state
 
@@ -173,3 +173,98 @@ def test_a_body_for_two_parts_takes_the_other_out(table, tmp_path):
 def test_an_unknown_part_is_an_error(table):
     with pytest.raises(ValueError, match="yellow_box"):
         put.put(*table, {"yellow_box": choice(0)}, network="made up")
+
+
+def joined(*meshes):
+    at = np.cumsum([0] + [len(V) for V, _ in meshes])
+    return np.concatenate([V for V, _ in meshes]), np.concatenate([F + a for (_, F), a in zip(meshes, at)])
+
+
+def walls(at, inner, thick, low, high, n=24):
+    """(V, F) of a ring of four walls round the inside inner x inner, from the height low to high."""
+    m, size = (inner + thick) / 2, high - low
+    return joined(*(box((at[0] + s * m * x, at[1] + s * m * y), (thick if x else inner + 2 * thick, thick if y else inner + 2 * thick, size), low, n)
+                    for x, y in ((1, 0), (0, 1)) for s in (-1, 1)))
+
+
+def ball(at, r, low, n=24):
+    a, b = [q.ravel() for q in np.meshgrid(np.linspace(0, 2 * np.pi, n + 1), np.linspace(0, np.pi, n + 1))]
+    V = np.c_[np.cos(a) * np.sin(b), np.sin(a) * np.sin(b), np.cos(b)] * r + [*at, low + r]
+    i = np.arange((n + 1) ** 2).reshape(n + 1, n + 1)
+    p, q, r, s = i[:-1, :-1].ravel(), i[:-1, 1:].ravel(), i[1:, :-1].ravel(), i[1:, 1:].ravel()
+    return V, np.concatenate([np.c_[p, r, q], np.c_[q, r, s]])
+
+
+BIN = joined(box((0, 0), (.108, .108, .003), 0, 24), walls((0, 0), .10, .004, 0, .07))       # its floor's top is at 3 mm
+CHOSEN = {"bin": fit.Choice(V=BIN[0], F=BIN[1], gain=1.0, before=2.0, after=1.0, body="1")}
+
+
+def after(mesh, label="cloth (measured mesh)", classes=None, shape=None):
+    """(the part before, the part after) the new bin took what is its own of it."""
+    V, F = mesh
+    p = scan_file.Part("other", label, "measured", V.astype("<f4"), np.tile([0, 0, 1], (len(V), 1)).astype("<f4"), np.random.default_rng(1).random((len(V), 2)).astype("<f4"),
+                       F.astype("<u4").ravel(), b"paint", b"classes", np.zeros(len(V), np.uint8) if classes is None else classes)
+    s = scan_file.Scan("made-up", 0, 0, [], [p], "test", manifest=dict(part_meta={"other": dict(kind="object", shape=shape), "bin": dict(kind="object")}))
+    put._leftovers(s, CHOSEN, lambda _: None)
+    return p, s.parts[0]
+
+
+def corners(p):
+    return np.asarray(p.positions).reshape(-1, 3)[np.asarray(p.indices).reshape(-1, 3)]
+
+
+CLOTH = box((.17, 0), (.12, .10, .02), 0, 24)
+
+
+@pytest.mark.parametrize("inner, thick", [(.096, .008), (.080, .015)])              # 2 mm past both sides of the new walls; 10 mm into the bin
+def test_a_ring_of_the_old_walls_in_a_neighbour_goes(inner, thick):
+    a, b = after(joined(CLOTH, walls((0, 0), inner, thick, .004, .030)))
+    C = corners(b).mean(1)
+    assert (C[:, 0] > .10).all() and len(C) == len(CLOTH[1])                        # all of the ring, nothing of the cloth
+    assert len(np.asarray(b.positions).reshape(-1, 3)) == len(CLOTH[0]) == len(b.classes) and (b.name, b.label, b.texture_png) == (a.name, a.label, a.texture_png)
+    n = len(CLOTH[0])
+    assert np.array_equal(np.asarray(b.uvs), np.asarray(a.uvs)[:n]) and np.array_equal(corners(b), corners(a)[:len(C)])
+
+
+@pytest.mark.parametrize("other", [
+    ball((.005, .01), .02, .003), ball((-.031, 0), .02, .002),                      # on the floor; at a wall, 1 mm into both
+    box((0, 0), (.09, .09, .02), .003, 24), box((.03, .02), (.01, .01, .12), .003, 24),     # a flat thing that fills the floor; a pen
+    box((.084, 0), (.06, .108, .07), 0, 24), box((.084, 0), (.06, .06, .05), 0, 24),        # against the outside: flush with it; smaller
+    box((0, 0), (.09, .09, .02), .07, 24), CLOTH], ids=["ball", "ball at the wall", "flat thing", "pen", "flush", "leaning", "on top", "cloth"])
+def test_what_lies_in_it_or_leans_on_it_stays(other):
+    a, b = after(other)
+    assert b is a                                                                    # not even written anew
+
+
+def test_a_long_thing_loses_only_its_end_in_the_wall():
+    a, b = after(box((.149, 0), (.202, .08, .026), .004, 40))                       # one mesh, from the inside of a wall to 250 mm
+    C = corners(b)
+    assert C[..., 0].max() == pytest.approx(.25) and .05 < C[..., 0].min() < .065 and len(C) > .5 * len(corners(a))
+
+
+def test_a_ring_and_a_ball_in_one_part_leave_the_ball():
+    b = after(joined(walls((0, 0), .096, .008, .004, .030), ball((0, 0), .02, .003)))[1]
+    assert len(corners(b)) == len(ball((0, 0), .02, .003)[1])
+
+
+def test_a_fitted_shape_and_a_guessed_surface_stay():
+    ring = joined(CLOTH, walls((0, 0), .096, .008, .004, .030))
+    a, b = after(ring, "cloth (rbox, fitted)", shape="rbox 120.0x100.0x20.0mm")
+    assert b is a
+    a, b = after(ring, classes=np.full(len(ring[0]), 1, np.uint8))
+    assert b is a
+
+
+def test_a_part_that_would_be_gone_stays_and_the_log_says_so():
+    a, b = after(walls((0, 0), .096, .008, .004, .030))
+    assert b is a
+
+
+def test_what_a_new_shape_stands_on_is_what_is_under_it(table, tmp_path):
+    path, case = table
+    s = physics.to_scan(scan_file.load(path))
+    for m in [s.manifest["part_meta"]["red_box"]] + [o for o in s.manifest["scores"]["objects"] if o["name"] == "red_box"]:
+        m["stands_on"] = "blue_box"                                                 # the scan was wrong
+    b = written(put.put(written(s, tmp_path), case, {"red_box": choice(0), "green_box": choice(2)}, lambda _: None, network="made up"), tmp_path)
+    for of in (b.manifest["part_meta"], {o["name"]: o for o in b.manifest["scores"]["objects"]}):
+        assert of["red_box"]["stands_on"] == "support" and of["green_box"]["stands_on"] == "blue_box"

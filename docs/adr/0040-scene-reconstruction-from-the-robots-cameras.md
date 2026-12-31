@@ -4,7 +4,7 @@
 
 Proposed (2026-12-01). Mostly design. Built so far: the recording tools of amendments 1 and 2; amendment 3's scan for
 the headset (items 11 and 12) and amendment 4's board-free hand-eye solve, both on main since 2026-12-17; amendment 9's
-and amendment 10's corrections of that scan; amendments 11 to 19 correct and extend it further.
+and amendment 10's corrections of that scan; amendments 11 to 19 and 22 correct and extend it further.
 A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
 until the user says so.
 
@@ -2191,6 +2191,7 @@ Recordings only; nothing ran on the robot or the headset. Spike numbers, not in 
   near the objects on 2026-12-20: 70 → 3 mm². Specks further away stay (236 mm²).
 - **White tape stays white.** The rule that makes the table matte had greyed it. Brightness of 255, on 2026-12-20, 12-15
   and 12-03: 111 → 239, 146 → 236 and 172 → 236 (in the pictures 234, 225 and 245). Very small or soft marks stay grey.
+  (Since amendment 22, item 10, the table's detail is taken picture by picture and stays down to 2 %.)
 - **No step where two cameras' paint meets (`level_seams`).** The step is measured where both see the surface and faded
   out over 15 mm. It does nothing where they share no texel or differ by more than a quarter of the full scale. Steps,
   of 255: cardboard box 14.7 → 1.8, teal box 18.8 → 2.9, T 19 → 6.
@@ -3579,7 +3580,8 @@ comparing the two cameras' pictures (`pair.py`). Where these share too few point
   the correction.
 - The answer is kept for re-scans, which have no arm pictures. A later full scan ignores it and asks again.
 
-**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused. The file stays when
+**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused, or whose places
+turn out to contradict each other (item 5a). The file stays when
 - there are no arm pictures and no kept answer, or a fixed camera has under 1000 depth points;
 - fewer than 4 arm pictures share enough points with a fixed camera, or a fixed camera shares fewer than 30 places with them;
 - the correction is over 6 degrees or 50 mm, more than a calibration is ever off;
@@ -3610,8 +3612,24 @@ Its own error estimate looks as good as elsewhere. The cause is unknown. Only th
 - So a wrong answer of about 10 mm that doesn't make the outline worse could pass.
 
 **5. Re-scans and time.** A re-scan of a corrected table with the kept answer has 2 of 9 things right, and 0 of 9 without it.
-- Where the two pictures agree, the step isn't asked and costs nothing. 3 December, where it is asked and declines, takes 49.8 ->
-  50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest goes to fitting more things.
+- Where the two cameras don't contradict each other, the step isn't asked and costs nothing. 3 December, where it is
+  asked and declines, takes 49.8 -> 50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest
+  goes to fitting more things.
+
+**5a. Where the two cameras contradict each other (added 2026-12-31).** On two simulated tables the comparison gave an answer that
+was wrong. The cameras then contradicted each other, and the build left the arm camera out. Joining the arm's depth measures this on
+every full scan anyway: how far apart the two put the same things as seen from the arm. Over 15 mm, the arm's pictures are now asked.
+- The question starts from where the comparison left the cameras. If the answer is taken, the build registers, fuses and joins the
+  arm's depth a second time. If not, everything stays as the first pass left it.
+- After the move the two must be under 15 mm apart and under half of before. The checks of item 2 hold too.
+- On the two tables the cameras' error against the true places falls from 3.32 degrees and 28.0 mm to 0.64 and 4.2, and from 0.92
+  and 18.4 to 0.69 and 5.3. The arm camera is used again on both.
+- **The things gain less than the places.** Right things go from 2 to 5 of 13, but two that were right are lost: a vase, whose turned
+  shape is no longer taken, and a tin, now 5.3 mm too narrow. A post that belongs to the room also became an object.
+- The builds took 80 -> 115 s and 84 -> 119 s. Asking and the second pass are 18 and 23 s of that. The rest is mostly fitting.
+- Only these two of 92 known tables contradict themselves so. A first version asked at other signs of doubt (an uncertain comparison,
+  an arm's outline that is off). It asked on 24 tables for the same two answers, so it was dropped.
+- A scan without the arm's depth finds a contradiction only later, when it places the arm's pictures. Nothing is asked there.
 
 **6. A last try for things that no shape fitted.** Such a thing was kept as the raw measured surface: open at the back, and often
 too small or too large. Now a box, a turned body, or a few solids joined together is tried once more for it.
@@ -4094,3 +4112,148 @@ and the lab's own of 20 December).
     was found within 40 s. The live scan needs a machine that has nothing else to do.
 - *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
   estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.
+
+## Amendment 22 (2026-12-31): blades and foot plates, things that touch, round things, what a thing stands on, the table's paint
+
+The full scan's shapes were the limit after amendment 20. So the causes of what was wrong on known simulated tables were
+counted, and the largest ones worked on. Four repairs of the shapes are in (items 1 to 4), and one of the fixed cameras' places
+(item 5). The table's paint is repaired too (item 10). One more repair and two rules of the live scan are not in (items 7 and 8).
+*Right* means: every edge within 3 mm or 2 %, the middle within 10 mm, turned by at most 5 degrees, and 95 % of the seen surface
+within 5 mm. Simulated tables and recordings of the lab; nothing ran at the robot. Spike numbers, not in `results/`, so not citable.
+
+**1. Thin parts of thick things (`thinparts.py`).** A screwdriver's blade or an angle bracket's foot plate is a strip of 4 to 9
+pixels. No depth camera measures it and the outlines were cut to the thick part, so the scan built a grip without its blade.
+SAM's largest mask for a point of the thick part holds the thin one in nearly every picture. Where 70 % of the pictures that
+see a place have it in that mask, at a height no print explains, and SAM asked from there answers with the same thing, the
+place becomes a solid of its own. A grip with one thin end becomes one round body, lying. The part has to raise the agreement
+with the masks (IoU) by 0.08, or the thing stays as it was. On 20 known tables 65 things were right before and 72 after (five
+screwdrivers, two brackets), none lost, no false part. How thick a thin part is no picture says: as thick as it is wide, 8 mm
+at most. A flat print in the thing's own colour is told from a foot only by the thing's shape.
+
+**2. Things that touch (`divide.py`, `hollow.py`).** Of 43 things that were missing, joined or in pieces about 31 touched a
+neighbour, and one picture that showed "one thing" stopped every cut. Now a picture speaks only for what it shows
+(`divide.heard`): a piece that lies more than 10 mm outside the outline there stays what the other picture says. A cup's rim
+speaks for the region only when at most 10 cm2 lie outside it. Of ten such things on three tables five came back, and four of
+these are right.
+A piece that its picture's end cuts off shows no outline of a thing, only that one goes on there. So it belongs to what the other
+picture shows at its place (more than half of it no further than 10 mm from that, seen from above), unless a real border or two
+heights of top part them. On one of the third unseen ten tables (item 6) a picture ended inside a bowl and showed 6 cm2 of its rim.
+With no surface in common with the bowl's bottom in the other picture, that strip became a third thing, and the bowl and the
+notebook beside it were cut wrongly.
+
+**3. Round and hollow things (`dish.py`, `turned.py`).** Eleven of them had a right body that was made and then refused. A dish
+or ring is now also made from one camera's depth, if that shows an inside deeper than 15 mm, alike to 2 mm in 80 % of the
+directions, and no other camera sees the thing level; and from three cameras that see the same inside. A fitted shape with
+round ends gives way to a turned body that is better by 5 % and worse in no fixed camera. Eight of the eleven came right on kept
+states of the build, seven of them in full builds too.
+The limits were chosen on these same tables. The 15 mm are the first suspect on new ones: a glossy top reads up to 13 mm too far.
+
+**4. What a thing stands on (`rests.py`, `turned.py`).** Some parts ended in the air. A thing close beside a board or a bowl was
+taken to stand on it: its lower part was never looked for, and its shape ended at the board's height. Now it is put down, with its
+lower part, where its middle lies outside the top that the depth cameras saw and depth of it is found lower down. A thing flush
+with the edge of what it stands on hides that top too; it stays, because a straight side of the lower one goes on under it. What
+stands on a kept part of a re-scan stays as well. Two more causes had the same effect. A level of a stack whose lower neighbour no
+fixed camera shows now reaches down past it. And a turned body that ends more than 2.5 mm over its ground, because its foot is
+dark or hidden, is fitted again, standing; a lying one keeps its first fit where standing it would make it more than 2 mm higher
+or wider. Counted against items 1 to 3 alone; *hanging* is a part whose middle of mass lies outside its own feet, and *drop* and
+*tip* are what parts would do at the first step of a simulation:
+
+| 25 simulated tables each | things | right | hanging | drop | tip |
+|---|---|---|---|---|---|
+| unseen (nobody had opened them; counted once) | 186 | 82 to 83 (2 won, 1 lost) | 20 to 14 | 13 to 8 | 7 to 6 |
+| known (used while building it) | 178 | 93 to 97 (none lost) | 10 to 6 | 6 to 3 | 4 to 3 |
+
+No false part came on the unseen tables, and it acted on 4 of them. So it is about parts that hang, much less about sizes.
+It moves nothing off a base measured lower than 15.2 mm: the side of such a base shows too little to tell a thing beside it from
+one flush with its edge, and things flush on bases of 12 to 14 mm would have sunk. What stands beside so low a base ends in the
+air as before.
+What rises over the top of a thing that carries others, where another thing stands beside it, belongs to that other thing, whichever
+of the two is made first (`build.py`). Before, a folded cloth that was made before the bottle beside it kept the bottle's front as a
+nameless piece of its own and came out 112 mm too high (item 6).
+
+**5. Two fixed cameras that contradict each other (how it works: amendment 18, item 5a).** On 2 of 92 known simulated tables the two
+fixed cameras put the same thing 28.0 and 18.4 mm apart, although their pictures had been compared. The scan then used no depth and
+no pictures of the arm camera at all. Now the arm's pictures are asked, and the two cameras put the same thing 4.2 and 5.3 mm apart.
+Right things go from 2 to 5 of 13, by itself and together with items 1 to 4. What it costs:
+- **Two things that were right are lost,** a vase and a tin, and a post that belongs to the room becomes an object.
+- **It missed its limit for the time.** Such a scan takes about 35 s longer (80 -> 115 s and 84 -> 119 s); 25 s were allowed. It is
+  in all the same, because without it the arm camera is lost for the whole scan, and because no other scan is changed or slower.
+- Both tables were used while building it, and no other table shows this fault. So nothing says yet how it does on a new one.
+
+**6. All together.** Things right without items 1 to 5, and with them. *The two rules* are the ends of items 2 and 4. Item 10
+changes no shape, so it changes nothing here:
+
+| Simulated tables | things | before | items 1 to 3 | items 1 to 4 | all five | and the two rules |
+|---|---|---|---|---|---|---|
+| a fourth ten, unseen for everything here | 68 | 26 | not counted | not counted | not counted | 29 |
+| a third ten, unseen for all five | 65 | 24 | not counted | not counted | 26 | 29 |
+| ten more, unseen for items 1 to 3 | 73 | 26 | 28 | not counted | not counted | 28 |
+| ten that were unseen for items 1 to 3 | 69 | 20 | 20 | 21 | 24 | 24 |
+| the 35 that items 1 to 3 were made on | 265 | 118 | 134 | 138 | 138 | 139 |
+
+- **On new tables the gain is small.** Only the first count of a group that was still unseen says what to expect there. Over the
+  four groups of ten these first counts add up to 96 right things before and 103 after, of 275. On the tables the repairs were made
+  on it was 118 before and 139 after, of 265. Item 4 was built on half of the tables in the last two rows, and item 5 on two of the
+  first unseen ten. In that ten, things wrongly joined with another went from 4 to 2.
+- **The fourth ten, the only one counted once with everything, won 3 things and lost none.** They are two screwdrivers that had no
+  blade (91 and 108 mm too short) and a roll of tape. Parts that hang went from 5 to 4. Three things are missing as before, none is
+  joined to another, and nothing false is new.
+- **The third ten, counted once with all five items, won 5 things and lost 3,** and 7 parts hung instead of 6. All three losses
+  were on one table. A notebook was lost to the strip of a bowl's rim (item 2). With the same wrong cut two parts tipped, and a
+  near tie between two shapes of a small bin (their losses 0.5 % apart) went the wrong way. A cloth was lost to the front of the
+  bottle beside it (item 4).
+- **The two rules were made from that table,** so in the last column only the fourth ten's figure is one for unseen tables. With
+  the rules all three are right again. They were then checked on the 65 tables of the other four rows. 16 were built again whole,
+  that table and the second ten among them; on the other 49 the rules have nothing to act on, or decide the same on kept inputs.
+  Outside that one table one more thing came right, and none was lost. In all, 188 of the 472 things on these 65 tables were right
+  before the items and 220 are now: 36 won and 4 lost, two of the four being the price of item 5. Of 41 parts that hung 28 are
+  left, and no table has more of them than before.
+- In the lab's five recordings (three days, two of them re-scans) all shapes, sizes and places come out as before, to the last
+  digit, with everything here. Only the table's paint differs (item 10). So for shapes the repairs neither help nor harm there.
+- Build time, alone on an RTX 5090: the full scan of 2026-12-20 takes 45.7 s with everything (46.3 s before, the mean of two runs
+  each). With items 1 to 4 its re-scan took 25.1 s (25.1 s before), that of 2026-12-15 22.3 s (22.1 s). Item 5 isn't asked on any of
+  the five. On 23 simulated tables with more things on them the changed steps of items 1 to 4 take 2 s more in the middle and 18 s
+  at most, in builds of about 180 s beside other runs.
+- Beside the items: a full graphics card is now also known by the text that PyTorch leaves when the driver's files are newer than
+  the loaded driver (`device.py`). It wasn't, and such a scan came out without any cable. Now the cables are asked for again after
+  the fits, or the build ends without a scan and says why.
+
+**7. Tried and left out: the arm's outline as a second witness for where the fixed cameras stand.** Where the matches'
+correction left that outline over its limit, one solve took both cameras' places from the matches, the table and the outline.
+The outline came under 1.7 pixels on all six tables. But in full builds 3 of the 8 things it was meant for came right, and 5
+others were lost. An outline about 5 pixels off was seen where the two cameras stood 8 to 20 mm wrong to each other and where
+it was 3 mm, so it can't say when to act. Sliding the cameras by 0.5 mm changed 1 or 2 things a table: which single things are
+right there is mostly chance.
+
+**8. Two rules of the live scan are left out too.** They had to bring fewer wrong places than 4 on the known tables and 5 on
+83 to 88, and both numbers stayed. One of them does take away the only false `moved`: no thing is told `moved` to a place more
+than 15 mm further above everything known there than it stood in the scan.
+
+**9. What is still wrong.** Open boxes: 2 of 10 were right before this, and five came out 6 to 17 mm too big on both sides, with
+walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box, one beside a low base (item 4) or on something
+wrongly taken for a platform, a flush pile that both pictures show as one, a foot plate without any depth, a ball whose fitted
+shape is nearly as good as the body.
+The table itself: the scan's goes past the true edge, on fifteen known simulated tables by 7 to 40 mm (median about 20), and near
+the arm it can also end too early. On a plain dark table item 10's paint can show dark patches on that rim. That is a separate job.
+
+**10. The table's paint (`support_detail` and `matte_support` in `texture.py`).** The table is painted in its median colour, plus
+the detail that stands out from it. That detail was taken from the blend of all pictures, against the blend's own median. Where one
+picture's footprint, exposure or glare ends the blend has a step, and the step stayed on the table as a smear. To keep those down
+all detail fainter than a tenth was dropped, and seams and wood grain with it. Now each picture's detail is taken against its own
+surroundings and blended after that. That leaves no step, and only detail under 2 % is dropped. What a fixed camera sees more
+strongly than the blend is kept as it sees it. Light detail where two fixed cameras look is kept only if both have it, because a
+lamp's reflection is seen by one. No shape and no other part's paint changes. Against the fixed cameras' photos, where these show
+bare table:
+
+| Scans | detail the photos don't have, cm2 | detail that is missing, cm2 |
+|---|---|---|
+| the lab's three full scans | 117 to 15 | 302 to 196 |
+| the lab's two re-scans | 29 to 9 | 151 to 101 |
+| four simulated tables with a pattern | 32 to 41 | 1946 to 242 |
+
+- The table's seam shows .68, .93 and .55 of its contrast on the full scans of 2026-12-03, 12-15 and 12-20; before .28, .59, .51.
+- **The photos that judge are also those that paint, so these figures are partly so by construction.** Counted over the whole table
+  without photos, what is more than 10 % off the table's colour is 62, 28 and 12 % less on the three full scans.
+- On the patterned tables there is slightly more detail that the photos don't have.
+- Smears at the cables, the arm's base and the table's edge stay.
+- It took 0.1 to 0.6 s more a scan, on one thread of a laptop.

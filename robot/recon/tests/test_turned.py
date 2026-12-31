@@ -217,3 +217,20 @@ def test_of_two_bodies_the_one_that_more_pictures_made_needs_no_margin(monkeypat
     monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)
     build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), dict(hull=bottle()), sil, dep, Tbp)
     assert least == [0, turned.BETTER]
+
+
+def egg():
+    V, F = ball()
+    return V * [1.2, 1, 0.9], F
+
+
+@pytest.mark.parametrize("wrong, turns", [(egg, True), (lambda: block(.082, .070, .064), False)])
+def test_a_fitted_shape_with_round_ends_gives_way_to_the_better_body_and_one_with_edges_does_not(wrong, turns, monkeypatch):
+    """Neither is a round body by its own shares (one camera's depth is off here): only the two held against each other tell."""
+    P, sil, dep, Tbp = inputs([ball()])
+    monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: wrong())
+    monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)
+    r = dict(accepted=True, res=1, hyp=1)
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, sil, dep, Tbp)
+    assert bool(r.get("union")) is turns
+    assert not turns or abs(sizes(r["hull"][0]) - 70).max() < 2

@@ -57,9 +57,10 @@ def compile_fn(fn):
 _CUDA_ERROR_TEXT = ("CUDA error", "cuda error", "Cuda error: ", "CUDA driver error", "CUBLAS_STATUS", "CUDNN_STATUS",
                     "cuDNN error", "cuFFT error", "cusolver error", "illegal memory access", "device-side assert",
                     "an illegal instruction", "unspecified launch failure")
-# nvdiffrast's own: "Cuda error: <number>[<the call>];", 2 is cudaErrorMemoryAllocation
+# nvdiffrast's own: "Cuda error: <number>[<the call>];", 2 is cudaErrorMemoryAllocation. The last is what is left of torch's
+# "out of memory" while the driver's files are newer than the driver that runs: writing it, torch asks NVML, and that fails.
 _CUDA_OOM_TEXT = ("CUDA out of memory", "CUDA error: out of memory", "CUDA driver error: out of memory", "Cuda error: 2[",
-                  "CUFFT_ALLOC_FAILED")
+                  "CUFFT_ALLOC_FAILED", "nvmlInit_v2_() INTERNAL ASSERT FAILED")
 
 
 def gpu_error(ex):

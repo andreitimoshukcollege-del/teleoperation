@@ -150,6 +150,93 @@ class Hinting(Sam):
         return m, q
 
 
+def test_a_low_thing_behind_a_tall_one_comes_apart_though_one_camera_shows_only_the_tall_one():
+    """That picture shows one thing because the other one is hidden: it says nothing about the two."""
+    c = np.array([-1.0, 1]) / 2 ** 0.5                      # to the first camera
+    cams, s, shown = scene([(box((*(-0.03 * c), 0), (0.10, 0.10, 0.12), np.pi / 4), True)],
+                           [(box((*(0.045 * c), 0), (0.05, 0.11, 0.04), np.pi / 4), True)])
+    _one(cams[1])
+    got = divide.split(s, cams, Sam(), log=quiet)
+    assert [round(a.height, 2) for a, _ in got] == [0.04, 0.12]
+    right(shown, cams, got[0][1], 2)
+
+
+def test_a_mallet_whose_head_one_camera_does_not_see_stays_one():
+    """The other picture has an outline around head and handle."""
+    c = np.array([-1.0, 1]) / 2 ** 0.5
+    head, handle = box((*(0.05 * c), 0), (0.05, 0.10, 0.05), np.pi / 4), box((*(-0.045 * c), 0), (0.14, 0.03, 0.03), np.pi / 4)
+    cams, s, _ = scene([(head, False), (handle, False)])
+    _one(cams[1])
+    assert divide.split(s, cams, Sam(), log=quiet) == []
+
+
+@pytest.mark.parametrize("real, whole, pieces", [(0.96, 0, 2), (0.47, 0, 1), (0.96, divide.VOTES, 1)])
+def test_one_picture_alone_must_tell_two_things_clearly(monkeypatch, real, whole, pieces):
+    """The other picture shows only the first 100 mm. A torch behind a carton had a border of 0.96, a mallet's head one of 0.47."""
+    x = np.stack(np.meshgrid(np.arange(0, 0.15, 0.005), np.arange(0, 0.05, 0.005)), -1).reshape(-1, 2)
+    P = np.c_[x, 0.03 + 0 * x[:, 0]]
+    def view(P, lab, one, **more):
+        on = np.ones(len(P), bool)
+        return dict(P=P, on=on, area=2.5e-5 * on, lab=lab, one=one, held=on if one else None, found=[(on, None, 0.9)], sure=np.tile(on, (whole, 1)), **more)
+    lab = (P[:, 0] > 0.099).astype(int)
+    views = [view(P, lab, False, meet={(0, 1): (200, real)}), view(P[lab == 0], None, True, meet={})]
+    monkeypatch.setattr(divide, "judged", lambda e, up: e)
+    a, b = divide.heard(views, np.eye(3)[:, :2]) or views[1:] * 2
+    assert len(np.unique(a["lab"])) == pieces and (pieces == 1 or (np.unique(b["lab"]).tolist(), a["told"], b["told"]) == ([0], [0], [0]))
+
+
+@pytest.mark.parametrize("cut_off, count", [(True, 2), (False, 3)])
+def test_a_piece_its_pictures_end_cuts_off_is_part_of_what_the_other_picture_shows_there(cut_off, count):
+    """A bowl beside a notebook. One picture ends in the bowl: it shows 6 cm2 of its far rim, 28 to 37 mm high. The other one
+    shows the bottom inside, 11 mm high: no common surface, two heights, and they were two things."""
+    x = np.stack(np.meshgrid(np.arange(-0.08, 0.3, 0.004), np.arange(-0.1, 0.1, 0.004)), -1).reshape(-1, 2)
+    r = np.linalg.norm(x, axis=1)
+    book, bottom, rim = x[x[:, 0] > 0.07], x[r < 0.05], x[(r > 0.05) & (r < 0.057) & (x[:, 0] > 0.02)]
+    def view(piece, h, **more):
+        P = np.r_[np.c_[book, 0.028 + 0 * book[:, 0]], np.c_[piece, h]]
+        return dict(P=P, N=np.tile((0.0, 0.0, 1.0), (len(P), 1)), h=P[:, 2], pitch=np.full(len(P), 0.004), area=np.full(len(P), 1.6e-5),
+                    lab=np.r_[np.zeros(len(book), int), np.ones(len(piece), int)], meet={(0, 1): (50, 1.0)}, **more)
+    a = view(bottom, 0.011 + 0 * bottom[:, 0], top={0: 0.028, 1: 0.011})
+    b = view(rim, np.linspace(0.028, 0.037, len(rim)), top={0: 0.028})
+    a["edge"], b["edge"] = np.zeros(len(a["P"]), bool), cut_off & (b["lab"] == 1)
+    L = divide.things([a, b], np.eye(3)[:, :2])
+    assert len(np.unique(np.concatenate(L))) == count and L[0][0] == L[1][0] != L[1][-1]
+    assert (L[0][-1] == L[1][-1]) == cut_off
+
+
+def test_a_picture_ends_where_it_holds_nothing_more():
+    """eyes() marks the points beside the end of what a camera sees, and none in the middle of it."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.12, 0.12, 0.05)), False)])
+    assert not any(e["edge"][e["on"]].any() for e in divide.eyes(s, cams))
+    v, _, px, *_ = cams[0]
+    end = np.median(px[:, 0])
+    v["near"]["valid"] = v["near"]["valid"].copy()
+    v["near"]["valid"][:, int(end):] = 0
+    e = divide.eyes(s, cams)[0]
+    assert e["edge"][np.abs(e["px"][:, 0] - end) < 1].all() and not e["edge"][e["px"][:, 0] < end - 40].any()
+
+
+def test_a_mallet_that_touches_a_roll_is_not_cut_with_it():
+    """The few questions have an outline around head and handle and leave the roll out; asked all over, the pictures show head
+    and handle too, with a real border and tops at two heights."""
+    head, handle = box((0, 0, 0), (0.05, 0.09, 0.06)), box((0.09, 0, 0), (0.13, 0.03, 0.03))
+    cams, s, _ = scene([(head, False)], [(handle, False)], [(box((-0.036, 0.02, 0), (0.022, 0.025, 0.03)), False)])
+    for c in cams:
+        c[0]["img"] = c[0]["img"].copy()
+        c[0]["img"][np.isin(c[0]["img"][..., 0], (20, 40))] = 20
+    got = divide.split(s, cams, Hinting(), log=quiet)
+    assert [round(a.height, 2) for a, _ in got] == [0.03, 0.06] and got[1][0].cells[0].sum() * ob.GRID ** 2 > 0.007
+
+
+def test_a_small_thing_before_a_large_one_is_no_part_of_it():
+    """Less than a tenth of what shows, in both pictures."""
+    cams, s, _ = scene([(box((0, 0, 0), (0.17, 0.17, 0.12)), False)], [(box((0.115, 0.03, 0), (0.05, 0.05, 0.025)), False)])
+    for e in divide.eyes(s, cams):
+        assert e["area"][e["on"] & (e["P"][:, 0] > 0.088)].sum() < (1 - divide.WHOLE) * e["area"][e["on"]].sum()
+    got = divide.split(s, cams, Sam(), log=quiet)
+    assert [round(a.height, 3) for a, _ in got] == [0.025, 0.12]
+
+
 def test_one_thing_stays_one_when_a_hint_has_it_asked_all_over():
     """A mallet: whole pictures show one thing, the enlarged ones head and handle. A hint may ask; it takes back no answer."""
     head, handle = box((0, 0, 0), (0.05, 0.09, 0.06)), box((0.09, 0, 0), (0.13, 0.03, 0.03))
@@ -223,12 +310,12 @@ def test_an_outline_over_all_of_it_counts_only_if_it_is_surer_than_its_parts():
     """A bin and the carton beside it: SAM is sure of each, and less of both together."""
     n = np.arange(100)
     a, b, on, area = n < 70, n >= 70, np.ones(100, bool), np.full(100, 1e-4)
-    assert divide.pieces([a, a | b, b], on, area) is None and divide.pieces([a | b, a, b], on, area) is None
-    assert (divide.pieces([a, b, a | b], on, area) == np.where(a, 1, 2)).all()
+    assert divide.pieces([a, a | b, b], on, area)[0] is None and divide.pieces([a | b, a, b], on, area)[0] is None
+    assert (divide.pieces([a, b, a | b], on, area)[0] == np.where(a, 1, 2)).all()
     # one over all that takes in much that isn't the cluster's (a hollow of it, the ground) is no word that it is one thing
     most, pen = n < 60, n < 8
-    assert divide.pieces([on, pen], on, area, on) is None
-    lab = divide.pieces([on, pen], most, area, on)
+    assert divide.pieces([on, pen], on, area, on)[0] is None
+    lab = divide.pieces([on, pen], most, area, on)[0]
     assert (lab[pen] == lab[0]).all() and (lab[most & ~pen] != lab[0]).all()
 
 
@@ -347,9 +434,9 @@ def test_an_open_box_that_touched_something_is_hollow_when_it_is_apart():
     assert np.abs(np.sort(hi - lo) - (0.10, 0.12)).max() < 0.008 and a.footprint_fn(0)(np.array([[-0.06, 0, 0.0]])).all()
 
 
-@pytest.mark.parametrize("wide, things", [(0.20, 2), (0.03, 1)])
+@pytest.mark.parametrize("wide, things", [(0.20, 2), (0.04, 2), (0.03, 1)])
 def test_a_cup_in_a_heap_does_not_make_the_heap_one_hollow_thing(wide, things):
-    """The rim is looked for at the highest tops alone: a tall open box beside a wide low one has it, and so has all they cover."""
+    """The rim is looked for at the highest tops alone: a tall open box beside a low one has it, and so has all they cover."""
     walls = [box((-0.06, 0, 0), (0.08, 0.08, 0.005))] + [box(at, size) for at, size in (
         ((-0.0975, 0, 0), (0.005, 0.08, 0.07)), ((-0.0225, 0, 0), (0.005, 0.08, 0.07)),
         ((-0.06, 0.0375, 0), (0.08, 0.005, 0.07)), ((-0.06, -0.0375, 0), (0.08, 0.005, 0.07)))]

@@ -117,7 +117,7 @@ def test_a_new_step_that_raises_costs_only_what_it_adds(monkeypatch):
             self.masks.pop(2)
             raise ValueError(name)
         return step
-    steps = ["join_hollow", "split_stacks", "split_touching", "split_stacks", "find_low", "find_standing", "settle_outlines"]
+    steps = ["join_hollow", "split_stacks", "split_touching", "split_stacks", "put_down", "find_low", "find_standing", "settle_outlines"]
     for name in steps:
         monkeypatch.setattr(build.Build, name, half(name))
     for name in ("seed_depth", "drop_legs", "low_weight_points", "raw_points"):

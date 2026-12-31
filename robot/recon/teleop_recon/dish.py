@@ -30,6 +30,7 @@ MIN_PX = 40
 ROUND_M, OFF_M = 0.03, 0.015   # the table is looked at so far around a thing; a camera's depth is off by up to this
 SHIFT_PX = (0.7, 1.0)          # how far a fixed camera's, an arm picture's place is off
 LOW_M, RIM_M = 0.0015, (0.012, 0.004)     # the depth has a rim this much too low; it is looked for this far in and out
+ALONE_M, ALONE_WAYS, ALONE_ALIKE_M = 0.015, 0.8, 0.002     # an inside that one camera alone shows: deeper than any top reads too far (13 mm)
 WALL_M, FOOT_M = (0.002, 0.012), 0.003    # a wall's thickness; a hole's bottom is the table, this near it as the depth has it
 THICK_M, TOP_SHARE = 0.010, 0.6     # what is this wide at its top, seen at this share of the height, and falls to the table is a ring
 _a = np.arange(SIDES) * 2 * np.pi / SIDES
@@ -133,11 +134,13 @@ def profile(X, C, x, fx):
     seen = np.flatnonzero(~np.isnan(p))
     top = seen[np.argmax(p[seen])] if len(seen) >= 3 else 0
     inner = r < 0.5 * top * BIN_M
+    least = AGREE_M + LINE_M * (far * NARROW_FX / fx if fx else 1.0)
+    if len(r) >= MIN_PX and len(seen) >= 3 and top < n / 2:
+        return dict(rise=0.0, least=least, ways=0.0, alike=0.0)         # highest near its middle: it has no inside
     if len(r) < MIN_PX or inner.sum() < 8:
         return None
     floor = np.median(h[inner])
     up = [np.median(h[w]) - floor for i in range(12) if (w := (way == i) & (b >= top - 1)).sum() >= 3]
-    least = AGREE_M + LINE_M * (far * NARROW_FX / fx if fx else 1.0)
     return dict(h=p, rise=float(p[top] - floor), least=least, floor=float(floor), top=float(p[top]),
                 ways=float(np.mean(np.array(up) > least)) if len(up) >= 5 else 0.0, alike=float(np.nanmedian(np.abs(h - p[b]))))
 
@@ -212,15 +215,17 @@ def fit(P, sil, Tbp, looks):
         return None, "no fixed outline"
     x, near, arms = got
     said = f"{x[2] * 2000:.1f} mm wide, {x[3] * 1000:.1f} mm high, on its outlines {np.round(near, 2)}, the arm's {np.round(arms, 2)}"
-    if max(near) < LEAST_SHARE or np.mean(near + arms) < ROUND_SHARE:
-        return None, f"not round: {said}"
     seen = {n: a for n, C, X, fx in looks if (a := profile(X, C, x, fx)) is not None}
+    dips = {n: a for n, a in seen.items() if a["rise"] > a["least"]}
+    clear = {n: a for n, a in dips.items() if a["ways"] >= WAYS_SHARE and a["alike"] < ALIKE_M}
+    borne = {n for n, a in clear.items() if any(agree(a, b) for m, b in dips.items() if m != n)}
+    if len(borne) < 3 and (max(near) < LEAST_SHARE or np.mean(near + arms) < ROUND_SHARE):       # three cameras saw it round
+        return None, f"not round: {said}"
     said += "; " + ", ".join(f"{n} rises {a['rise'] * 1000:.1f} mm ({a['least'] * 1000:.0f}) in {a['ways']:.2f}, alike to "
                              f"{a['alike'] * 1000:.1f}" for n, a in seen.items())
-    dips = {n: a for n, a in seen.items() if a["rise"] > a["least"]}
-    for n in sorted(dips, key=lambda n: (n != "arm", dips[n]["floor"])):          # the arm is nearest and looks in from above
-        a = dips[n]
-        if a["ways"] >= WAYS_SHARE and a["alike"] < ALIKE_M and any(agree(a, b) for m, b in dips.items() if m != n):
-            (V, F), text = body(x, a)
-            return ((V + [x[0], x[1], 0]) @ Tbp[:3, :3].T + Tbp[:3, 3], F), f"{text}, by {n}; {said}"
-    return None, f"no inside that two cameras see: {said}"
+    borne |= {n for n, a in clear.items() if a["rise"] > ALONE_M and a["ways"] >= ALONE_WAYS and a["alike"] < ALONE_ALIKE_M
+              and all(b["rise"] > b["least"] / 2 for b in seen.values())}           # and no other camera sees it level
+    for n in sorted(borne, key=lambda n: (n != "arm", dips[n]["floor"])):         # the arm is nearest and looks in from above
+        (V, F), text = body(x, dips[n])
+        return ((V + [x[0], x[1], 0]) @ Tbp[:3, :3].T + Tbp[:3, 3], F), f"{text}, by {n}; {said}"
+    return None, f"no inside that two cameras see, or one clearly: {said}"

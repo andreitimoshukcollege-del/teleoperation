@@ -143,6 +143,9 @@ namespace Teleop.RobotHost.Live
 
             /// <summary>An answer never came: the simulation may have this shape already.</summary>
             public bool Unanswered;
+
+            /// <summary>The simulation has just got a shape that is turned otherwise than the rough one: no report since then speaks of it.</summary>
+            public bool Unreported;
         }
 
         /// <summary>A thing the scan never had, as this host gave it to the simulation (docs/adr/0041 section 11).</summary>
@@ -467,6 +470,7 @@ namespace Teleop.RobotHost.Live
 
             if (_reader.Unlisted > 0) SayOnce("unlisted", "the live scan made two things of one new thing: the second, which it never listed as new, is left out");
             if (_reader.LeftOut > 0) SayOnce("numbers", $"no number is left for another new thing ({LiveReportReader.LastNewNumber} was the last): it is left out");
+            InTheBodysTurn(read);
             HearOutlines(read, now);
             _shift = shift;
             long number = r.Number + _numberShift;
@@ -478,6 +482,30 @@ namespace Teleop.RobotHost.Live
             HeardReport(picture, line.ArrivedTicks, r.Person, read.Things);
             _newestThings = read.Things;
             _corrector.ObserveReport(new SceneReport(number, picture, line.ArrivedTicks, r.Person), read.Things, read.OtherPoses, read.CouldBe);
+        }
+
+        /// <summary>
+        /// A new thing that was moved and turned before it was finished has a finished mesh turned otherwise than the rough one. Until the
+        /// simulation has the finished shape, its body still has the rough one's turn: the finished thing's poses are told in that.
+        /// </summary>
+        private void InTheBodysTurn(LiveReport read)
+        {
+            for (int i = 0; i < read.Things.Length; i++)
+            {
+                ReportedThing t = read.Things[i];
+                if (t.State != ReportedThingState.New || !_finished.TryGetValue(t.Id, out Finishing? f)) continue;
+                f.Unreported = false;
+                Quaternion turn = f.Named.Turn;
+                if (turn == Quaternion.Identity || (_added.TryGetValue(t.Id, out Added? a) && a.Built == f.Named.BuiltSha256)) continue;
+                if (Array.Exists(read.New, n => n.Id == t.Id)) continue; // still told as a rough shape
+                for (int o = t.OtherStart; o < t.OtherStart + t.OtherCount; o++)
+                {
+                    read.OtherPoses[o] = new Pose(read.OtherPoses[o].Position, Quaternion.Normalize(read.OtherPoses[o].Rotation * turn));
+                }
+
+                read.Things[i] = new ReportedThing(t.Id, t.State, new Pose(t.Pose.Position, Quaternion.Normalize(t.Pose.Rotation * turn)), t.ErrorMetres, t.ErrorRadians,
+                    Vector3.Transform(t.FreeAxis, Quaternion.Conjugate(turn)), t.Seen, t.Moving, t.OtherStart, t.OtherCount, t.CouldBeStart, t.CouldBeCount);
+            }
         }
 
         private void Bad(LiveLine line, string sort, string why)
@@ -546,6 +574,7 @@ namespace Teleop.RobotHost.Live
 
             if (_watch.SlotOf(c.Id) < 0) return (CorrectionOutcome.Failed, "no movable thing of this scan");
             if (_world.IsEdited(c.Id)) return (CorrectionOutcome.Busy, "the headset is moving it");
+            if (_finished.TryGetValue(c.Id, out Finishing? f) && f.Unreported) return (CorrectionOutcome.Busy, "it has just got its finished shape");
             return IsCorrecting(c.Id) ? (CorrectionOutcome.Busy, "a correction of it is under way") : null;
         }
 
@@ -568,7 +597,7 @@ namespace Teleop.RobotHost.Live
             Added thing;
             try
             {
-                var file = NewThingFile.Rough(NameOf(c.Id), seen.Hull, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), seen.Points, seen.Colours);
+                var file = NewThingFile.Rough(NameOf(c.Id), seen.TurnedBack(seen.Hull), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), seen.TurnedBack(seen.Points), seen.Colours);
                 thing = new Added { File = file, Offer = ReconOffer.Unchecked(file.Bytes, NameOf(c.Id)), Offset = file.Middle - seen.Place };
                 path = WriteFile(c.Id, thing);
             }
@@ -594,7 +623,8 @@ namespace Teleop.RobotHost.Live
 
         /// <summary>
         /// The finished shapes for the rough ones (docs/adr/0041 section 11). The two have different middles, so the body's pose changes: the
-        /// point the reports speak of stays where the simulation has it, and the finished shape stands round it as it was scanned. The
+        /// point the reports speak of stays where the simulation has it, and the finished shape stands round it as it was scanned. It was
+        /// scanned as the thing stood then, which may be turned from how the rough shape was first seen: the body's turn changes by that. The
         /// simulation refuses while the thing moves or is touched; it is asked again each second then.
         /// </summary>
         private void ExchangeShapes(long now, ReadOnlySpan<ObjectPose> things)
@@ -625,9 +655,10 @@ namespace Teleop.RobotHost.Live
                     continue;
                 }
 
-                var turn = new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw);
-                Vector3 at = new Vector3(p.X, p.Y, p.Z) + Vector3.Transform(next.Thing.Offset - rough.Offset, turn);
-                if (!_backend.AddThing(_request + 1, next.Revision, new ObjectPose(p.Id, 0, at.X, at.Y, at.Z, p.Qw, p.Qx, p.Qy, p.Qz), next.Thing.Offer.Sha256, path, now))
+                var old = new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw);
+                Quaternion turn = next.Named.Turn == Quaternion.Identity ? old : Quaternion.Normalize(old * Quaternion.Conjugate(next.Named.Turn));
+                Vector3 at = new Vector3(p.X, p.Y, p.Z) - Vector3.Transform(rough.Offset, old) + Vector3.Transform(next.Thing.Offset, turn);
+                if (!_backend.AddThing(_request + 1, next.Revision, new ObjectPose(p.Id, 0, at.X, at.Y, at.Z, turn.W, turn.X, turn.Y, turn.Z), next.Thing.Offer.Sha256, path, now))
                 {
                     next.Refusals = ShapeRefusals;
                     Say($"the finished shape of new thing {p.Id} cannot be used, the rough one stays: its file's path is too long for the simulation's message");
@@ -647,6 +678,7 @@ namespace Teleop.RobotHost.Live
             {
                 (next.Thing.InState, next.Thing.Present) = (rough.InState, rough.Present);
                 _added[id] = next.Thing;
+                next.Unreported = next.Named.Turn != Quaternion.Identity;
                 _files[next.Thing.Offer.Key] = next.Thing.Offer;
                 _watch.Set(id, new[] { next.Thing.File.Hull }, next.Thing.Offset);
                 _startsDue = true;

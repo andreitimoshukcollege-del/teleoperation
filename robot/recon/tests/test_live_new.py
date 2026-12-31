@@ -65,14 +65,105 @@ def test_a_thing_put_down_is_new_within_a_second_and_a_half_and_its_hull_is_the_
     report.check(line)
 
 
-def test_it_leaves_the_list_when_it_is_taken_away_and_is_another_one_elsewhere():
+def turned(deg, x, y, at=MUG):
+    """A turn of a thing that stands at ``at`` about its own upright axis, then a push."""
+    T, a = shift(x, y), np.radians(deg)
+    T[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    T[:2, 3] += np.array(at[:2]) - T[:2, :2] @ at[:2]
+    return T
+
+
+def near(T, U, at=MUG):
+    """How far a point of the thing at ``at`` is between two moves, m, and the turn between them, degrees."""
+    p = np.r_[at, 1]
+    return np.linalg.norm((np.array(T) @ p - U @ p)[:3]), np.degrees(new._angle(np.array(T), np.asarray(U)))
+
+
+def placed(x, U, at=MUG, mm=5, deg=5):
+    """One of the poses of a new thing's entry is the move U."""
+    return any(d < mm / 1000 and a < deg for d, a in (near(T, U, at) for T in [x["pose"], *x["other_poses"]]))
+
+
+def told(w, r):
+    """The reports' entries, after they went through the format's check."""
+    for x in r:
+        report.check(report.line("0", 0, {"left": 1}, 2, list(w.things.values()), x))
+    return r
+
+
+def test_it_leaves_the_list_at_most_two_seconds_later_when_it_is_taken_away_and_nothing_brings_it_back():
     w = Bench().ready()
     w.add("mug", synth.box(MUG, SIZE))
     assert ids(w.see(8))[-1] == [1]
     w.take("mug")
-    assert ids(w.see(4))[-1] == []
+    r = told(w, w.see(12))                                      # two reports see it gone; 5 are a second
+    assert ids(r)[-1] == [] and ids(r[:3]) == [[1]] * 3
+    assert all(x["state"] == "unsure" and "pose" not in x for v in r[2:] for x in v)
     w.put("mug", shift(0.0, 0.05))
-    assert ids(w.see(8))[-1] == [2]
+    assert ids(w.see(8))[-1] == [2]                             # a number is not used again
+
+
+@pytest.mark.parametrize("push", [(0, 0.0, 0.05), (28, 0.045, -0.03), (0, 0.015, 0.0), (0, -0.05, 0.10)])
+def test_a_new_thing_that_is_pushed_keeps_its_number_and_is_in_every_report(push):
+    w, U = Bench().ready(), turned(*push)
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(8)
+    for f in (0.3, 0.6):                                        # on its way
+        w.put("mug", turned(*(f * np.array(push))))
+        assert ids(w.see()) == [[1]]
+    w.put("mug", U)
+    r = told(w, w.see(14))
+    assert ids(r) == [[1]] * 14                                 # once, and never without it
+    states = [x.get("state") for x, in r]
+    assert "unsure" in states[:4] and states[-4:] == [None] * 4 and all(placed(x, U) for x, in r if "pose" in x)
+    assert "pose" in r[-1][0] and abs(np.array(r[-1][0]["points"])[:, :2].mean(0) - (U @ np.r_[MUG, 1])[:2]).max() < 0.02      # its points are where it is
+    w.put("mug", shift(0, -0.06) @ U)                           # and again: the move is from where it was first
+    r = told(w, w.see(14))
+    assert ids(r) == [[1]] * 14 and placed(r[-1][0], shift(0, -0.06) @ U)
+
+
+def test_a_round_new_thing_says_that_its_turn_is_not_seen():
+    w = Bench().ready()
+    w.add("can", synth.cylinder(MUG, 0.03, 0.03, 0.08))
+    assert ids(w.see(8))[-1] == [1]
+    w.put("can", shift(0.0, 0.06))
+    x, = told(w, w.see(14))[-1]
+    assert x["new_id"] == 1 and x["free_axis"] and x["other_poses"] == [] and near(x["pose"], shift(0.0, 0.06))[0] < 0.005
+
+
+def test_while_the_robot_hides_where_it_could_be_it_stays_but_not_for_good():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(8)
+    w.take("mug")
+    w.see(3)
+    for c in EYES:
+        w.robot[c][:] = True
+    r = ids(w.see(65))
+    assert r[:45] == [[1]] * 45 and r[-1] == []                 # 9 s, and gone after 12
+
+
+def test_of_two_alike_the_one_that_was_moved_moves():
+    w, other = Bench().ready(), (MUG[0], MUG[1] + 0.13, MUG[2])
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(8)
+    w.add("mug2", synth.box(other, SIZE))
+    assert ids(w.see(8))[-1] == [1, 2]
+    w.put("mug", shift(-0.07, 0.0))
+    r = told(w, w.see(14))
+    assert all(sorted(x) == [1, 2] for x in ids(r))
+    a, b = sorted(r[-1], key=lambda x: x["new_id"])
+    assert placed(a, shift(-0.07, 0.0)) and "pose" not in b
+
+
+def test_another_shape_that_is_put_down_instead_is_another_thing():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    w.see(8)
+    w.take("mug")
+    w.add("book", synth.box((MUG[0], MUG[1] + 0.06, MUG[2]), (0.09, 0.05, 0.03)))
+    r = ids(w.see(14))
+    assert r[-1] == [2] and all(len(x) for x in r)
 
 
 def test_it_keeps_its_number_while_the_arm_is_in_front():
@@ -366,3 +457,15 @@ def test_colours_are_thinned_with_their_points():
     x = report.new_thing(1, P, colours=np.round(P * 255))
     assert len(x["points"]) == len(x["colours"]) == report.MAX_POINTS
     assert np.abs(np.array(x["colours"]) - np.array(x["points"]) * 255).max() < 0.6
+
+
+@pytest.mark.parametrize("wrong", [dict(state="there"), dict(state="unsure", pose=np.eye(4).tolist()), dict(error_mm=2.0), dict(pose=np.eye(4).tolist()),
+                                   dict(pose=(2 * np.eye(4)).tolist(), other_poses=[], error_mm=2, error_deg=2, free_axis=None)])
+def test_a_line_with_a_new_things_state_or_pose_that_the_format_does_not_have_is_refused(wrong):
+    V, _ = synth.box(MUG, SIZE)
+    x = report.new_thing(1, V, move=dict(T=shift(0.1, 0), others=[], error_mm=2, error_deg=2, free_axis=None))
+    line = report.line("0", 0, {"left": 1}, 2, [], [x])
+    report.check(line)
+    report.check(dict(line, new=[report.unsure(x)]))
+    with pytest.raises(report.ReportError):
+        report.check(dict(line, new=[dict(report.new_thing(1, V), **wrong)]))

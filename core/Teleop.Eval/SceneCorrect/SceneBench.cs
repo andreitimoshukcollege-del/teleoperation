@@ -441,8 +441,9 @@ namespace Teleop.Eval.SceneCorrect
         {
             foreach (LiveNewThing n in r.New)
             {
-                Vector3 min = n.Hull[0], max = n.Hull[0];
-                foreach (Vector3 v in n.Hull) (min, max) = (Vector3.Min(min, v), Vector3.Max(max, v));
+                Vector3[] hull = n.TurnedBack(n.Hull);
+                Vector3 min = hull[0], max = hull[0];
+                foreach (Vector3 v in hull) (min, max) = (Vector3.Min(min, v), Vector3.Max(max, v));
                 Get(heard, n.Id).Offset = (min + max) * 0.5f - n.Place;
             }
 

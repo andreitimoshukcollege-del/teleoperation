@@ -9,10 +9,11 @@ import pytest
 
 from teleop_recon.live import beside, run
 from teleop_recon.live.view import Place
-from test_live_state import BOX, CAN, World, shift, table
+from test_live_state import BOX, CAN, CARD, World, shift, table
 
 TO = shift(0.0, 0.10)
 CAN_AT = 3                      # in table()
+MISS = "nothing found"
 
 
 def search(go, i, views, scene, start=None):
@@ -27,7 +28,8 @@ def search(go, i, views, scene, start=None):
 
 
 class Later:
-    """A Beside whose answers come when the test says so."""
+    """A Beside whose answers come when the test says so. result: a Place, or MISS."""
+    dead = False
 
     def __init__(self):
         self.asked, self.task, self.result = [], None, None
@@ -42,7 +44,7 @@ class Later:
     def answer(self, wait=0):
         if self.task is None or self.result is None:
             return None
-        r, self.task, self.result = (self.task, self.result), None, None
+        r, self.task, self.result = (self.task, None if self.result is MISS else self.result), None, None
         return r
 
 
@@ -61,7 +63,7 @@ def test_the_process_answers_later_and_lives_through_a_search_that_fails(capfd, 
         w.step()
         w.states.beside = b
         w.put(CAN, TO)
-        assert w.step(n=6)[CAN] == "gone" and b.task is not None                # reports go on while it searches
+        assert w.step(n=6)[CAN] == "unsure" and b.task is not None                # reports go on while it searches
         (tmp_path / "go").touch()
         t0 = time.monotonic()
         while w.step()[CAN] != "moved" and time.monotonic() - t0 < 10:
@@ -93,18 +95,49 @@ def _views(w):
     return [c.v for c in w.states.cams.values()]
 
 
-def test_it_stays_gone_until_the_answer_and_the_answer_counts():
+def test_it_stays_unsure_until_the_answer_and_the_answer_counts():
     w, b = world()
     w.put(CAN, TO)
-    for _ in range(6):
-        w.step()
-    assert w.things[CAN].state == "gone" and b.asked == [(CAN_AT, True)]        # asked once
+    said = [w.step()[CAN] for _ in range(20)]                   # 4 s
+    assert said[0] == "there" and set(said[1:]) == {"unsure"} and w.states.sought() == {CAN_AT} and b.asked == [(CAN_AT, True)]        # asked once
     b.result = Place(TO, 1.0, 0.5)
     assert w.step()[CAN] == "unsure" and np.allclose(w.states.found[2].T, TO)
     for _ in range(6):                                          # asked again, and the same (a box beside it may be asked for first: no)
         b.result = Place(TO, 1.0, 0.5) if b.task else None
         w.step()
     assert w.things[CAN].state == "moved" and b.asked.count((CAN_AT, True)) == 2 and w.things[BOX].state == "there"
+
+
+def test_a_search_that_never_answers_keeps_nothing_for_good():
+    w, b = world()
+    w.put(CAN, TO)
+    said = [w.step()[CAN] for _ in range(60)]
+    assert 35 <= said.index("gone") <= 45 and said[-1] == "gone"
+
+
+def test_one_search_in_vain_is_no_answer_yet():
+    """The depth's noise alone can make a miss, however late it comes."""
+    w, b = world()
+    w.put(CAN, TO)
+    said = [w.step()[CAN] for _ in range(15)]
+    b.result = MISS
+    for _ in range(12):
+        said.append(w.step()[CAN])
+        if b.task is not None:
+            b.result = Place(TO, 1.0, 0.5)
+    assert "gone" not in said and said[-1] == "moved", said
+
+
+def test_no_thing_waits_for_another_that_is_looked_for_again_and_again():
+    w, b = world()
+    w.take(CAN)
+    w.take(CARD)
+    w.put(BOX, shift(-0.10, -0.15))
+    for k in range(40):
+        b.result = MISS if b.task is not None and k % 6 == 0 else None
+        w.step()
+    asked = [i for i, _ in b.asked]
+    assert set(asked[:3]) == set(asked[3:6]) == {1, 2, CAN_AT}, asked
 
 
 def test_an_answer_about_a_thing_that_came_back_is_dropped():

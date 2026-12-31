@@ -28,7 +28,7 @@ from .case import Case
 from .state import State, StateError
 
 DONE, FAILED, WRONG, BUSY = 0, 1, 2, 75
-OUTLINES_GB, PAINT_GB = 8.0, 8.0            # free on the card before the outlines and before the paint
+OUTLINES_GB, PAINT_GB = 4.0, 4.0            # free on the card before the outlines and before the paint; measured: 2.8 GB at most
 PLANE_OFF = 1e-5                            # the manifest rounds the table's plane to five places
 
 

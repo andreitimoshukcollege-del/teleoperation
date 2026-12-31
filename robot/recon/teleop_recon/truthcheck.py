@@ -47,6 +47,8 @@ REACH = np.array([[-100.0, 700.0], [-500.0, 500.0], [-50.0, 500.0]])   # x, y, h
 SIDE_MM = 3.0                       # a side is right when every seen place of it is this near to the true edge
 SIDE_LEAST_MM = 300.0               # a side counts with at least this much of it seen
 OUTLINE_REACH = np.array([[-100.0, 700.0], [-550.0, 550.0]])
+NOTHING = "nothing"
+SAID = ("found", "measured", "not_seen", NOTHING)   # what the scan says of its own border there
 PLACE_MM, CORNER_MM = 5.0, 10.0     # a place every so far along a side; none this near to a corner
 LOOK_IN_MM, LOOK_OUT_MM = 60.0, 150.0   # how far from the true edge a place's error is looked for
 CRACK_MM, APART_MM = 1.0, 2.0       # a wider gap ends the table at a place; a gap this wide parts two pieces
@@ -236,7 +238,7 @@ def load_parts(path, L):
         F = np.asarray(p.indices, int).reshape(-1, 3)
         c = np.frombuffer(p.classes, np.uint8) if p.classes else np.full(p.vertex_count, int(p.tag == "completed"))
         kind = (meta.get(p.name) or {}).get("kind") or ("object" if p.name.startswith("object_") else "scene")
-        out.append(dict(name=p.name, kind=kind, V=moved(L, np.asarray(p.positions, float).reshape(-1, 3)), F=F, invented=(c[F] > 0).all(1)))
+        out.append(dict(name=p.name, kind=kind, outline=(meta.get(p.name) or {}).get("outline"), V=moved(L, np.asarray(p.positions, float).reshape(-1, 3)), F=F, invented=(c[F] > 0).all(1)))
     return out, man
 
 
@@ -691,6 +693,23 @@ def upper_faces(piece):
     return piece[h.simplices[h.equations[:, 2] > 0.99]][:, :, :2]
 
 
+def said_border(truth, parts, M):
+    """The border as the scan itself describes it (`outline` in the support's meta): (from, to, kind) in the level frame, mm,
+    seen from above. Nothing for a scan that says nothing."""
+    L = [x for p in parts if p["kind"] == "support" for x in p.get("outline") or []]
+    A, B = (apply(M, moved(truth.L, np.array([x[k] for x in L], float).reshape(-1, 3)))[:, :2] for k in ("from", "to"))
+    return A, B, np.array([x["kind"] for x in L], object)
+
+
+def nearest_said(P, A, B, kind):
+    """For each place the kind of the piece of the border nearest to it, however far."""
+    if not len(A):
+        return np.full(len(P), NOTHING, object)
+    d = B - A
+    t = np.clip(((P[:, None] - A) * d).sum(2) / np.maximum((d * d).sum(1), 1e-9), 0, 1)
+    return kind[np.linalg.norm(P[:, None] - A - t[:, :, None] * d, axis=2).argmin(1)]
+
+
 def score_outline(truth, parts, M, physics):
     """How right the outline of the scan's table is, side by side and as a whole, and that of the simulation's table.
     physics: the manifest's block, or nothing."""
@@ -705,7 +724,7 @@ def score_outline(truth, parts, M, physics):
     T = np.vstack([np.zeros((0, 3, 3))] + F)
     T = T[(np.abs(T[:, :, 2]) <= FLAT_MM).all(1)][:, :, :2]
     A, B = rim(T)
-    sides = []
+    border, sides = said_border(truth, parts, M), []
     for i, (a, b) in enumerate(zip(O, np.roll(O, -1, 0))):
         length = np.linalg.norm(b - a)
         e = (b - a) / length
@@ -725,11 +744,13 @@ def score_outline(truth, parts, M, physics):
         err, by = np.array(err), looked_at(truth, P[keep], n) if keep.any() else {}
         seen = {s: np.any([m for (_, w), m in by.items() if w == s] or [np.zeros(len(err), bool)], 0) for s in ("colour", "depth")}
         z, ax = err[seen["colour"]], int(np.abs(n).argmax())
+        said = nearest_said(P[keep][seen["colour"]], *border)
         sides.append(dict(side=i, faces="-+"[int(n[ax] > 0)] + "xy"[ax], length_mm=float(length), places=len(err), seen=len(z), seen_in_depth=int(seen["depth"].sum()),
                           counts=bool(len(z) * PLACE_MM >= SIDE_LEAST_MM), right=bool(len(z) and (np.abs(z) <= SIDE_MM).all()),
                           near=float(np.mean(np.abs(z) <= SIDE_MM)) if len(z) else None,
                           **{f"p{q}_mm": float(np.percentile(z, q)) if len(z) else None for q in (10, 50, 90)},
                           lowest_mm=float(z.min()) if len(z) else None, highest_mm=float(z.max()) if len(z) else None,
+                          said={k: int((said == k).sum()) for k in SAID},
                           at_mm=np.round(P[keep], 1).tolist(), error_mm=np.round(err, 2).tolist(), at_seen=seen["colour"].astype(int).tolist()))
     have, _, lo, whole = against_true(T, O)
     k, s = np.ones((int(APART_MM / CELL_MM),) * 2, np.uint8), int(APART_MM / CELL_MM) // 2      # closes gaps of up to 3 cells

@@ -89,12 +89,15 @@ class Made:
         if arm is not None:
             np.savez(t / "frames.npz", front_depth_T_base_cam=np.array(arm))
 
-    def scan(self, objects, other=(), X=np.eye(4), tag="measured", physics=None):
-        """objects: {part: mesh}; other: {part: (kind, mesh)}. X moves the scan and its cameras, in m. physics: a hull, mm."""
+    def scan(self, objects, other=(), X=np.eye(4), tag="measured", physics=None, border=None):
+        """objects: {part: mesh}; other: {part: (kind, mesh)}. X moves the scan and its cameras, in m. physics: a hull, mm. border: [(kind, from, to)] of the
+        table as the scan describes it, mm."""
         parts, meta = [], {}
         for n, (kind, (V, F)) in {"support": ("support", grid((1250, 1450, 1), -1, 8)), **{n: ("object", m) for n, m in objects.items()}, **dict(other)}.items():
             V = apply(X, V / 1000 + [0, 0, TABLE])
             meta[n] = dict(kind=kind)
+            if border is not None and kind == "support":
+                meta[n]["outline"] = [dict(kind=k, **{e: apply(X, np.array([[*p, 0]]) / 1000 + [0, 0, TABLE])[0].tolist() for e, p in (("from", a), ("to", b))}) for k, a, b in border]
             parts.append(scan_file.Part(n, n, tag if n in dict(other) else "measured", V, np.tile([0, 0, 1.0], (len(V), 1)), np.zeros((len(V), 2)), F, texture_png=PNG))
         scan_file.save(str(self.dir / "scan.tscan"), scan_file.Scan("t", 1000, 1000, [], parts, manifest=dict(part_meta=meta, **({} if physics is None else dict(
             physics=dict(table=dict(pieces=[dict(hull=apply(X, np.asarray(physics) / 1000 + [0, 0, TABLE]).tolist())])))))))
@@ -437,7 +440,8 @@ def test_a_side_nobody_sees_is_not_judged(tmp_path, monkeypatch):
     o, s = outline_of(m, plate(-600, 600, -400, 420), objects=wall)
     assert s["+y"]["counts"]                                            # the left camera stands beyond the wall and sees the edge
     low = inv(look_at(np.array([0.1, -0.9, 0.6]), [0.3, 0.1, TABLE]))   # both cameras before the wall
-    o, s = outline_of(on_table(tmp_path / "b", wall, low, monkeypatch), plate(-600, 600, -400, 420), objects=wall)
+    o, s = outline_of(on_table(tmp_path / "b", wall, low, monkeypatch), plate(-600, 600, -400, 420), objects=wall, border=[("found", (600, 420), (-600, 420)), ("found", (-600, -400), (600, -400))])
+    assert not any(s["+y"]["said"].values()) and s["-y"]["said"]["found"] == s["-y"]["seen"]
     assert s["+y"]["seen"] == 0 and not s["+y"]["counts"] and s["+y"]["near"] is None and s["-y"]["counts"]
     away = inv(look_at(np.array([0.3, -0.5, 0.2]), [0.3, -0.35, TABLE]))    # and near the other edge: the far one is outside the picture
     o, s = outline_of(on_table(tmp_path / "c", {}, away, monkeypatch), plate(-600, 600, -400, 420))
@@ -450,6 +454,23 @@ def test_the_simulations_table(tmp_path, capsys):
     assert o["simulation"]["farthest_mm"] == pytest.approx(12 * 2 ** 0.5, abs=0.05) and o["simulation"]["lacks_cm2"] == 0
     assert o["simulation"]["past_cm2"] == pytest.approx((122.4 * 82.4 - 120 * 80), abs=10) and all(s[k]["right"] for k in ("-y", "+x", "+y"))
     assert "the simulation's: " in capsys.readouterr().out
+
+
+def test_what_the_scan_says_of_its_own_border(tmp_path):
+    a, b, c, d = (-600, -400), (600, -400), (600, 300), (-600, 300)     # it knows one side in part and stops 100 mm before another
+    border = [("found", a, (200, -400)), ("measured", (200, -400), b), ("measured", b, c), ("not_seen", c, d), ("found", d, a)]
+    X = np.eye(4)
+    X[:3, :3], X[:3, 3] = Rotation.from_rotvec([0, 0, np.radians(20)]).as_matrix(), [0.3, -0.2, 0.01]       # the scan's frame is not the truth's
+    m, table = on_table(tmp_path), plate(-600, 600, -400, 300)
+    _, s = outline_of(m, table, border=border, X=X)
+    y = s["-y"]
+    x = np.array(y["at_mm"])[np.array(y["at_seen"], bool)][:, 0]
+    assert y["said"] == dict(found=int((x < 200).sum()), measured=int((x > 200).sum()), not_seen=0, nothing=0) and min(y["said"]["found"], y["said"]["measured"]) > 20
+    assert s["+y"]["said"] == dict(found=0, measured=0, not_seen=s["+y"]["seen"], nothing=0) and s["+y"]["lowest_mm"] == -60
+    assert s["-x"]["said"] == dict(found=0, measured=0, not_seen=0, nothing=0)
+    _, old = outline_of(m, table, X=X)
+    assert all(v["said"] == dict(found=0, measured=0, not_seen=0, nothing=v["seen"]) for v in old.values())
+    assert all({**v, "said": 0} == {**old[k], "said": 0} for k, v in s.items())
 
 
 def test_a_result_without_an_outline_reads_as_before(made, capsys):

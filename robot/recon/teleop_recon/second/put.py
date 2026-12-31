@@ -1,0 +1,161 @@
+"""The chosen bodies go into the finished scan.
+
+    scan = put("scan.tscan", case, fit.choose(...), network="...")
+    scan_file.save("new.tscan", scan)
+
+A thing stays the same thing: its name, its place in the file and what the manifest says it is. New are its shape, its paint, its pieces for
+the simulation and one field, ``second_pass``. Every other part is written as it was, byte for byte.
+
+The paint is made by the build's own code (Build.texture_labels, texture.bake), from what the state kept: the pictures as JPEG and one mask
+a picture. Not in the state are the sharp and the first outline apart, which arm frames the fixed cameras confirmed and the wires' own depth.
+So a picture's one mask stands for both outlines, an arm frame without ``pose_ok`` paints only what no fixed camera sees, and the drawn
+wires hide what is behind them.
+"""
+import copy
+
+import cv2
+import numpy as np
+from scipy.spatial import cKDTree
+
+from .. import export, physics, scan_file
+
+FIELD = "second_pass"
+OF_OLD_SHAPE = ("shape", "solids", "fixed_iou", "heldout", "sdf_med_mm", "thresholds", "on_top", "physics")   # not true of the new one
+DRAWN = ("object", "obstacle", "support", "scene")      # the kinds of part the build has when it paints
+MEASURED_M = 0.008                                      # Build.parts_geometry: a fitted shape's corner this near a measured point is measured
+
+
+def put(scan, case, choices, log=print, *, network, masks=None):
+    """The scan (a path or scan_file.load's) with the bodies of choices {part name: fit.Choice} in it, as a scan_file.Scan. network: whose
+    bodies they are, for the manifest. masks {seed id: [(picture's name, mask, ignore)]}: whole outlines, taken before those of the fit."""
+    d = scan if isinstance(scan, scan_file.DecodedScan) else scan_file.load(str(scan))
+    out = physics.to_scan(d)
+    if not choices:
+        return out
+    names = [p.name for p in out.parts]
+    stands_for = {g: n for n, c in choices.items() for g in c.gone}         # {a part that leaves: whose body is there instead}
+    odd = [n for n in [*choices, *stands_for] if n not in names] + [n for n in choices if n in stands_for]
+    if odd:
+        raise ValueError(f"no part of the scan can be replaced under these names: {odd}")
+    out.manifest = _manifest(out.manifest, {p.name: p.label for p in out.parts}, choices, stands_for, network)
+    out.parts = [p for p in out.parts if p.name not in stands_for]
+    new = _painted(out, case, choices, stands_for, masks or {}, log)
+    out.parts = [new.get(p.name, p) for p in out.parts]
+    physics.add_or_say_why(out, log)
+    return out
+
+
+def _words(label):
+    """'blue box (visual hull)': the thing without how its old shape came about."""
+    return label.split(" (")[0]
+
+
+def _manifest(man, labels, choices, stands_for, network):
+    man = copy.deepcopy(man)
+    meta = {k: v for k, v in (man.get("part_meta") or {}).items() if k not in stands_for}
+    man["part_meta"] = meta
+    scores = [o for o in (man.get("scores") or {}).get("objects") or [] if o.get("name") not in stands_for]
+    for name, c in choices.items():
+        note = dict(network=network, body=c.body, score_before=round(float(c.before), 2), score_after=round(float(c.after), 2), was=labels[name])
+        if c.gone:
+            note["stands_for"] = list(c.gone)
+        for m in [meta.setdefault(name, {"kind": "object"})] + [o for o in scores if o.get("name") == name]:
+            for k in OF_OLD_SHAPE:
+                m.pop(k, None)
+            m.update(accepted=False, keep="second pass", why="the second pass's body fits the pictures better", **{FIELD: note})
+    for m in [*meta.values(), *scores]:
+        m.pop("physics", None)                          # all are made again: things stand on each other
+        on = m.get("stands_on")
+        if on in stands_for:
+            m["stands_on"] = stands_for[on]
+    for name in choices:                                # it can't stand on itself
+        for m in [meta[name]] + [o for o in scores if o.get("name") == name]:
+            if m.get("stands_on") == name:
+                m["stands_on"] = "support"
+    man.pop("physics", None)
+    if "objects" in (man.get("scores") or {}):
+        man["scores"]["objects"] = scores
+    return man
+
+
+def _painted(scan, case, choices, stands_for, masks, log):
+    """{name: scan_file.Part} of the chosen bodies. All that stood round them when the build painted is painted once more: the pictures'
+    exposures come from the table, and what hides what from all of it. Only the new bodies' paint is used."""
+    from .. import build, texture as tx
+    from ..geom import plane_basis
+    meta, ident = scan.manifest["part_meta"], {n: f"object_{i}" for i, n in case.name.items()}
+    parts, wires = [], []
+    for p in scan.parts:
+        kind = (meta.get(p.name) or {}).get("kind")
+        if p.name in choices:
+            V, F = _outward(np.asarray(choices[p.name].V, float), np.asarray(choices[p.name].F, np.int64))
+        else:
+            V, F = np.asarray(p.positions, float).reshape(-1, 3), np.asarray(p.indices, np.int64).reshape(-1, 3)
+        if kind == "wire":
+            wires.append((V, F))
+        elif kind in DRAWN:
+            parts.append(dict(name=ident.get(p.name, p.name), part=p, V=V, F=F, texel=build.TEXEL.get(kind, build.TEXEL["scene"]),
+                              basis=plane_basis(np.asarray(case.plane[0], float)) if kind == "support" else None, kind=kind))
+    of = lambda kind: [i for i, p in enumerate(parts) if p["kind"] == kind]
+    views, labels = _labels(case, parts, ident, choices, stands_for, masks, scan.manifest.get("scores") or {}, log)
+    atlas = tx.Atlas(parts)
+    judged = "arm_camera" in (scan.manifest.get("scores") or {})
+    looks = [tx.View(v["name"], v["img"], v["valid"], v["K"], v["T"], v["plate"], labels.get(v["name"]),
+                     last=judged and v["group"] == "wrist" and v.get("pose_ok") is None) for v in views]
+    rgb, cls, _ = tx.bake(atlas, looks, [(p["V"], p["F"]) for p in parts] + wires, object_parts=of("object"), support_parts=of("support"),
+                          obstacle_parts=of("obstacle"), log=log)
+    which = atlas.texels()[2].cpu().numpy()
+    out = {}
+    for i, p in enumerate(parts):
+        name = p["part"].name
+        if name not in choices:
+            continue
+        # what no picture saw keeps the bake's own fill, as on a hull or a measured mesh in Build.texture
+        mine = which == i
+        share = float((cls[mine] > 127).mean()) if mine.any() else 1.0
+        (tex, UV), (ctex, _), o = atlas.crop(i, rgb), atlas.crop(i, cls), atlas.out[i]
+        ids = {k for k, n in case.name.items() if n == name or stands_for.get(n) == name}
+        near = [s.P for s in case.seeds if s.id in ids and len(s.P)]
+        far = cKDTree(np.concatenate(near)).query(p["V"])[0] >= MEASURED_M if near else np.ones(len(p["V"]), bool)
+        new = dict(name=name, V=o["V"], F=o["F"], N=build.vertex_normals(p["V"], p["F"])[o["src_vert"]], UV=UV)
+        export.check_part(new)
+        c, old = far.astype(np.uint8)[o["src_vert"]], p["part"]
+        out[name] = scan_file.Part(name, f"{_words(old.label)} (second pass)", export.tag_of(c, share), np.asarray(new["V"], "<f4"),
+                                   np.asarray(new["N"], "<f4"), np.asarray(UV, "<f4"), np.asarray(o["F"], "<u4").ravel(), export.png_rgb(tex),
+                                   export.png_gray(ctex), c, old.optional, old.unlit, old.max_mip_levels, share)
+        log(f"  {name}: {len(p['F'])} triangles, {100 * (1 - share):.0f} % of its paint from the pictures")
+    return out
+
+
+def _outward(V, F):
+    a, b, c = (V[F[:, k]] - V.mean(0) for k in range(3))
+    return (V, F) if (a * np.cross(b, c)).sum() >= 0 else (V, F[:, ::-1])
+
+
+def _labels(case, parts, ident, choices, stands_for, masks, scores, log):
+    """(the pictures as Build.views() has them, {picture's name: which part may take paint from which pixel}) by Build.texture_labels, on
+    masks from the state."""
+    from .. import build
+    views = {n: dict(v, img=cv2.cvtColor(cv2.imdecode(np.frombuffer(v["jpg"], np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB))
+             for n, v in case.views.items()}
+    number = {n: i for i, n in case.name.items()}
+    whose = {number[g]: number[n] for g, n in stands_for.items() if g in number and n in number}
+    new, seen = {number[n] for n in choices if n in number}, {}
+    for i, sil in case.inputs.items():
+        by_view = {v.name: m for v, m, _ in sil}
+        if whose.get(i, i) in new:
+            by_view.update({n: m for n, m, _ in masks.get(i, ())})
+        mine = seen.setdefault(whose.get(i, i), {})
+        for n, m in by_view.items():                    # a body for two cut-outs has the pixels of both
+            if n in views:
+                mine[n] = mine[n] | np.asarray(m, bool) if n in mine else np.array(m, bool)
+    seeds = {s.id: copy.copy(s) for s in case.seeds if s.id not in whose}
+    for s in seeds.values():
+        on = getattr(s, "on", None)
+        on = None if on is None else whose.get(on.id, on.id)
+        s.on = seeds.get(on) if on != s.id else None
+    b = build.Build.__new__(build.Build)                # only what the labels are made from; no recording is opened
+    b.log, b.warnings, b.scores, b.results, b.seeds = log, [], scores, {}, list(seeds.values())
+    b.view_list, b.median_depth = list(views.values()), {v.group: (v, d) for v, d in case.fixed}
+    b.masks = {i: [dict(view=views[n], mask=m, raw=m.copy(), ok=True) for n, m in by.items()] for i, by in seen.items()}
+    return b.view_list, b.texture_labels(b.view_list, parts)

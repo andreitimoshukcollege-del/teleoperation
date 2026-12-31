@@ -2,12 +2,13 @@
 
 The height map joins whatever touches: boxes side by side, a box on another one. How many things there are, the fixed
 cameras' pictures say: SAM, asked at points all over the cluster, gives the same outline again and again for a thing,
-wherever in it it was asked. A cluster that one sure outline covers is one thing and stays as it is (pieces): a mug with
-its handle, a box in two colours. In any other the outlines only propose borders, and the depth decides: a border is real
-where one side stands above the other's surface (a step, or an inward bend, as where a box stands on another one or beside
-it). Two faces of one box meet in an outward bend and a label lies flat in its face: no border (borders). What only one
-camera sees of a thing and what only the other one sees are one when they lie at one height and all between them is
-hidden or higher (things): a box under a smaller box. Without evidence nothing is divided.
+wherever in it it was asked. A cluster that one sure outline covers is one thing and stays as it is (pieces; of what is
+hidden from that picture it says nothing: heard): a mug with its handle, a box in two colours. In any other the outlines
+only propose borders, and the depth decides: a border is real where one side stands above the other's surface (a step, or an
+inward bend, as where a box stands on another one or beside it). Two faces of one box meet in an outward bend and a label
+lies flat in its face: no border (borders). What only one camera sees of a thing and what only the other one sees are one
+when they lie at one height and all between them is hidden or higher (things): a box under a smaller box. Without evidence
+nothing is divided.
 
 Things that lie flush on each other show a border but no top of the lower one, so the height map can't give them their
 shapes: what stays in one piece here keeps the heights of such borders (joints), and the build makes levels of a stack of
@@ -36,6 +37,10 @@ HINT, PART = 0.60, 0.2  # a few questions' answer from this score that holds bet
                         # this share, VOTES times, is worth asking all over: it decides nothing
 WHOLE = 0.90            # one outline with this share of the cluster's points: the cluster is one thing
 PIECE = 0.0003          # a piece that shows less than this (m2) is none
+ASIDE = 0.2             # an outline of which no more than this lies in the one that holds the cluster is something beside it
+HIDDEN, AWAY_M = 0.5, 0.010          # a picture that shows one thing says nothing about a piece of which this share lies,
+                                    # in plan, further than this outside what it shows of that thing (a depth's edge is 3-9 mm off)
+CLEAR = 0.75            # ... and such a piece is another thing when this share of its border is real: a mallet's head is not
 SEAM_PX = 1.5           # depth pixels beside a border that say nothing about it ...
 NEAR_M, NEAR_PX = 0.010, 4          # ... and two pieces meet where their other points come this close
 AROUND_M, AROUND_PX = 0.012, 3      # a point's surface: its piece's points within the larger of the two
@@ -105,9 +110,20 @@ def ask(sam, e, few):
     M = (torch.nn.functional.grid_sample(m[None], at[None, None], align_corners=False)[0, :, 0] > 0).cpu().numpy()
     if few:
         a, all_ = M @ (e["area"] * e["on"]), e["area"][e["on"]].sum()
+        e["rest"] = left_out(e, M[distinct(M, score)])
         e["hint"] = ((np.asarray(score) > HINT) & (a >= ON * (M @ e["area"])) & (a >= PART * all_)
-                     & (a <= (1 - PART) * all_)).sum() >= VOTES
+                     & (a <= (1 - PART) * all_)).sum() >= VOTES or e["rest"]
+    e["sure"] = M[np.asarray(score) > SURE]
     return [(M[i], m[i], score[i]) for i in distinct(M, score)], box
+
+
+def left_out(e, found):
+    """Whether the outlines found leave out as much of the seed as a thing shows, away from their edge."""
+    out = e["on"] & ~found.any(0)
+    if e["area"][out].sum() < PIECE or not found.any():
+        return False
+    away = cKDTree(e["P"][found.any(0)]).query(e["P"][out])[0] > AWAY_M
+    return e["area"][out][away].sum() >= PIECE
 
 
 def distinct(M, score):
@@ -126,27 +142,80 @@ def distinct(M, score):
     return out
 
 
-def pieces(found, on, area, within=None):
-    """Per depth point of one picture the piece it is in, -1 for none; None when the cluster is one thing there: one outline
-    that lies on it holds it all, and no surer ones share it out between them. found: per outline, surest first, the points
-    it holds, on (n,): those that lie on the cluster, area (n,): what each of them stands for (m2), within (n,): those on it
-    or in a hollow of it (a plate's inside lies as low as the table). Of two outlines, one inside the other, the smaller one
-    names the points: whether it is a thing or a part of one, the borders say."""
+def pieces(found, on, area, within=None, sure=()):
+    """(per depth point of one picture the piece it is in, -1 for none; the points of the one outline that holds the cluster, or
+    None). The labels are None when that outline is all there is: the cluster is one thing there. An outline holds the
+    cluster when it lies on it, has WHOLE of it and no surer ones share it out between them. Another one may still lie
+    beside it: a pen before a box is a tenth of what shows. found: per outline, surest first, the points it holds, on (n,):
+    those that lie on the cluster, area (n,): what each of them stands for (m2), within (n,): those on it or in a hollow of
+    it (a plate's inside lies as low as the table), sure: every sure answer, before like ones were made one: a mug's outline
+    with and without its handle. Of two outlines, one inside the other, the smaller one names the points: whether it is a
+    thing or a part of one, the borders say."""
     lab, held = np.full(len(on), -1), np.zeros(len(on), bool)
     within = on if within is None else within
     inside = [i for i in found if area[i & on].sum() >= PIECE and area[i & within].sum() >= ON * area[i].sum()]
+    whole = None
     for i in inside:
         a = area[i & on].sum()
         if a >= ON * area[i].sum() and a >= WHOLE * area[on].sum() > area[held].sum():
-            return None
+            whole = i & on
+            inside = [i] + [j for j in inside if area[j & on].sum() >= max(PIECE, ON * area[j].sum())
+                            and area[i & j].sum() <= ASIDE * area[j].sum() and not around(area, sure, i & on, j & on)]
+            break
         held = held | i & on
+    if whole is not None and len(inside) == 1:
+        return None, whole
     inside = [i & on for i in inside]
     for k, i in enumerate(sorted(inside, key=lambda i: -area[i].sum())):
         lab[i] = k
     for k in range(len(inside)):
         if area[lab == k].sum() < PIECE:
             lab[lab == k] = -1
-    return lab
+    return lab, whole
+
+
+def heard(views, plan):
+    """The pictures (look) with what each in which one outline holds the cluster (held) has to say: what it sees of the others'
+    pieces in there is one there too, and one with that. A piece it doesn't see there (HIDDEN) stays what it is. Where the
+    picture shows nothing beside its one thing, that piece lies behind it, and only the other picture tells the two apart:
+    that one must do so clearly, with no outline around both and a border that is real nearly everywhere."""
+    if all(e["one"] for e in views):
+        return []
+    out = []
+    for e in views:
+        lab, told = np.where(e["on"], 0, -1) if e["one"] else e["lab"].copy(), np.zeros(len(e["on"]), bool)
+        if e["held"] is not None:
+            told |= np.isin(lab, held_by(e["held"], lab, e["area"]))
+        for o in () if e["one"] else [o for o in views if o is not e and o["held"] is not None]:
+            hull = cv2.convexHull((o["P"][o["held"]] @ plan).astype(np.float32))
+            away = np.array([cv2.pointPolygonTest(hull, p, True) for p in (e["P"] @ plan).tolist()]) < -AWAY_M
+            share = {k: away[lab == k].mean() for k in np.unique(lab[lab >= 0])}
+            seen = np.isin(lab, [k for k, a in share.items() if a < max(HIDDEN, 1e-6 + min(share.values()))])
+            for k in np.unique(lab[(lab >= 0) & ~seen]) if o["one"] else ():
+                n, real = np.array([(0, 0.0)] + [b for q, b in e["meet"].items() if k in q and seen[np.isin(e["lab"], q)].any()]).T
+                if around(e["area"], e["sure"], lab == k, seen) or n @ real < CLEAR * n.sum():
+                    seen |= lab == k
+            lab[seen], told = lab[seen].min(initial=len(e["found"])), told | seen
+        out.append(judged(dict(e, lab=lab, told=[int(k) for k in np.unique(lab[told & (lab >= 0)])]), np.cross(*plan.T)))
+    return out if any(len(np.unique(e["lab"][e["lab"] >= 0])) > 1 for e in out) else []
+
+
+def held_by(held, lab, area):
+    """The pieces lab that the points held hold."""
+    return [k for k in np.unique(lab[lab >= 0]) if area[held & (lab == k)].sum() >= ON * area[lab == k].sum()]
+
+
+def around(m2, found, *sets):
+    """Whether VOTES of the answers found hold ON of each of the sets of the picture's points; each stands for m2."""
+    return sum(all(m2[m & a].sum() >= ON * m2[a].sum() for a in sets) for m in found) >= VOTES
+
+
+def judged(e, up):
+    """The picture e (look) with its pieces' normals (N), borders (meet) and tops (top)."""
+    e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
+    e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
+    e["top"] = tops(e["h"], e["N"], up, e["lab"], e["area"])
+    return e
 
 
 def normals(P, lab, eye, pitch):
@@ -280,10 +349,10 @@ def things(views, plan):
     """What the pieces of all pictures make up: [labels (n,) per picture], 0... views: per picture dict(P, N, h over the
     ground, pitch, lab, meet: borders', top: tops', core: the core a piece lies in); plan (3, 2): the ground's two directions.
 
-    Pieces of one picture are one thing over a border that is none, the longest first. Pieces of two pictures are one where
-    both see one surface, or where they lie in one core. What is left only one camera sees: it is one with another whose
-    top lies at the same height, when nothing low shows between them. Never two that a real border parts, or whose tops
-    lie at two heights."""
+    What one outline held (told, heard()'s) is one thing whatever the borders say. Pieces of one picture are one thing over a
+    border that is none, the longest first. Pieces of two pictures are one where both see one surface, or where they lie in
+    one core. What is left only one camera sees: it is one with another whose top lies at the same height, when nothing low
+    shows between them. Never two that a real border parts, or whose tops lie at two heights."""
     top = {(v, k): t for v, w in enumerate(views) for k, t in w["top"].items()}
     group = {(v, int(k)): {(v, int(k))} for v, w in enumerate(views) for k in np.unique(w["lab"][w["lab"] >= 0])}
 
@@ -304,6 +373,9 @@ def things(views, plan):
         name = {x: n for n, g in enumerate(gs) for x in g}
         return gs, [np.array([name.get((v, k), -1) for k in w["lab"].tolist()], int) for v, w in enumerate(views)]
 
+    told = [(v, k) for v, w in enumerate(views) for k in w.get("told", ())]
+    group.update({x: set(told) for x in told[:1]})
+    group.update({x: group[told[0]] for x in told})
     for v, w in enumerate(views):
         for (a, b), (n, real) in sorted(w["meet"].items(), key=lambda m: -m[1][0] * (1 - m[1][1])):
             join((v, a), (v, b))
@@ -398,25 +470,29 @@ def goes_on(s, cams, sam):
 
 
 def look(s, cams, sam):
-    """eyes() with what SAM's answers make of seed s in each picture: its pieces (lab; one: they are one), their borders
-    (meet), tops (top) and joints; none when all pictures show one thing. s.joints: the flush ones (the lower
-    piece shows no top), of a platform all, for flush(). A picture that was one thing to the few questions stays one:
-    what it answers when asked all over gives only joints, for a mallet's head and handle are no two things."""
+    """eyes() with what SAM's answers make of seed s in each picture: its pieces (lab; one: they are one), their borders (meet),
+    tops (top) and joints; none when all pictures show one thing. s.joints: the flush ones (the lower piece shows no top),
+    of a platform all, for flush(). What was one thing to the few questions stays one: what a picture answers when asked all
+    over gives only joints within it, for a mallet's head and handle are no two things; but what the few questions' outline
+    left out may be another one."""
     views, s.joints = eyes(s, cams), []
     for few in (True, False):
         for e in views:
             e["found"], e["box"] = ask(sam, e, few)
-            e["lab"] = pieces([m for m, _, _ in e["found"]], e["on"], e["area"], e["within"])
-            e["one"] = e.get("one", False) or e["lab"] is None
+            e["lab"], whole = pieces([m for m, _, _ in e["found"]], e["on"], e["area"], e["within"], e["sure"])
+            e["one"] = e.get("one", False) or e["lab"] is None and not (few and e["rest"])
+            e["held"] = whole if e.get("held") is None else e["held"]
+            if not e["one"] and e["lab"] is not None and e["held"] is not None:
+                of = held_by(e["held"], e["lab"], e["area"])
+                e["lab"][np.isin(e["lab"], of)] = min(of, default=0)
         one = [e["lab"] is None for e in views]
-        if any(one) and not (few and any(e["hint"] for e in views)) and (few or all(one)):
+        more = few and any(e["hint"] or e["lab"] is not None and e["lab"].max() > 0 and not around(
+            e["area"], e["sure"], *(e["lab"] == k for k in np.unique(e["lab"][e["lab"] >= 0]))) for e in views)
+        if any(one) and not more and (few or all(one)):
             return []
     parted = [e for e in views if e["lab"] is not None]
     for e in parted:
-        e["N"] = normals(e["P"], e["lab"], e["eye"], e["pitch"])
-        e["meet"] = borders(e["P"], e["N"], e["px"], e["lab"], e["scale"], e["pitch"])
-        e["top"] = tops(e["h"], e["N"], s.plane[0], e["lab"], e["area"])
-        e["joints"] = joints(e)
+        e["joints"] = joints(judged(e, s.plane[0]))
     beside(parted, np.stack(ob.plane_basis(s.plane[0]), 1))
     s.joints = [j for e in parted for (a, _), j in e["joints"].items() if s.platform or a not in e["top"]]
     # for levels.outlines, until the flush pass is through; copies: an answer is cut from the tensor of all of them on the card
@@ -440,10 +516,10 @@ def split(s, cams, sam, log=print, cores=()):
     """The things seed s holds: [(Seed, [(picture, its outline there (h, w) bool, SAM's score)])]; none when it is one.
     cores: the seeds that a level cut out of it: what stands free above the level is one thing where nothing parts it.
     Joints cut nothing here: they are for what stays in one piece (flush)."""
-    views = look(s, cams, sam)
-    if not views or any(e["one"] for e in views):
-        return []
     plan = np.stack(ob.plane_basis(s.plane[0]), 1)
+    views = heard(look(s, cams, sam), plan)
+    if not views:
+        return []
     for e in views:
         e["core"] = {k: j for j, o in enumerate(cores) for k in np.unique(e["lab"][e["lab"] >= 0]).tolist()
                      if _over(o, e["P"][e["lab"] == k]) >= WHOLE}

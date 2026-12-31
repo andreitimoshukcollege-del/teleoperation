@@ -4,7 +4,7 @@
 
 Proposed (2026-12-01). Mostly design. Built so far: the recording tools of amendments 1 and 2; amendment 3's scan for
 the headset (items 11 and 12) and amendment 4's board-free hand-eye solve, both on main since 2026-12-17; amendment 9's
-and amendment 10's corrections of that scan; amendments 11 to 19 correct and extend it further.
+and amendment 10's corrections of that scan; amendments 11 to 19 and 22 correct and extend it further.
 A throwaway spike ran most of P0 on the 2026-12-01 recordings; its results are in P0's "as built" part. Not accepted
 until the user says so.
 
@@ -4094,3 +4094,75 @@ and the lab's own of 20 December).
     was found within 40 s. The live scan needs a machine that has nothing else to do.
 - *The robot's computer:* packing a picture takes about 0.8 ms on a desktop processor, 1.1 ms in NFOV. For the Jetson that is
   estimated, not measured: 6 to 12 ms, and about a tenth of a core for both cameras. `depth_tap_cost_us` will say it there.
+
+## Amendment 22 (2026-12-31): blades and foot plates, things that touch, round things one camera knows, and what a thing stands on
+
+The full scan's shapes were the limit after amendment 20. So the causes of what was wrong on known simulated tables were
+counted, and the largest ones worked on. Four repairs are in (items 1 to 4); another one and two rules of the live scan are not
+(items 6 and 7). *Right* means: every edge within 3 mm or 2 %, the middle within 10 mm, turned by at most 5 degrees, and 95 %
+of the seen surface within 5 mm. Simulated tables and recordings of the lab; nothing ran at the robot. Spike numbers, not in
+`results/`, so not citable.
+
+**1. Thin parts of thick things (`thinparts.py`).** A screwdriver's blade or an angle bracket's foot plate is a strip of 4 to 9
+pixels. No depth camera measures it and the outlines were cut to the thick part, so the scan built a grip without its blade.
+SAM's largest mask for a point of the thick part holds the thin one in nearly every picture. Where 70 % of the pictures that
+see a place have it in that mask, at a height no print explains, and SAM asked from there answers with the same thing, the
+place becomes a solid of its own. A grip with one thin end becomes one round body, lying. The part has to raise the agreement
+with the masks (IoU) by 0.08, or the thing stays as it was. On 20 known tables 65 things were right before and 72 after (five
+screwdrivers, two brackets), none lost, no false part. How thick a thin part is no picture says: as thick as it is wide, 8 mm
+at most. A flat print in the thing's own colour is told from a foot only by the thing's shape.
+
+**2. Things that touch (`divide.py`, `hollow.py`).** Of 43 things that were missing, joined or in pieces about 31 touched a
+neighbour, and one picture that showed "one thing" stopped every cut. Now a picture speaks only for what it shows
+(`divide.heard`): a piece that lies more than 10 mm outside the outline there stays what the other picture says. A cup's rim
+speaks for the region only when at most 10 cm2 lie outside it. Of ten such things on three tables five came back, and four of
+these are right.
+
+**3. Round and hollow things (`dish.py`, `turned.py`).** Eleven of them had a right body that was made and then refused. A dish
+or ring is now also made from one camera's depth, if that shows an inside deeper than 15 mm, alike to 2 mm in 80 % of the
+directions, and no other camera sees the thing level; and from three cameras that see the same inside. A fitted shape with
+round ends gives way to a turned body that is better by 5 % and worse in no fixed camera. Eight of the eleven came right on kept
+states of the build, seven of them in full builds too.
+The limits were chosen on these same tables. The 15 mm are the first suspect on new ones: a glossy top reads up to 13 mm too far.
+
+**4. What a thing stands on (`rests.py`, `turned.py`).** Some parts ended in the air. A thing close beside a board or a bowl was
+taken to stand on it: its lower part was never looked for, and its shape ended at the board's height. Now it is put down, with its
+lower part, where its middle lies outside the top that the depth cameras saw and depth of it is found lower down. A thing flush with
+the edge of what it stands on hides that top too; it stays, because a straight side of the lower one goes on under it. What stands on
+a kept part of a re-scan stays as well. Two more causes had the same effect. A level of a stack whose lower neighbour no fixed camera
+shows now reaches down past it. And a turned body that ends more than 2.5 mm over its ground, because its foot is dark or hidden, is
+fitted again, standing; a lying one keeps its first fit where standing it would make it more than 2 mm higher or wider.
+Counted against items 1 to 3 alone; *hanging* is a part whose middle of mass lies outside its own feet, and *drop* and *tip* are
+what parts would do at the first step of a simulation:
+
+| 25 simulated tables each | things | right | hanging | drop | tip |
+|---|---|---|---|---|---|
+| unseen (nobody had opened them; counted once) | 186 | 82 to 83 (2 won, 1 lost) | 20 to 14 | 13 to 8 | 7 to 6 |
+| known (used while building it) | 178 | 93 to 97 (none lost) | 10 to 6 | 6 to 3 | 4 to 3 |
+
+No false part came on the unseen tables, and it acted on 4 of them. So it is about parts that hang, much less about sizes.
+It moves nothing off a base measured lower than 15.2 mm: the side of such a base shows too little to tell a thing beside it from
+one flush with its edge, and things flush on bases of 12 to 14 mm would have sunk. What stands beside so low a base ends in the
+air as before.
+
+**5. Items 1 to 3 together, without item 4.** Of the known tables 6 were built again with all of them: 22 of 47 things were
+right before and 31 after, none was lost and no new false part came. 13 tables with items 1 and 2 alone: 41 of 110 before, 46
+after, none lost. The other known tables were not compared. On the lab's five recordings every part is there as before and no
+size changes by more than 1 mm. The steps' own time there is 0.0 to 0.8 s for the thin parts and 0.9 s instead of 0.6 s for item
+2; that of item 3 and of the whole build was not measured.
+
+**6. Tried and left out: the arm's outline as a second witness for where the fixed cameras stand.** Where the matches'
+correction left that outline over its limit, one solve took both cameras' places from the matches, the table and the outline.
+The outline came under 1.7 pixels on all six tables. But in full builds 3 of the 8 things it was meant for came right, and 5
+others were lost. An outline about 5 pixels off was seen where the two cameras stood 8 to 20 mm wrong to each other and where
+it was 3 mm, so it can't say when to act. Sliding the cameras by 0.5 mm changed 1 or 2 things a table: which single things are
+right there is mostly chance.
+
+**7. Two rules of the live scan are left out too.** They had to bring fewer wrong places than 4 on the known tables and 5 on
+83 to 88, and both numbers stayed. One of them does take away the only false `moved`: no thing is told `moved` to a place more
+than 15 mm further above everything known there than it stood in the scan.
+
+**8. What is still wrong.** Open boxes: 2 of 10 were right before this, and five came out 6 to 17 mm too big on both sides, with
+walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box, one beside a low base (item 4) or on something
+wrongly taken for a platform, a flush pile that both pictures show as one, a foot plate without any depth, a ball whose fitted
+shape is nearly as good as the body.

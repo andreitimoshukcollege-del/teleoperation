@@ -139,14 +139,23 @@ REFUSED = dict(FOUND, accept=False, status="refused", why="6 matches", inliers=6
 @pytest.fixture
 def by_arm(build, monkeypatch):
     """by_arm(C, tilt, why): a build whose own pictures tell nothing and whose arm camera's say C is between the two, the clouds then
-    another tilt; both about the scene's middle, the origin."""
-    def make(C=np.eye(4), tilt=np.eye(4), why=None, found=REFUSED, pictures=True, **kw):
+    another tilt; both about the scene's middle, the origin. apart: how far apart (mm) the two put the same things as seen from
+    the arm, before and once moved; tied: with so many pictures of each."""
+    def make(C=np.eye(4), tilt=np.eye(4), why=None, found=REFUSED, pictures=True, apart=(23, 4), tied=(90, 60), outline=None, **kw):
         b = build(found, **kw)
-        b.arm_pictures, b.arm_plates, b.calls = object() if pictures else None, lambda plane, depth: None, []
+        b.pair_outline = lambda fixed, moved=None: outline and dict(zip(fixed, outline))
+        b.arm_pictures, b.arm_plates, b.calls = object() if pictures else None, lambda plane, depth, moved=None: moved, []
         ref = bd.rg.reference(b.rig.cameras)
         cid = next(c for c in b.rig.cameras if c != ref)
         M = pair.split(C, 0.5, np.zeros(3))
-        monkeypatch.setattr(bd.armplace, "line_up", lambda *a, free: b.calls.append(free) or dict(why=why, moves={ref: M[0], cid: M[1]}))
+
+        def line_up(plane, pics, plates, free=False):
+            b.calls.append(free)
+            if free:
+                return dict(why=why, moves={ref: M[0], cid: M[1]})
+            mm = apart[plates is not None]
+            return dict(why=None if mm < 15 else "contradict", scores=dict(tied_to=dict(zip((ref, cid), tied)), fixed_apart_mm=mm))
+        monkeypatch.setattr(bd.armplace, "line_up", line_up)
         monkeypatch.setattr(bd.rg, "support_plane", lambda X: (np.array([0, 0, 1.0]), 0.19, None))
         monkeypatch.setattr(bd.rg, "plane_align", lambda a, c: (tilt, {}))
         monkeypatch.setattr(bd.rg, "decide", lambda *a, **k: (False, "no"))
@@ -176,11 +185,11 @@ def test_the_arms_pictures_place_the_pair_only_where_they_ask_for_much(by_arm, d
     assert same(poses(again), now)
 
 
-@pytest.mark.parametrize("what", ["one camera without shared points", "no pictures", "fails", "agree", "uncertain", "corrected"])
+@pytest.mark.parametrize("what", ["one camera without shared points", "no pictures", "fails", "agree", "corrected"])
 def test_the_arms_pictures_are_no_help_or_not_asked(by_arm, monkeypatch, what):
     C, asked = T((3, 0, 0), (0, 0, 9)), what in ("one camera without shared points", "fails")
     b, *_ = by_arm(C, why=what if asked else None, pictures=what != "no pictures",
-                   found=dict(FOUND, accept=what == "corrected", status=what) if what in ("agree", "uncertain", "corrected") else REFUSED)
+                   found=dict(FOUND, accept=what == "corrected", status=what) if what in ("agree", "corrected") else REFUSED)
     if what == "fails":
         monkeypatch.setattr(bd.armplace, "line_up", lambda *a, free: b.calls.append(free) or 1 / 0)
     old, logs = poses(b), []
@@ -221,6 +230,73 @@ def test_a_solver_that_fails_says_nothing_of_the_pair(by_arm, monkeypatch, text,
         with pytest.raises(RuntimeError, match="cusolver"):
             b.register()
     assert same(poses(b), old)
+
+
+UNCERTAIN = dict(FOUND, accept=False, status="uncertain", why="only the depth asks for it")
+FAR_OFF, TURN = (15.2, 8.5), T((2, 0, -1), (12, 0, 5))
+
+
+@pytest.mark.parametrize("found, outline", [(UNCERTAIN, None), (FOUND, FAR_OFF)])
+def test_two_that_contradict_each_other_go_where_the_arms_pictures_say(by_arm, tmp_path, found, outline):
+    """... also when pair() has moved them already. The record then holds the whole way from the calibration's places, so that
+    neither the scan's reader nor a re-scan applies half of it, or any of it twice."""
+    kw = dict(found=found, outline=outline, pair_dir=str(tmp_path / "pairs"))
+    b, ref, cid = by_arm(TURN, **kw)
+    old = poses(b)
+    b.register()
+    now, r = poses(b), json.loads(json.dumps(b.registration, default=bd._json_default))
+    assert b.calls == [False, True, False] and r["pair"]["by_arm"] and b.scores["pair"]["status"] == "corrected"
+    for k in ("colour", "depth"):
+        assert np.abs(inv(now[ref, k]) @ now[cid, k] - inv(old[ref, k]) @ TURN @ old[cid, k]).max() < 1e-7
+    assert same({c: b.plate[c]["T"] for c in b.plate}, {c: k.T_color_base() for c, k in b.rig.cameras.items()})
+    untouched = by_arm()[0]
+    untouched.rig.cameras = cams()
+    apply_registration(untouched.rig.cameras, r)
+    assert same(poses(untouched), now, 1e-6)
+    way = pair._angle(np.array(r["pair"]["moves"][ref]).T @ np.array(r["pair"]["moves"][cid]))
+    assert r["pair"]["rotation_deg"] == pytest.approx(way, abs=0.01)
+    rescan = by_arm(pictures=False, **kw)[0]
+    rescan.register()
+    assert rescan.kept["reused"] and rescan.calls == [] and same(poses(rescan), now, 1e-12)
+    notes = [n for n in b.calib_notes if "fixed cameras" in n]
+    assert len(notes) == 1 and "23 mm apart, and 4 mm once moved" in notes[0]
+
+
+@pytest.mark.parametrize("found, how, calls", [
+    (UNCERTAIN, dict(apart=(14.9, 1)), [False]),                # no contradiction
+    (FOUND, dict(apart=(11, 1), outline=FAR_OFF), [False]),
+    (UNCERTAIN, dict(tied=(90, 3)), [False]),                   # one alone agrees with itself
+    (UNCERTAIN, dict(why="too few points"), [False, True]),
+    (UNCERTAIN, dict(apart=(41, 16)), [False, True, False]),    # still one
+    (UNCERTAIN, dict(apart=(20, 11)), [False, True, False]),    # ... or not much less of one
+    (UNCERTAIN, dict(C=T((0, 0, 1), (5, 0, 0))), [False, True]),        # within twice its own error
+    (FOUND, dict(C=T((-3, 2, -1.5), (0, 0, 0)), outline=FAR_OFF), [False, True]),   # with pair()'s own more than a calibration is ever off
+    (UNCERTAIN, dict(pictures=False), []), (FOUND, dict(outline=(3, 4.3)), []), (FOUND, dict(outline=(None, 2)), [])])
+def test_two_that_do_not_or_still_would_stay_where_pair_left_them(by_arm, found, how, calls):
+    b, *_ = by_arm(**{"C": TURN, "found": found, **how})
+    old, record, notes = poses(b), json.dumps(b.registration), list(b.calib_notes)
+    b.register()
+    assert b.calls == calls and same(poses(b), old, 1e-15)
+    assert json.dumps({"pair": b.registration["pair"]}) == record and b.calib_notes == notes and not b.warnings
+
+
+def test_the_outlines_warning_goes_when_it_is_no_longer_so(by_arm):
+    b, *_ = by_arm(TURN, found=FOUND, outline=FAR_OFF)
+    b.warnings = [f"[pair] {bd.PAIR_OFF} (15 px)", "[pair] another", "[depth] this"]
+    b.register()
+    assert b.warnings == ["[pair] another", "[depth] this"]
+
+
+def test_plates_are_drawn_as_if_moved(build, monkeypatch):
+    """... with their depth, from where the camera then stands."""
+    monkeypatch.setattr(bd.armfix, "Plate", lambda p, view, med, inside: (p["T"], view.T))
+    b = build()
+    depth = lambda: {c: (bd.PinView(c, c, np.eye(3), k.T_depth_base(), 4, 4), None) for c, k in b.rig.cameras.items()}
+    M = dict(zip(b.rig.cameras, pair.split(TURN, 0.5, np.zeros(3))))
+    seen, told = b.arm_plates((0, 0), depth(), M), b.arm_plates((0, 0), depth())
+    b.apply_registration({"pair": dict(applied=True, moves={c: m.tolist() for c, m in M.items()})})
+    now = b.arm_plates((0, 0), depth())
+    assert all(np.allclose(seen[c], now[c], atol=1e-12) and not np.allclose(told[c], now[c]) for c in M)
 
 
 def test_an_outline_is_looked_at_as_if_moved(build, monkeypatch):

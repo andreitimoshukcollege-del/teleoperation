@@ -3579,7 +3579,8 @@ comparing the two cameras' pictures (`pair.py`). Where these share too few point
   the correction.
 - The answer is kept for re-scans, which have no arm pictures. A later full scan ignores it and asks again.
 
-**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused. The file stays when
+**2. When it moves nothing.** It is asked only with exactly two fixed cameras whose own comparison was refused, or whose answer is
+doubtful (item 5a). The file stays when
 - there are no arm pictures and no kept answer, or a fixed camera has under 1000 depth points;
 - fewer than 4 arm pictures share enough points with a fixed camera, or a fixed camera shares fewer than 30 places with them;
 - the correction is over 6 degrees or 50 mm, more than a calibration is ever off;
@@ -3610,8 +3611,22 @@ Its own error estimate looks as good as elsewhere. The cause is unknown. Only th
 - So a wrong answer of about 10 mm that doesn't make the outline worse could pass.
 
 **5. Re-scans and time.** A re-scan of a corrected table with the kept answer has 2 of 9 things right, and 0 of 9 without it.
-- Where the two pictures agree, the step isn't asked and costs nothing. 3 December, where it is asked and declines, takes 49.8 ->
-  50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest goes to fitting more things.
+- Where the two pictures agree and nothing speaks against it, the step isn't asked and costs nothing. 3 December, where it is
+  asked and declines, takes 49.8 -> 50.2 s. A corrected table took 66.6 -> 84.9 s, 4 s of that for the cameras; most of the rest
+  goes to fitting more things.
+
+**5a. Where the two cameras' own answer is doubtful (added 2026-12-31).** Two simulated tables had an answer that was wrong. The
+cameras then contradicted each other, and the build left the arm camera out. So the arm's pictures are now also asked when the
+comparison was uncertain, or when it moved the cameras and the arm's outline is over 4.3 pixels off afterwards.
+- They count only if the two cameras put the same things more than 15 mm apart as seen from the arm. After the move it must be under
+  15 mm and under half of before. The checks of item 2 hold too. Otherwise the places stay as they were.
+- On the two tables the cameras' error against the true places falls from 3.32 degrees and 28.0 mm to 0.64 and 4.2, and from 0.92
+  and 18.4 to 0.69 and 5.3. The arm camera is used again on both.
+- **The things gain less than the places.** Right things go from 2 to 5 of 13, but two that were right are lost: a vase, whose turned
+  shape is no longer taken, and a tin, now 5.3 mm too narrow. A post that belongs to the room also became an object.
+- Two other tables with such a sign keep exactly the same parts. On one of them the cameras were 5.0 mm off, the arm's pictures asked
+  for 12.8 mm more, and only the arm's outline stopped it. The rest of the tables with a sign were mostly not built again.
+- 24 of 92 known tables show a sign. There the question took 9 to 46 s more, on a machine that others were using too.
 
 **6. A last try for things that no shape fitted.** Such a thing was kept as the raw measured surface: open at the back, and often
 too small or too large. Now a box, a turned body, or a few solids joined together is tried once more for it.

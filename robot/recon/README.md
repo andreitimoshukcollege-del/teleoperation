@@ -64,6 +64,9 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    table and a print that repeats (a checked cloth) give no answer: the poses stay as calibrated.
    - Where pair is refused, a full scan asks the arm camera's pictures (amendment 18). The log then says `corrected after all,
      half each (the arm camera's pictures ask for ...)`, and re-scans use the same correction until the next full scan
+   - It also asks them where pair was uncertain, or moved the Femtos and left the arm's outline over 4.3 px off. They then count
+     only if the two Femtos put the same things more than 15 mm apart as seen from the arm. If pair had moved them already, the
+     log says `corrected again`
    - If it says `the arm camera's pictures change nothing (...)`, the reason is in the brackets. The poses stay as calibrated,
      unless the depth clouds then ask for more than 3 degrees (`corrected after all ... the depth clouds ask for`). If a Femto
      was bumped, calibrate and scan again; otherwise put a few things with print where both Femtos and the arm see them, and

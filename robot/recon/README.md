@@ -9,7 +9,7 @@ to the robot or the headset. The scan reaches the headset through `just push-gal
 
 ```bash
 python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE --out scan.tscan \
-    [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--pair-dir DIR] \
+    [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--pair-dir DIR] [--keep-state FILE] \
     [--allow-failed-calib --calib-note TEXT]
 python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR [--outlines FILE]
 python -m teleop_recon twin-calib --take TAKE --out calib.json
@@ -27,6 +27,10 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --record
     the same calibration (re-scans) use it (CALIBRATION.md, "The build corrects what it can see"). `recon-run.sh` sets it.
     A full scan also leaves its cables there, with the fixed cameras' pictures, and a re-scan takes over those that its own
     pictures show unchanged, with what the robot hides of them (`wirekeep.py`; ADR 0040, amendment 16, item 7).
+  - `--keep-state FILE` also keeps what the build knew when its fits were done (cut-outs, masks, pictures, depth), which a
+    second pass over the finished scan needs (`second/state.py`). The scan is the same with and without it, and a failure
+    is a warning in the log. A re-scan that takes things over from the scan before it keeps nothing and says so: it has no
+    masks of them.
 - `evaluate`: scores a scan against the recordings and writes `metrics.json` and images:
   - side-by-side and object views;
   - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames. SAM is prompted with the scan's own

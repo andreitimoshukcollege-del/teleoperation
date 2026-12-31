@@ -3,7 +3,8 @@
 The height map finds things on a flat level: what rises over it in the same cluster is taken to stand on it
 (objects.platform_split), and what divide.py tells apart stands on what reaches under it. A thing close beside a board or a
 bowl passes both, its lower part is never looked for, and every shape made of it ends in the air at the level's height.
-beside() asks where the level itself was seen: a thing whose middle is not over it cannot stand on it."""
+beside() asks where the level itself was seen: a thing whose middle is not over it cannot stand on it, unless it hides that
+part of the level itself. Then the base's own side goes on straight under it (goes_on), and it stays where it is."""
 import cv2
 import numpy as np
 from scipy import ndimage
@@ -18,12 +19,36 @@ SEEN = 40               # the top was seen: so many points of it
 OFF_M = 0.005           # the thing's middle lies this far outside the top ...
 OVER = 1 / 3            # ... with no more than this share of the thing over it
 LOWER = 10              # and so many depth points under it, or within a cell of it, lie lower than the level: no base there
+BAND_M, STEP_M = 0.004, 0.005       # a base's upright side is a line in plan, so wide; looked at in steps so long
+STRIP_M = 0.004         # less height than this between SIDE_M and FLAT_M shows too little of a side to follow it
+SIDE, GOES_ON = 6, 4    # so many steps of it beside the thing, and so many under the thing: it stands on that base
 
 
 def _at(X, plane, s):
     """The cells (n, 2) of the points X in the grid of seed s, from its corner."""
     u, v = ob.plane_basis(plane[0])
     return np.floor(np.stack([X @ u, X @ v], 1) / s.grid).astype(int) - s.cells[1]
+
+
+def goes_on(A, B):
+    """Whether a straight side in plan among the points A (n, 2) goes on among the points B: a base's own under what stands on it,
+    flush with its edge or over it. Things that are only side by side have none, unless their faces are aligned."""
+    if not len(A) or not len(B):
+        return False
+    X = np.concatenate([A, B])
+    for w in np.arange(0, np.pi, np.pi / 90):
+        c, t = X @ [np.cos(w), np.sin(w)], X @ [-np.sin(w), np.cos(w)]
+        t = np.floor((t - t.min()) / STEP_M).astype(int)
+        for part in (0, 0.5):
+            k = np.floor((c - c.min()) / BAND_M + part).astype(int)
+            a, b = np.zeros((2, k.max() + 1, t.max() + 1), bool)
+            a[k[:len(A)], t[:len(A)]] = b[k[len(A):], t[len(A):]] = True
+            near = np.pad(a | b, ((0, 0), (1, 1)))
+            near = (near[:, :-2] | near[:, 1:-1] | near[:, 2:])         # a gap of two steps is none
+            run, n = ndimage.label(near, [[0, 0, 0], [1, 1, 1], [0, 0, 0]])
+            if ((np.bincount(run[a], minlength=n + 1) >= SIDE) & (np.bincount(run[b], minlength=n + 1) >= GOES_ON)).any():
+                return True
+    return False
 
 
 def under(s, raw):
@@ -40,7 +65,7 @@ def under(s, raw):
     top[tuple(ij.T)] = 1
     opened = ndimage.binary_opening(top)            # single points are flying ones
     top = opened if opened.any() else top
-    if len(ij) < SEEN or not core.any():
+    if len(ij) < SEEN or not core.any() or b.plane[1] - plane[1] < SIDE_M + FLAT_M + STRIP_M:
         return None
     hull = np.zeros(size, np.uint8)
     cv2.fillConvexPoly(hull, cv2.convexHull(np.argwhere(top)[:, ::-1].astype(np.int32)), 1)
@@ -54,8 +79,13 @@ def under(s, raw):
         ok = ((ij >= 0) & (ij < size)).all(1)
         ok[ok] = (off[tuple(ij[ok].T)] <= CLEAR_M) & (hull[tuple(ij[ok].T)] == 0)
         return ok
+    low = lambda X, over: X[(X @ plane[0] + plane[1] < -FLAT_M) & (X @ b.plane[0] + b.plane[1] > over)]
     Q = raw[its(raw) & (raw @ plane[0] + plane[1] < -FLAT_M)]
-    return (its, Q, out[i, j]) if (its(b.P) & (b.P @ plane[0] + plane[1] < -FLAT_M)).sum() + len(Q) >= LOWER else None
+    if len(low(np.concatenate([b.P[its(b.P)], Q]), SIDE_M)) < LOWER:
+        return None
+    plan, A = np.stack(ob.plane_basis(plane[0]), 1), low(np.concatenate([b.P, b.Q, Q]), SIDE_M / 2)
+    k = its(A)
+    return None if goes_on(A[~k] @ plan, A[k] @ plan) else (its, Q, out[i, j])
 
 
 def _made(s, P, cells, plane, Q):
@@ -82,8 +112,9 @@ def beside(seeds, raw, log=print):
     """The numbers of the seeds that stand beside what they were taken to stand on: put down on what that one stands on, with
     the points under the old level, and what bears nothing any more is no platform."""
     moved = []
+    kept = lambda b: hasattr(b, "name")     # a re-scan's kept part (keep.as_seed): its level is its highest point, no flat top's
     for s in sorted(seeds, key=lambda s: s.level):
-        while s.on is not None and all(getattr(a, "slab", None) is None and not a.colour_only for a in (s, s.on)) and (got := under(s, raw)):
+        while s.on is not None and not kept(s.on) and all(getattr(a, "slab", None) is None and not a.colour_only for a in (s, s.on)) and (got := under(s, raw)):
             b, (its, Q, off) = s.on, got
             up, side = float(b.plane[1] - s.plane[1]), lambda X: X[X @ b.plane[0] + b.plane[1] > SIDE_M]
             P = b.P[its(b.P) & (b.P @ s.plane[0] + s.plane[1] < -FLAT_M)]
@@ -110,7 +141,7 @@ def levels_down(seeds, shown, log=print):
         while shown(s) and slab(b := s.on) and not shown(b):
             up = float(b.plane[1] - s.plane[1])
             s.plane, s.height, s.h, s.slab.base = b.plane, s.height + up, s.h + up, b.slab.base
-            s.on, s.level = b.on, b.level
+            s.on, s.level, s.top_m = b.on, b.level, s.top_m and s.top_m + up
             log(f"    object {s.id} is a level over object {b.id}, which no fixed camera shows: it reaches down, {up * 1000:.0f} mm")
             moved.append(s.id)
     return moved

@@ -4,10 +4,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from teleop_recon import objects as ob, rests, turned
+from teleop_recon import keep, objects as ob, rests, turned
 from test_hollow import rounded, lathe
 from test_objects_evaluate import _box_surface, _drop_covered
-from test_turned import arm_views, inputs
+from test_turned import arm_views, bottle, inputs, sizes
 
 PLANE = (np.array([0.0, 0.0, 1.0]), 0.0)
 
@@ -47,6 +47,30 @@ def test_a_thing_on_a_board_stays_there_even_at_its_edge(x0):
     assert thing.on is board and thing.level == 1 and board.platform and np.array_equal(thing.P, before)
 
 
+@pytest.mark.parametrize("y1", [0.10, -0.04])
+def test_a_box_flush_with_the_edges_of_a_wider_one_stays_on_it(y1):
+    """Over the whole width at one end, and at a corner where it hides the lower one's top along that side too."""
+    low, up = _box_surface(0.10, 0.30, -0.10, 0.10, 0, 0.03), _box_surface(0.24, 0.30, -0.10, y1, 0.03, 0.10)
+    low = low[(low[:, 2] < 0.029) | (low[:, 0] < 0.24)]
+    P = np.concatenate([low, up])
+    seeds = ob.clusters(P, PLANE, None, 0.5, log=lambda *a: None)
+    assert [s.level for s in seeds] == [0, 1]
+    assert rests.beside(seeds, table(P)) == set() and seeds[1].on is seeds[0]
+
+
+def test_a_thing_on_a_kept_part_stays_on_it(monkeypatch):
+    """A re-scan's kept part is a finished shape and its level its highest point: this one's end is 1 cm higher than its middle."""
+    P = np.concatenate([_box_surface(0.10, 0.26, -0.08, 0.08, 0, 0.03), _box_surface(0.26, 0.32, -0.08, 0.08, 0, 0.04)])
+    part = keep.as_seed("kept", P, np.arange(len(P) // 3 * 3).reshape(-1, 3), PLANE, 0)
+    part.P = P
+    s = ob.clusters(_box_surface(0.13, 0.17, -0.02, 0.02, 0.03, 0.09), (PLANE[0], -0.03), None, 0.5, log=lambda *a: None)[0]
+    s.on, s.level, s.plane = part, 1, (PLANE[0], -part.top_m)
+    monkeypatch.setattr(rests, "goes_on", lambda A, B: False)
+    assert rests.beside([s], P) == set() and s.on is part and part.platform
+    del part.name                           # as a thing of this scan it would be beside it
+    assert rests.beside([s], P) == {s.id}
+
+
 def test_nothing_seen_under_the_level_changes_nothing():
     (board, tin), raw = two(0.303)
     board.P = board.P[board.P[:, 0] < 0.29]
@@ -57,13 +81,16 @@ def test_a_level_over_one_that_becomes_no_part_reaches_down():
     def level(k, base, top, on):
         z = SimpleNamespace(id=k, on=on, level=0 if on is None else on.level + 1, plane=(PLANE[0], -base), height=top - base,
                             h=np.array([top - base]), slab=SimpleNamespace(base=base, top=top))
+        z.top_m = None
         return z
     low = level(0, 0.0, 0.015, None)
     mid = level(1, 0.015, 0.03, low)
     top = level(2, 0.03, 0.05, mid)
+    top.top_m = 0.018                       # a thing stands on it
     assert rests.levels_down([top, mid, low], lambda s: True) == [] and top.height == pytest.approx(0.02)
     assert rests.levels_down([top, mid, low], lambda s: s is top) == [2, 2]
     assert top.on is None and top.level == 0 and top.slab.base == 0 and top.plane[1] == 0 and top.height == pytest.approx(0.05)
+    assert top.top_m == pytest.approx(0.048) and mid.top_m is None
     assert mid.on is low and mid.height == pytest.approx(0.015)
 
 
@@ -78,3 +105,12 @@ def test_a_turned_body_whose_foot_does_not_show_stands(monkeypatch):
         assert abs(V[:, 2].min()) < 0.0006 and abs(V[:, 2].max() - 0.06) < 0.002 and abs(np.ptp(V[:, 0]) - 0.08) < 0.003
     monkeypatch.setattr(turned, "HANGS_M", 1.0)
     assert low(turned.with_arm(P, sil, dep, Tbp)) > turned.STAND_M * 2
+
+
+def test_a_lying_body_does_not_grow_to_reach_its_ground():
+    """The bottle 4 mm over its plane: to stand it would be 7 mm wider. One a little over it does stand."""
+    V, F = bottle()
+    for up, end in ((0.004, 0.004), (0.0, 0.0)):
+        got = turned.fit(*inputs([(V + [0, 0, up], F)]))
+        assert abs(got[0][0][:, 2].min() - end) < 0.0012 and abs(sizes(got[0][0]) - (200, 66, 66)).max() < 2
+        assert ("kept, standing it would be" in got[-1]) == bool(up)

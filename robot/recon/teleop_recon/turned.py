@@ -23,6 +23,7 @@ BEND_M = 0.004                 # ... and how far a radius lies from the line thr
 BLUNT_M = 0.001
 STAND_M = 0.001                # the body's lowest point is this near its plane
 HANGS_M, STANDS_M = 0.0025, 0.0001      # one that ends more than this over it is fitted again, this near
+LARGER_M = 0.002                # ... but a lying one that gets so much higher or wider by that keeps its first fit
 LEAN = 0.05                    # rad; how far a lying body's axis is off the level (a standing one's is upright)
 WALL_M = (0.002, 0.012)        # a hollow one's wall
 FAR_M, FAR_SIGMA_M = (0.0, 0.016), 0.008     # a camera's depth of a thing is too far by some of this: glossy plastic, 5 to 16 mm
@@ -80,6 +81,11 @@ class Body:
 
     def lowest(self):
         return (self.o[:, 2:] + self.z * self.a[:, 2:] - self.r * (1 - self.a[:, 2:] ** 2).clamp_min(1e-9).sqrt()).amin(1)
+
+    def across(self):
+        """(B, 2) its height and its width."""
+        up, side = self.o[:, 2:] + self.z * self.a[:, 2:], self.r * (1 - self.a[:, 2:] ** 2).clamp_min(1e-9).sqrt()
+        return torch.stack([(up + side).amax(1) - (up - side).amin(1), 2 * self.r.amax(1)], 1)
 
     def off(self, P):
         """(B, n) how far the points P ((B,) n, 3) lie outside the surface (inside: < 0)."""
@@ -281,7 +287,7 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
     x, F, lean, lo, hi = starts(P @ Tpb[:3, :3].T + Tpb[:3, 3], inside is None, len(points))
     if not on_it(dep) and inside is None:
         hi[:, 7 + K:] = FAR_SIGMA_M           # not all of them are as far off in this one direction
-    hung = 0.0
+    hung, larger = 0.0, 0.0
     lies, fixed, pics = torch.arange(len(x)) > 2, len(pics), pics + list(arm)
     for steps in (FIRST_STEPS, 40):
         x, c = solve(x, F, lean, pics, points, lo, hi, steps)
@@ -294,7 +300,10 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
         k = int(torch.where(lies, c, c / LYING).argmin())
         if steps > FIRST_STEPS and (hung := float(Body(x, F).lowest()[k])) > HANGS_M:
             # nothing holds it up there: the outlines and the depth of a dark or hidden foot do not say where it ends
-            x[k:k + 1] = solve(x[k:k + 1], F[k:k + 1], lean[k:k + 1], pics, points, lo[k:k + 1], hi[k:k + 1], stand=STANDS_M)[0]
+            y = solve(x[k:k + 1], F[k:k + 1], lean[k:k + 1], pics, points, lo[k:k + 1], hi[k:k + 1], stand=STANDS_M)[0]
+            larger = float((Body(y, F[k:k + 1]).across() - Body(x[k:k + 1], F[k:k + 1]).across()).max()) if lies[k] else 0.0
+            if larger <= LARGER_M:
+                x[k:k + 1] = y
         b = Body(x, F)
         near = []
         for px, part, C, T, *far in pics:
@@ -309,7 +318,8 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
             x, F, lean, lo, hi, lies = (a[k:k + 1] for a in (x, F, lean, lo, hi, lies))
     text = (f"{'lying' if lies[k] else 'standing'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
             f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}, too far by "
-            f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm" + (f", ended {hung * 1000:.1f} mm over what it stands on: fitted standing" if hung > HANGS_M else ""))
+            f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm" + (f", ended {hung * 1000:.1f} mm over what it stands on: "
+            + (f"kept, standing it would be {larger * 1000:.1f} mm larger" if larger > LARGER_M else "fitted standing") if hung > HANGS_M else ""))
     if arm:
         return b.mesh(k, Tbp), near, deep, text + f", on the arm's {np.round(fine, 2)}", fine
     return b.mesh(k, Tbp), near, deep, text

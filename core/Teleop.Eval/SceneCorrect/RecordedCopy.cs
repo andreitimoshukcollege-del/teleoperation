@@ -17,12 +17,8 @@ namespace Teleop.Eval.SceneCorrect
         /// <summary>A thing nobody corrected may not move by more than this.</summary>
         public const double UntouchedMm = 1.0;
 
-        /// <summary>How long after a touch a thing still counts as touched (docs/adr/0041 section 10).</summary>
-        public const long TouchTicks = 3 * SceneBench.TicksPerSecond / 10;
-
-        private readonly List<(long Ticks, Dictionary<byte, Pose> Poses)> _places = new List<(long, Dictionary<byte, Pose>)>();
+        private readonly RecordedThings _things = new RecordedThings();
         private readonly List<(long Ticks, SceneCorrection Correction)> _done = new List<(long, SceneCorrection)>();
-        private readonly List<(long Ticks, HashSet<byte> Things)> _touches = new List<(long, HashSet<byte>)>();
         private readonly Dictionary<byte, List<string>> _refused = new Dictionary<byte, List<string>>();
         private int _placeAt, _doneAt;
 
@@ -57,11 +53,11 @@ namespace Teleop.Eval.SceneCorrect
             }
 
             if (shift is not long s) throw new InvalidDataException($"{session}: no report was recorded");
-            copy.ReadLog(Path.Combine(session, "robothost.jlog"), s);
-            if (copy._places.Count == 0) throw new InvalidDataException($"{session}: robothost.jlog says nowhere where the things stood");
+            copy._things.Read(Path.Combine(session, "robothost.jlog"), s);
+            if (copy._things.Places.Count == 0) throw new InvalidDataException($"{session}: robothost.jlog says nowhere where the things stood");
             string corrections = Path.Combine(session, "corrections.jsonl");
             if (File.Exists(corrections)) copy.ReadCorrections(corrections, s);
-            copy.LeaveOutWhatIsAway();
+            copy._things.LeaveOutWhatIsAway(copy._done);
             copy.Judge(table);
             return copy;
         }
@@ -69,8 +65,8 @@ namespace Teleop.Eval.SceneCorrect
         /// <summary>Where the things stood at that moment: id to pose; a thing that is not in it was not on the table.</summary>
         public Dictionary<byte, Pose> At(long now)
         {
-            while (_placeAt + 1 < _places.Count && _places[_placeAt + 1].Ticks <= now) _placeAt++;
-            return _places[_placeAt].Poses;
+            while (_placeAt + 1 < _things.Places.Count && _things.Places[_placeAt + 1].Ticks <= now) _placeAt++;
+            return _things.Places[_placeAt].Poses;
         }
 
         /// <summary>How often and why the simulation or the host refused a correction of this thing; empty when never.</summary>
@@ -106,43 +102,6 @@ namespace Teleop.Eval.SceneCorrect
 
         public void Reset(long nowTicks) => _placeAt = _doneAt = 0;
 
-        private void ReadLog(string path, long shift)
-        {
-            foreach (string line in File.ReadLines(path))
-            {
-                if (line.StartsWith("WO|", StringComparison.Ordinal))
-                {
-                    string[] f = line.Split('|');
-                    var poses = new Dictionary<byte, Pose>();
-                    foreach (string thing in f[4].Split(';', StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        string[] v = thing.Split(':');
-                        float N(int i) => float.Parse(v[i], CultureInfo.InvariantCulture);
-                        poses[byte.Parse(v[0], CultureInfo.InvariantCulture)] = new Pose(
-                            new System.Numerics.Vector3(N(1), N(2), N(3)), new System.Numerics.Quaternion(N(5), N(6), N(7), N(4)));
-                    }
-
-                    _places.Add((long.Parse(f[2], CultureInfo.InvariantCulture) - shift, poses));
-                }
-                else if (line.StartsWith("WC|", StringComparison.Ordinal))
-                {
-                    string[] f = line.Split('|');
-                    _touches.Add((long.Parse(f[2], CultureInfo.InvariantCulture) - shift, f[3].Split(';', StringSplitOptions.RemoveEmptyEntries)
-                        .Select(c => byte.Parse(c.Split(':')[2], CultureInfo.InvariantCulture)).ToHashSet()));
-                }
-                else if (line.StartsWith("WE|", StringComparison.Ordinal))
-                {
-                    string[] f = line.Split('|');
-                    long t = long.Parse(f[1], CultureInfo.InvariantCulture) - shift;
-                    _touches.Add((t, new HashSet<byte> { byte.Parse(f[4], CultureInfo.InvariantCulture) }));
-                    _touches.Add((t + 1, new HashSet<byte>()));
-                }
-            }
-
-            _places.Sort((a, b) => a.Ticks.CompareTo(b.Ticks));
-            _touches.Sort((a, b) => a.Ticks.CompareTo(b.Ticks));
-        }
-
         private void ReadCorrections(string path, long shift)
         {
             foreach (string line in File.ReadLines(path))
@@ -168,55 +127,25 @@ namespace Teleop.Eval.SceneCorrect
                 Pose pose = Read(e.GetProperty("got")) ?? Read(e.GetProperty("asked")) ?? default;
                 _done.Add((answered, new SceneCorrection(id, kind, Enum.Parse<SceneCorrectionReason>(e.GetProperty("reason").GetString()!),
                     e.GetProperty("batch").GetInt32(), e.GetProperty("report").GetInt64(), pose)));
-                if (changes && TouchedAt(id, asked)) Faults.Add($"{e.GetProperty("part").GetString()} was set while it was touched ({kind}, report {e.GetProperty("report").GetInt64()})");
+                if (changes && _things.TouchedAt(id, asked)) Faults.Add($"{e.GetProperty("part").GetString()} was set while it was touched ({kind}, report {e.GetProperty("report").GetInt64()})");
             }
         }
 
-        private static Pose? Read(JsonElement e) => e.ValueKind != JsonValueKind.Array ? null
+        internal static Pose? Read(JsonElement e) => e.ValueKind != JsonValueKind.Array ? null
             : new Pose(new System.Numerics.Vector3(e[0].GetSingle(), e[1].GetSingle(), e[2].GetSingle()),
                 new System.Numerics.Quaternion(e[4].GetSingle(), e[5].GetSingle(), e[6].GetSingle(), e[3].GetSingle()));
-
-        // A touch lasts from its line to the next one, and TouchTicks longer.
-        private bool TouchedAt(byte id, long ticks)
-        {
-            for (int i = 0; i < _touches.Count && _touches[i].Ticks <= ticks; i++)
-            {
-                if (!_touches[i].Things.Contains(id)) continue;
-                if (i + 1 == _touches.Count || _touches[i + 1].Ticks > ticks - TouchTicks) return true;
-            }
-
-            return false;
-        }
-
-        // WO| lists a thing that was taken away at its parked place, and older sessions where it last stood: whether it is there, the corrections say.
-        private void LeaveOutWhatIsAway()
-        {
-            var away = new HashSet<byte>();
-            int next = 0;
-            foreach ((long ticks, Dictionary<byte, Pose> poses) in _places)
-            {
-                for (; next < _done.Count && _done[next].Ticks <= ticks; next++)
-                {
-                    SceneCorrection c = _done[next].Correction;
-                    if (c.Kind == SceneCorrectionKind.TakeAway) away.Add(c.Id);
-                    else if (c.Kind is SceneCorrectionKind.BringBack or SceneCorrectionKind.Place or SceneCorrectionKind.Add) away.Remove(c.Id);
-                }
-
-                foreach (byte id in away) poses.Remove(id);
-            }
-        }
 
         private void Judge(BenchTable table)
         {
             if (Reports < table.Lines.Length) Faults.Add($"only {Reports} of {table.Lines.Length} reports were played while the session was recorded");
             if (BadLines > 0) Faults.Add($"{BadLines} report lines could not be read");
             var changed = _done.Where(d => d.Correction.Kind is not (SceneCorrectionKind.Mark or SceneCorrectionKind.LetGo)).Select(d => d.Correction.Id).ToHashSet();
-            Dictionary<byte, Pose> first = _places[0].Poses, last = _places[^1].Poses;
+            Dictionary<byte, Pose> first = _things.Places[0].Poses, last = _things.Places[^1].Poses;
             foreach (LiveScanPart part in table.Parts)
             {
                 if (changed.Contains(part.Id) || !first.TryGetValue(part.Id, out Pose from)) continue;
-                if (_touches.Exists(t => t.Things.Contains(part.Id))) continue; // the arm or a hand moved it
-                double most = _places.Max(p => p.Poses.TryGetValue(part.Id, out Pose at) ? (at.Position - from.Position).Length() * 1000.0 : double.PositiveInfinity);
+                if (_things.Touches.Exists(t => t.Things.Contains(part.Id))) continue; // the arm or a hand moved it
+                double most = _things.Places.Max(p => p.Poses.TryGetValue(part.Id, out Pose at) ? (at.Position - from.Position).Length() * 1000.0 : double.PositiveInfinity);
                 if (most > UntouchedMm) Faults.Add(FormattableString.Invariant($"{part.Name} moved by {most:F1} mm in the simulation, and nobody corrected or touched it"));
             }
         }

@@ -72,6 +72,15 @@ def test_one_command_starts_both_worlds_and_one_stops_them(table):
     assert "beside" not in table.host("status")[1]
 
 
+def test_the_second_table_gets_its_own_recordings_and_build(table):
+    code, said = table.host("start", *table.twin, "--second-sessions", "/rec/real", "--second-build", "/built")
+    assert code == 0, said
+    call = next(c for c in (table.home / "second.calls").read_text().splitlines() if c.startswith("start"))
+    assert call.endswith("--sessions /rec/real --build /built"), call
+    host = (table.home / "host.args").read_text()
+    assert "/rec/real" not in host                                              # the copy keeps its own folder
+
+
 @pytest.mark.parametrize("part", ["cameras", "host", "live"])
 def test_a_part_beside_ends_and_the_copy_goes_on_and_says_so(table, part):
     assert table.host("start", *table.twin)[0] == 0

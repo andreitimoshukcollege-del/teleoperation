@@ -5,7 +5,7 @@
 #
 #   scan_host.sh start <scan.tscan> [--folder F] [--sessions S] [--build B] [--port-base 6000] [--tap SOCKET] [--live-reports R ...]
 #                      [--live recording --live-from D --live-after D2 | --live robot --live-source user@host [--live-from D]]
-#                      [--beside twin --set T [--description scene.json] [--seed 1] [--picture-delay-ms 0] [--second-folder F2] [--live-from D] | --beside robot --live-source user@host]
+#                      [--beside twin --set T [--description scene.json] [--seed 1] [--picture-delay-ms 0] [--second-folder F2] [--second-sessions S2] [--second-build B2] [--live-from D] | --beside robot --live-source user@host]
 #   scan_host.sh stop [--folder F]
 #   scan_host.sh status [--folder F]
 #
@@ -48,6 +48,7 @@ while [ $# -gt 0 ]; do
         --live) case "$2" in recording|robot) kind=$2 ;; *) die "--live is recording or robot, not '$2'" ;; esac ;;
         --beside) case "$2" in twin|robot) beside=$2 ;; *) die "--beside is twin or robot, not '$2'" ;; esac ;;
         --second-folder) second_folder=$2 ;; --set|--seed|--picture-delay-ms|--description) second+=("$1" "$2") ;;
+        --second-sessions|--second-build) second+=("--${1#--second-}" "$2") ;;
         --live-from|--live-after|--live-source|--live-joints) look+=("--${1#--live-}" "$2") ;; *) usage ;; esac
     shift 2
 done

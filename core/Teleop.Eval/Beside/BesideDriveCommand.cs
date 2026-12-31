@@ -19,6 +19,7 @@ using Teleop.RobotArm.Kinematics;
 using Teleop.RobotArm.Operator;
 using Teleop.RobotArm.Types;
 using Teleop.RobotArm.Wire;
+using Teleop.RobotArm.World;
 
 namespace Teleop.Eval.Beside
 {
@@ -26,7 +27,8 @@ namespace Teleop.Eval.Beside
     /// One scripted hand on two hosts, the robot's and its simulated copy's (docs/adr/0041 section 8), with the app's own classes: the
     /// hand of <c>scan-probe</c> (<see cref="OperatorHand"/>, the plan of <c>scan_chain_plan.py</c>), <see cref="CommandFan"/> and
     /// <see cref="BesideRobot"/>. Writes <c>drive.jsonl</c> (every command with the sha256 of its bytes, every change of stage or
-    /// text, both arms ten times a second) and <c>summary.json</c>: counts and times, never a latency figure.
+    /// text, both arms ten times a second) and <c>summary.json</c>: counts and times, never a latency figure;
+    /// and <c>received-robot.txt</c>, <c>received-copy.txt</c>: what each host sent the headset, for a film (<see cref="ReceivedLog"/>).
     /// All times are the machine's monotonic clock in seconds, and seconds since the first command.
     /// </summary>
     internal static class BesideDriveCommand
@@ -36,16 +38,20 @@ namespace Teleop.Eval.Beside
         /// <summary>So long after the end of a mute the copy may take to be together with the robot again.</summary>
         public const double BackWithinSeconds = 5;
 
-        private const double ArmsEverySeconds = 0.1, StopSeconds = 0.8;
+        private const double ArmsEverySeconds = 0.1, StopSeconds = 0.8, HandWaitSeconds = 5;
+        private const int HandSteps = 10;
+        private const byte HandApplied = 0; // docs/adr/0031 amendment 2: what a host answers to a move by hand
+
+        private static string HandSaid(byte outcome) => outcome switch { HandApplied => "applied", 1 => "in the arm's way", 3 => "off the table", 6 => "the arm touches it", 7 => "busy", 9 => "no answer from the simulation", _ => "outcome " + outcome };
         private const string Usage = "usage: beside-drive --robot <host:port> --copy <host:port>|none --plan <plan.json> --out <dir> [--robot-network none|<profile>] "
-            + "[--copy-network none|<profile>] [--seed N] [--copy-mute-at S [--copy-mute-for S]] [--settle S] [--wait S] [--profile <jetrover.json>]";
+            + "[--copy-network none|<profile>] [--seed N] [--copy-mute-at S [--copy-mute-for S]] [--settle S] [--quiet S] [--wait S] [--profile <jetrover.json>]";
 
         internal sealed class Options
         {
             public IPEndPoint? Robot, Copy;
             public string Plan = "", Out = "", Profile = "core/RobotProfiles/jetrover.json", RobotNetwork = "none", CopyNetwork = "none";
             public ulong Seed = 1;
-            public double MuteAt = double.PositiveInfinity, MuteFor = double.PositiveInfinity, Settle = 1, Wait = 30;
+            public double MuteAt = double.PositiveInfinity, MuteFor = double.PositiveInfinity, Settle = 1, Quiet, Wait = 30;
 
             /// <summary>Whether the copy has to be together with the robot this long after the first command.</summary>
             public bool ShouldBeTogether(double seconds) => Copy != null && (seconds < MuteAt || seconds > MuteAt + MuteFor + BackWithinSeconds);
@@ -72,6 +78,7 @@ namespace Teleop.Eval.Beside
                         case "--copy-mute-at": o.MuteAt = Seconds(); break;
                         case "--copy-mute-for": o.MuteFor = Seconds(); break;
                         case "--settle": o.Settle = Seconds(); break;
+                        case "--quiet": o.Quiet = Seconds(); break;
                         case "--wait": o.Wait = Seconds(); break;
                         default: throw new ArgumentException($"unknown argument {name}");
                     }
@@ -97,10 +104,25 @@ namespace Teleop.Eval.Beside
             }
         }
 
-        /// <summary>Of the plan only its pushes: way, push and back, each knots of seconds, x, y, z, pitch, roll.</summary>
+        /// <summary>
+        /// Of the plan only its pushes (way, push and back, each knots of seconds, x, y, z, pitch, roll) and what somebody at the real
+        /// table moves after them: a thing by its number there, <c>target</c> being the scan's number for it.
+        /// </summary>
         internal sealed class DrivePlan
         {
             public List<Push> pushes { get; set; } = new List<Push>();
+            public List<HandMove> by_hand { get; set; } = new List<HandMove>();
+
+            public sealed class HandMove
+            {
+                public int target { get; set; }
+                public int real_id { get; set; }
+                public double x { get; set; }
+                public double y { get; set; }
+                public double turn_deg { get; set; }
+                public double seconds { get; set; } = 1;
+                public double quiet { get; set; } = 25;
+            }
 
             public sealed class Push
             {
@@ -146,8 +168,10 @@ namespace Teleop.Eval.Beside
             using UdpTransport? copySocket = o.Copy == null ? null : new UdpTransport(0, o.Copy, JointDatagram.MaxBytes, clock);
             var mute = copySocket == null ? null : new MutedTransport(copySocket);
             using var drive = new StreamWriter(Path.Combine(o.Out, "drive.jsonl"));
+            using ReceivedLog fromRobot = ReceivedLog.Create(Path.Combine(o.Out, "received-robot.txt"));
+            using ReceivedLog? fromCopy = o.Copy == null ? null : ReceivedLog.Create(Path.Combine(o.Out, "received-copy.txt"));
             var run = new Drive(o, clock, RobotArmProfileJson.Load(o.Profile), Through(robotSocket, networks[0], networks[1], o.Seed),
-                mute == null ? null : Through(mute, networks[2], networks[3], o.Seed + 2), mute, drive);
+                mute == null ? null : Through(mute, networks[2], networks[3], o.Seed + 2), mute, robotSocket, drive, fromRobot, fromCopy);
             int code;
             try
             {
@@ -182,26 +206,28 @@ namespace Teleop.Eval.Beside
             private readonly BesideLink _robot;
             private readonly BesideLink? _copy;
             private readonly MutedTransport? _mute;
+            private readonly ITransport _table; // the robot's host without the emulated network: who stands at its table is there
             private readonly CommandFan _fan;
             private readonly BesideRobot _beside;
             private readonly StreamWriter _out;
             private readonly byte[] _command = new byte[JointDatagram.MaxBytes];
-            private readonly List<object> _stages = new List<object>(), _pushes = new List<object>();
+            private readonly List<object> _stages = new List<object>(), _pushes = new List<object>(), _byHand = new List<object>();
             private readonly double[] _secondsIn = new double[5];
             private OperatorHand? _hand;
             private double[] _at = Array.Empty<double>();
-            private uint _sequence;
+            private uint _sequence, _edit = (uint)(DateTime.UtcNow.Ticks / 10_000 % 1_000_000_000) | 1u;
+            private bool _paused;
             private long _epoch, _frames, _lastTick, _armsAt = long.MinValue;
             private double _first = double.NaN, _last = double.NaN, _apart, _longestGap;
             private BesideStage _stage = (BesideStage)255;
             private string? _text;
 
-            public Drive(Options o, MonotonicClock clock, RobotArmProfile profile, ITransport robot, ITransport? copy, MutedTransport? mute, StreamWriter drive)
+            public Drive(Options o, MonotonicClock clock, RobotArmProfile profile, ITransport robot, ITransport? copy, MutedTransport? mute, ITransport table, StreamWriter drive, ReceivedLog fromRobot, ReceivedLog? fromCopy)
             {
-                (_o, _clock, _profile, _mute, _out) = (o, clock, profile, mute, drive);
+                (_o, _clock, _profile, _mute, _table, _out) = (o, clock, profile, mute, table, drive);
                 int[] motors = ScanProbeCommand.ArmMotors(profile);
-                _robot = new BesideLink(robot, clock.TicksPerSecond, motors);
-                _copy = copy == null ? null : new BesideLink(copy, clock.TicksPerSecond, motors);
+                _robot = new BesideLink(robot, clock.TicksPerSecond, motors, fromRobot);
+                _copy = copy == null ? null : new BesideLink(copy, clock.TicksPerSecond, motors, fromCopy);
                 _fan = new CommandFan(robot, copy);
                 _beside = new BesideRobot(copy != null, clock.TicksPerSecond);
             }
@@ -253,13 +279,68 @@ namespace Teleop.Eval.Beside
                     double back = Seconds(_clock.NowTicks);
                     Follow(p.back);
                     _pushes.Add(new { p.target, way = from, push = at, back, end = Seconds(_clock.NowTicks) });
+                    if (_o.Quiet > 0) Hold(_o.Quiet); // the hand stays where it began, away from the table's things: time for the live scan
                 }
 
+                bool moved = true;
+                foreach (DrivePlan.HandMove m in plan.by_hand) moved &= MoveByHand(m);
                 Hold(_o.Settle);
                 for (long end = _clock.NowTicks + _clock.TicksPerSecond / 2; _clock.NowTicks < end; Thread.Sleep(5)) Frame(); // what an emulated network still holds
-                if (_o.RobotNetwork == "none" && _fan.RobotRefused > 0) return Failed;
+                if (!moved || (_o.RobotNetwork == "none" && _fan.RobotRefused > 0)) return Failed;
                 bool together = _apart == 0 && (!_o.ShouldBeTogether(_last - _first) || _beside.Stage == BesideStage.Together);
                 return together ? Done : NotTogetherWhenItShouldBe;
+            }
+
+            /// <summary>
+            /// Somebody at the robot's own table takes a thing elsewhere in small steps, and only that table's host is told. It takes such a
+            /// move only while the operator's motion is off, so the operator pauses the robot for it: the hand and both arms stand still.
+            /// </summary>
+            private bool MoveByHand(DrivePlan.HandMove m)
+            {
+                _paused = true;
+                double paused = Seconds(_clock.NowTicks);
+                while (!_robot.World.EditsAllowed && Seconds(_clock.NowTicks) - paused < HandWaitSeconds)
+                {
+                    _robot.SetMode(OperatorMotionMode.Paused, _clock.NowTicks);
+                    Hold(0.2);
+                }
+
+                Hold(0.3); // the newest places
+                double from = Seconds(_clock.NowTicks);
+                ObjectPose? stood = _robot.Where((byte)m.real_id);
+                if (stood is ObjectPose s && _robot.World.EditsAllowed)
+                {
+                    var was = new System.Numerics.Quaternion(s.Qx, s.Qy, s.Qz, s.Qw);
+                    for (int k = 1; k <= HandSteps; k++)
+                    {
+                        float part = k / (float)HandSteps;
+                        System.Numerics.Quaternion q = System.Numerics.Quaternion.Normalize(
+                            System.Numerics.Quaternion.CreateFromAxisAngle(System.Numerics.Vector3.UnitZ, (float)(m.turn_deg * Math.PI / 180) * part) * was);
+                        // The height means nothing: the simulator sets the thing down.
+                        var pose = new ObjectPose((byte)m.real_id, 0, s.X + ((float)m.x - s.X) * part, s.Y + ((float)m.y - s.Y) * part, 0.2f, q.W, q.X, q.Y, q.Z);
+                        long now = _clock.NowTicks;
+                        _edit += 2;
+                        if (WorldCodec.TryEncodeEdit(WorldEditOp.Move, pose.Id, _edit, now, pose, _command, out int n)) _table.Send(_command.AsSpan(0, n), now);
+                        Hold(m.seconds / HandSteps);
+                    }
+                }
+
+                double end = Seconds(_clock.NowTicks);
+                while ((_robot.World.EditSequence != _edit || !_robot.World.EditsAllowed) && Seconds(_clock.NowTicks) - end < 2) Hold(0.05);
+                WorldStatus said = _robot.World;
+                bool done = stood != null && said.EditSequence == _edit && said.EditOutcome == HandApplied;
+                for (int k = 0; k < 3; k++) // said more than once: the network may lose it
+                {
+                    _robot.SetMode(OperatorMotionMode.On, _clock.NowTicks);
+                    Hold(0.1);
+                }
+
+                _paused = false;
+                object what = new { m.target, m.real_id, from, end, done, outcome = stood == null ? "it is nowhere" : said.EditSequence == _edit ? HandSaid(said.EditOutcome) : "no answer", paused, on = Seconds(_clock.NowTicks) };
+                _byHand.Add(what);
+                Write(new { k = "by_hand", what });
+                Hold(m.quiet);
+                return done;
             }
 
             private void Hold(double seconds) => Follow(new[] { _at.Prepend(0).ToArray() }, seconds);
@@ -273,7 +354,7 @@ namespace Teleop.Eval.Beside
                     _at = OperatorHand.At(knots, k / OperatorHand.FramesPerSecond);
                     long now = Frame();
                     ArmSolution answer = _hand!.Frame(_at);
-                    if (_hand.Sends(_frames / OperatorHand.FramesPerSecond)) Command(_hand.Command(answer), now);
+                    if (_hand.Sends(_frames / OperatorHand.FramesPerSecond) && !_paused) Command(_hand.Command(answer), now);
                     double wait = Seconds(_epoch - _clock.NowTicks) + (_frames + 1) / OperatorHand.FramesPerSecond;
                     if (wait > 0) Thread.Sleep(TimeSpan.FromSeconds(wait));
                     else if (wait < -0.1) _epoch -= (long)(wait * _clock.TicksPerSecond); // held up: the hand goes on at its own pace
@@ -340,9 +421,9 @@ namespace Teleop.Eval.Beside
                     first_command = Number(_first), last_command = Number(_last), longest_between_commands_s = _longestGap,
                     not_together_when_it_should_be_s = _apart,
                     seconds_in = Enum.GetValues<BesideStage>().ToDictionary(s => s.ToString(), s => _secondsIn[(int)s]),
-                    stages = _stages, pushes = _pushes,
+                    stages = _stages, pushes = _pushes, by_hand = _byHand,
                     robot_network = _o.RobotNetwork, copy = _o.Copy != null, copy_network = _o.CopyNetwork, seed = _o.Seed,
-                    copy_mute_at = Number(_o.MuteAt), copy_mute_for = Number(_o.MuteFor), settle = _o.Settle,
+                    copy_mute_at = Number(_o.MuteAt), copy_mute_for = Number(_o.MuteFor), settle = _o.Settle, quiet = _o.Quiet,
                 }, new JsonSerializerOptions { WriteIndented = true });
             }
         }

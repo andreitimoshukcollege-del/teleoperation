@@ -221,11 +221,14 @@ MATTE_WHITE_M = 0.009                 # and with sharp edges (MATTE_SHARP of it 
 MATTE_SHARP = 0.6                     # lamps fade out slowly) is white tape or a label and keeps its brightness
 MATTE_FAINT = 0.1                     # ... detail fainter than this share of it is dropped (soft threshold): the
                                       # traces of misaligned views, not marks on the table
+OWN_FAINT = 0.02                      # ... the same for support_detail's, whose views have no steps between them: at 0.1 a seam
+                                      # or a shaded edge of 12 % was left with 2 %
 MATTE_CHROMA = 0.25                   # ... colour: this share the texel's own, the rest the median colour
 MATTE_DARK = 0.6                      # ... a dark blob (below this x the median) at least MATTE_BLOB_M across is a
 MATTE_BLOB_M = 0.015                  # shadow or a footprint and becomes the median colour; thinner dark lines (cables,
                                       # tape) stay
 MATTE_FEATHER_M = 0.006               # ... replaced blobs and the unseen texels blended in over this width
+WITNESS_M = 0.006                     # support_detail: so far apart two fixed cameras may see the same mark
 
 
 def _white_marks(det, known, texel_m, mine, bright):
@@ -251,7 +254,35 @@ def _white_marks(det, known, texel_m, mine, bright):
     return mark & whole[lab]
 
 
-def matte_support(rgb, known, texel_m, flat=None, mine=None):
+def support_detail(L, seen, w, fixed, texel_m):
+    """A support's detail (h, w) in luminance, each view's taken against its own surroundings and only then blended: where one
+    view's footprint, exposure or glare ends the blend has a step, and against the blend's median that step is a smear.
+    L (views, h, w) the views' luminance, seen (views, h, w) where each sees the support at all, w (views, h, w) its weight in
+    the blend, fixed (views,) which cameras stand still: what those see more strongly than the blend is kept as they see it (a
+    small mark the arm's blurred views thin out). Light detail in the sight of several of them is a lamp's reflection unless all
+    have it within WITNESS_M: a mark looks the same from every side."""
+    import cv2
+    k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
+    own = torch.zeros_like(L)
+    for i in range(len(L)):
+        if seen[i].any():
+            mid = L[i][seen[i]].median()                    # push_pull leaves 0 where a whole side is unseen
+            near = (push_pull((L[i] - mid)[..., None], seen[i])[..., 0] + mid).clamp(0, 1)
+            base = cv2.medianBlur((near * 255 + 0.5).byte().cpu().numpy(), k)
+            own[i] = torch.where(seen[i], L[i] - torch.as_tensor(base, device=L.device).float() / 255, own[i])
+
+    def blend(q):
+        return (w[q] * own[q]).sum(0) / w[q].sum(0).clamp(min=1e-20)
+    det, still = blend(torch.ones_like(fixed)), blend(fixed)
+    det = torch.where(still.abs() > det.abs(), still, det)
+    used = (w > 0) & fixed[:, None, None]
+    r = int(round(WITNESS_M / texel_m))
+    light = Fn.max_pool2d(own.clamp(min=0)[:, None], 2 * r + 1, 1, r)[:, 0]
+    least = torch.where(used, light, torch.full_like(light, 1e9)).amin(0)
+    return torch.where(used.sum(0) > 1, torch.minimum(det, least), det)
+
+
+def matte_support(rgb, known, texel_m, flat=None, mine=None, detail=None):
     """A support's texture as a matte, evenly lit surface (rgb (h, w, 3) uint8, known (h, w) seen texels, texel_m
     metres per texel). The shading (a median filter MATTE_BASE_M wide: seams between views, glare, shadows) is replaced
     by the median luminance and only the finer detail (cables, tape) kept, clamped to MATTE_DETAIL except, when mine is
@@ -260,7 +291,9 @@ def matte_support(rgb, known, texel_m, flat=None, mine=None):
     flat (h, w) bool, when given: where the depth says the surface is flat (surroundings.support_flat); a dark blob is
     made the median colour only there, so a heap of cable the depth sees rise off the table keeps its colour.
     mine (h, w) bool, when given: the support's own texels, seen or not; without it no mark can be told from the floor
-    seen past the support's edge, so none is kept. Returns uint8 rgb and the median colour (None: too little seen)."""
+    seen past the support's edge, so none is kept.
+    detail (h, w), when given: the detail to keep (support_detail) in place of rgb's own; free of the blend's steps it needs
+    only OWN_FAINT dropped. Returns uint8 rgb and the median colour (None: too little seen)."""
     import cv2
     known = np.asarray(known, bool)
     if known.sum() < 16:
@@ -272,10 +305,11 @@ def matte_support(rgb, known, texel_m, flat=None, mine=None):
     L = np.where(known, L, Lm)
     k = max(3, int(round(MATTE_BASE_M / texel_m)) | 1)
     base = cv2.medianBlur((L.clip(0, 1) * 255 + 0.5).astype(np.uint8), k).astype(np.float32) / 255.0
-    det = L - base
+    det = L - base if detail is None else np.where(known, detail, 0)
     white = mine is not None and _white_marks(det / max(Lm, 1e-3), known, texel_m, mine, L > (1 + MATTE_WHITE) * Lm)
     det0 = det
-    det = np.sign(det) * np.maximum(np.abs(det) - MATTE_FAINT * Lm, 0)      # faint lines (seams, blur) dropped
+    faint = MATTE_FAINT if detail is None else OWN_FAINT
+    det = np.sign(det) * np.maximum(np.abs(det) - faint * Lm, 0)          # faint lines (seams, blur) dropped
     det = np.clip(det, MATTE_DETAIL[0] * Lm, MATTE_DETAIL[1] * Lm)
     det = np.where(white, det0, det)
     t = Lm + det
@@ -463,6 +497,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
         img = torch.as_tensor(v.img, device=DEV).float().permute(2, 0, 1)[None] / 255.0
         g = torch.stack([(u + 0.5) / v.w * 2 - 1, (vv + 0.5) / v.h * 2 - 1], -1)[None, None]
         cols.append(Fn.grid_sample(img, g, mode="bilinear", align_corners=False)[0, :, 0].T.half())
+    facing = score[:, issup] > 0
     lum_w = torch.tensor([0.299, 0.587, 0.114], device=DEV)
     gains = torch.ones(nv, 3, device=DEV)
     plates = [k for k, v in enumerate(views) if v.plate]
@@ -561,6 +596,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
     own = score.argmax(0)
     use = torch.where(score.gather(0, best[None])[0] > 0, best, own)
     colsel = torch.zeros(len(idx), 3, device=DEV)
+    detail = {}
     for k in range(nv):
         m = use == k
         if m.any():
@@ -576,6 +612,23 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
             num += wk[:, None] * cols[k][si].float() * gains[k]
             den += wk
         colsel[si] = torch.where(den[:, None] > 0, num / den.clamp(min=1e-20)[:, None], colsel[si])
+        for p in support_parts:
+            q = Pt[si] == int(p)
+            if not q.any():
+                continue
+            x0, y0, bw, bh = atlas.blocks[int(p)]
+            at = (idx[si[q]] // W - y0) * bw + idx[si[q]] % W - x0
+
+            def block(a):
+                o = torch.zeros(bh * bw, dtype=a.dtype, device=DEV)
+                o[at] = a
+                return o.reshape(bh, bw)
+            detail[int(p)] = support_detail(
+                torch.stack([block((cols[k][si[q]].float() * gains[k]) @ lum_w) for k in range(nv)]),
+                torch.stack([block(facing[k][q]) for k in range(nv)]),
+                torch.stack([block(score[k][si[q]] ** SUPPORT_BLEND_POW) for k in range(nv)]),
+                torch.as_tensor([bool(v.plate) for v in views], device=DEV),
+                float((Pc[si[q]][1:] - Pc[si[q]][:-1]).norm(dim=-1).median())).cpu().numpy()
     for p in object_parts:
         q = torch.nonzero((Pt == int(p)) & seen)[:, 0]
         if len(q):
@@ -611,7 +664,7 @@ def bake(atlas, views, meshes, plate_bias=PLATE_BIAS, border_px=20, vis_tol=0.01
                                                                          if not views[k].plate},
                                                                   plate_gains={views[k].name: gains[k].tolist()
                                                                                for k in plates},
-                                                                  support_rejected=rejected)
+                                                                  support_rejected=rejected, support_detail=detail)
 
 
 def object_fill(rgb, known, P, N, mine, plane, texel_m, inpaint=None):

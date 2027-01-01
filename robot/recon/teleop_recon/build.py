@@ -38,7 +38,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tripod, twice, wirekeep, wirestep
+from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -1239,6 +1239,26 @@ class Build:
         return True
 
     # ------------------------------------------------------------------------------------------------------ plates
+    def table_outline(self, parts=()):
+        """Where the table ends (tableoutline.Outline), from the sides the fixed cameras see; None without their depth. parts: those
+        in the box: where nobody saw the table's end, it goes on under what stands there."""
+        sp, eyes = self.support, {}
+        for cid, (view, med) in self.median_depth.items():
+            p = self.plate.get(cid)
+            eyes[cid] = dict(depth=dict(K=view.K, T=view.T, depth=med), colour=p and {k: p[k] for k in ("K", "T", "img", "valid")})
+        if not eyes:
+            return None
+        sides, rest = tablesides.find(sp.n, sp.d, eyes)
+        self.table = tableoutline.Table(sp, [tablesides.Eye(c, sp.n, sp.d, e["depth"], e["colour"]) for c, e in eyes.items()], sides,
+                                        rest, (BOX_X, BOX_Y))
+        out = optional("the table under what stands at its cut", lambda: self.table.under(
+            {p["name"]: p["V"] for p in parts if p["meta"].get("stands_on") == "support"}), lambda: self.table.now, self.warn)
+        out = self.table.now if out is None else out
+        for s in sides:
+            self.log(f"  table side, {np.linalg.norm(s.b - s.a):.2f} m, facing {np.round(s.out[:2], 2).tolist()}, "
+                     f"sd {1000 * s.sd:.1f} mm, from {' and '.join(sorted(s.by))}")
+        return out
+
     def plates(self):
         """Each fixed camera's colour median over frames from every recording, robot masked (NaN) per frame."""
         self.plate = {}
@@ -2729,10 +2749,17 @@ class Build:
             V, F, cls = self.support.mesh()
             V, dip_meta = support_dips(V, self.support, dips)
             self.scores["support"]["dips"] = dip_meta
+            meta = dict(kind="support")
+            self.table_cells, self.table_past = (V, F), None    # the cells' own mesh decides what stands around the box
+            told = optional("the table's outline", lambda: self.table_outline(parts + kept), lambda: None, self.warn)
+            if told is not None:
+                (V, F, cls), self.table_past = tableoutline.parts(told)
+                V, _ = support_dips(V, self.support, dips)
+                meta["outline"] = told.outline
             on = self.support.contains(fc, tol=0.008)
             taken |= on
             parts.insert(0, dict(name="support", label="support surface", V=V, F=F, cls=cls, texel=TEXEL["support"],
-                                 basis=(self.support.u, self.support.v), meta=dict(kind="support"), normal=self.support.n))
+                                 basis=(self.support.u, self.support.v), meta=meta, normal=self.support.n))
             self.scores["support"]["kept_m2"] = round(float(self.support.observed.sum() * sf.CELL ** 2), 3)
             self.scores["support"]["completed_m2"] = round(float(self.support.completed.sum() * sf.CELL ** 2), 3)
             self.scores["support"]["solidity"] = round(getattr(self.support, "solidity", 1.0), 3)
@@ -3298,6 +3325,7 @@ class Build:
                 rm_.measure()
                 su_ = surr.Surroundings(self.support, self.plate, md, out, rm_.floor_h, rm_.centre, rm_.R,
                                         plate_gains=pg, steady=getattr(self, "median_steady", None), wires=self.tubes,
+                                        table=(self.table_cells, self.table_past, self.table) if "outline" in out[0]["meta"] else None,
                                         log=self.log, warn=self.warn)
                 extra = su_.parts()
                 self.scores["surroundings"] = su_.info

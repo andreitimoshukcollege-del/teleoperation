@@ -751,11 +751,33 @@ once in each of those columns.
 | `truth_to_scan`, `scan_to_truth` | mm | the distances between the two surfaces: median, 95th percentile and the shares within 3, 5, 8, 10 and 15 mm, for each class of points |
 | `unseen_has` | 0 to 1 | the share of an object's unseen surface that the part has within 10 mm. For information |
 | `table.height_mm`, `tilt_deg`, `has` | mm, deg, 0 to 1 | the scan's table top against the true one, and the share of the true top inside the reach that some static surface has within 20 mm |
+| `table.outline.sides.*` | mm, 0 to 1 | per side of the true table, how far the scan's table ends from it; see below |
+| `table.outline.past_cm2`, `farthest_mm`, `lacks_cm2` | cm2, mm | the scan's table past the true outline, everywhere, and its farthest point past it; the true table inside x -0.10 to 0.70 m, y -0.55 to 0.55 m that the scan lacks |
+| `table.outline.pieces`, `holes` | count | separate pieces of the scan's table (gaps under 2 mm do not separate), and holes of more than 1 cm2 in it |
+| `table.outline.simulation` | mm, cm2 | the same three figures for the table that the scan gives to a simulation: the top faces of its convex pieces. Null when the scan has none |
 | `static.*.has` | 0 to 1 | per true static thing within reach, the share of its seen surface there that some static surface has within 20 mm |
 
 The classes of points are **Femto** (seen by a fixed camera), **only the arm's camera**, **unseen**, and **foot** (within
 3 mm of the lowest point, never asked for). The simulator says which camera saw a point (`surface.npz`). Without that file
 rays decide, at more than 10 degrees from grazing, and then the robot hides nothing; the output says so.
+
+**The table's outline.** The scan's table is every face of its parts `support` and `support_extension` that lies within 15 mm of the
+true plane, seen from above, after the common move.
+
+- **Places** stand every 5 mm along each true side, inside x -0.10 to 0.70 m, y -0.55 to 0.55 m, and more than 10 mm from every corner.
+- **The error of a place** is taken along the side's outward normal, from 60 mm inside to 150 mm outside. *Past* is how far the
+  outermost piece of the scan's table reaches over the true edge. *Short* is the way from the first gap wider than 1 mm, coming
+  from inside, to the edge, so a hole near the edge counts too. The larger one is the error: + past, - short.
+- **A place is seen** (`seen`) when it lies in a fixed camera's **colour** picture, 3 px inside its border, and no true thing but the
+  table stands before the point 3 mm inside the edge and 1 mm over the table. `seen_in_depth` is the same for the depth picture,
+  for information. The robot is not in the truth: a place that it hides is still called seen.
+- **A side counts** when at least 300 mm of it are seen. It is **right** when every seen place is within 3 mm; `near` is the share
+  that is. Both, the percentiles and the extremes are over the seen places only.
+- `said`: how many of the seen places lie nearest to a piece of the border that the scan itself calls `found`, `measured` or
+  `not_seen` (`outline` in the part's description), however far that piece is; `nothing` when the scan describes no border. It changes
+  no other figure: whoever counts sides decides what a side is worth that the scan calls not seen.
+- Near a corner a wrong neighbouring side shows as well: a table turned by 2 degrees is 32 mm short 12 mm from its corner.
+- A place's error is exact to 0.1 mm. Areas are counted in squares of 0.5 mm.
 
 - **The yaw is judged by the shape.** A can has none, a square box repeats every 90 degrees, a plain box every 180. The true
   mesh itself is turned to find that out, so a printed front does not count.

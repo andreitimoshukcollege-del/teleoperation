@@ -402,7 +402,8 @@ for up to 14 s, and one of them for good. Now:
   on something: lowered onto the table it would be hidden in that. If the cameras see through it there, somebody is carrying it, so it
   is searched again and doesn't count as searched in vain. Reason: a block in the gripper was placed in the air, and was `unsure` from
   the moment it was set down. A second look that finds it more than 12 mm higher or lower than the first doesn't confirm a place either,
-  however unsure the looks are of its turn: it was on its way down.
+  however unsure the looks are of its turn: it was on its way down,
+  and is looked at again without the longer wait after a wrong place.
 - **A wrong place is let go.** Where a thing was placed, the pixels that never had a depth of it count as well: measured more than 25 mm
   behind it they say that it isn't there, measured on it that it is. Reason: a place where the thing never was has hardly any other
   pixels, so nothing said that it was empty. Where the scan has the thing they don't count: a thing that depth can't see would be `gone`.

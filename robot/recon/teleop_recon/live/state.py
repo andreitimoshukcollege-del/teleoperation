@@ -657,8 +657,10 @@ class States:
             V = self.scene.parts[i].V
             off = min(1e3 * np.linalg.norm(V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() for T in (was.T, *was.others))
             # what was lower or higher at the first look was in a hand then, and may be still, however unsure its turn
-            same = off < max(1e3 * SHIFT_M, SHIFT_SIGMAS * max(q.error_mm, was.error_mm)) and abs(self._low(i, q.T) - self._low(i, was.T)) < 2 * SHIFT_M
-            tries = self.tries[k][0] + (not same), self.t if not same else -np.inf
+            held = abs(self._low(i, q.T) - self._low(i, was.T)) >= 2 * SHIFT_M
+            same = not held and off < max(1e3 * SHIFT_M, SHIFT_SIGMAS * max(q.error_mm, was.error_mm))
+            wrong = not same and not held                       # one that was held was no search in vain
+            tries = self.tries[k][0] + wrong, self.t if wrong else -np.inf
             self._stand(cams, k, self._both(was, q) if same else q)
             self.tries[k], self.doubt[k] = tries, None if same else asked
             return True

@@ -410,9 +410,9 @@ class Bounded(unittest.TestCase):
 
     def test_cleanup_releases_the_lock_and_ends_the_background_jobs(self):
         fn = shell_fn("cleanup")
-        for want in ("femtod_cleanup", 'kill_tree "$FPID"', 'kill "$FTAIL"', 'kill_tree "$OBS_PID"', "flock -u 9",
-                     'wait_for "$WARM_PID" 15'):
+        for want in ("femtod_cleanup", 'kill_tree "$FPID"', 'kill "$FTAIL"', 'kill_tree "$OBS_PID"', "flock -u 9", "warm_stop"):
             self.assertIn(want, fn)
+        self.assertIn('wait_for "$WARM_PID" 15', shell_fn("warm_stop"))
         self.assertLess(fn.index("femtod_cleanup"), fn.index("-O exit"))  # the robot's ssh master is still up
 
     def test_the_lock_is_free_although_a_background_job_holds_its_descriptor(self):

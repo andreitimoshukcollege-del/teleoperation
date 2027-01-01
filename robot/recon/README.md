@@ -55,6 +55,10 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --record
 folder; off by default). The two side pictures on the headset stand still meanwhile and there is more data to copy. It has
 not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
 
+`just recon-second` runs the optional second pass over the last scan on the GPU machine and delivers the new scan if something
+became better. `keep_state=true` for `just recon-scan` and `just recon-rescan` keeps what it needs (docs/recon-scan-delivery.md,
+"The second pass").
+
 ## What the build does
 
 In order (each stage's time is in the manifest under its name; docs/adr/0040 amendments 3, 9 to 13, 15, 17 to 19 and 22):

@@ -4257,3 +4257,87 @@ bare table:
 - On the patterned tables there is slightly more detail that the photos don't have.
 - Smears at the cables, the arm's base and the table's edge stay.
 - It took 0.1 to 0.6 s more a scan, on one thread of a laptop.
+
+## Amendment 23 (2026-12-31): the table ends where the real one does
+
+Amendment 22 left this open (its item 9). The scan's table was cut out along the robot's workspace box in steps of 10 mm, with loose
+scraps beside it. The simulation's table was the hull of the table and of everything on it, and went past the real edge by up to
+48 mm on the tables counted here. Now the table ends at its own straight sides, where a camera sees them. Simulated tables and
+recordings of the lab; nothing ran at the robot. Spike numbers, not in `results/`, so not citable.
+
+**1. Each side is found for itself (`tablesides.py`).** A fixed camera's depth picture says where a side is: the table's plane ends
+there and the rays go on below it. Its colour picture says exactly where, by the step of light along that line, if there is one
+clear step. No corner, no right angle and no rectangle is assumed, and what isn't straight (a round table, a cloth's hem) is no
+side. A side must be seen over at least 0.20 m. Two cameras that see the same side give its middle, and the scan file says how far
+apart they were. If two cameras are more than 10 mm apart, or one camera's depth and colour are, there is no side: better "not
+seen" than wrong.
+
+**2. The table ends there (`tableoutline.py`).** The cells of 10 mm still decide what is table and what stands on it; only the edge is
+new. The cells are cut, or filled up, along the found lines, up to the corner where two of them meet. The table goes on past the
+workspace box if a found side closes it there, or an edge measured over at least 0.15 m. Where nobody saw an end:
+
+- The table stops at the box, in one straight cut.
+- If something stands past that cut, or within 20 mm of it, the table goes on to 20 mm past its foot, over the whole side. What
+  stands there keeps its table.
+- A found side runs straight on over the stretch that no camera saw, up to the corner or the cut. It doesn't where a camera looked
+  through that place, or measured the table past the line or its end before it.
+
+The scan file says for every piece of the edge which of these it is: `found`, `measured` or `not_seen`, and for the last two rules
+the reason too (`docs/recon-scan-format.md`). If this step fails, the build goes on with the old table and says so.
+
+**3. The simulation gets the same edge (`physics.table_pieces`),** in as many convex pieces as that takes (26 at most so far), and no
+longer the hull of everything. So a thing falls where the scan's table ends.
+
+**4. The judge (`truthcheck.py`, `docs/metrics.md`)** now measures the outline too: every 5 mm along each true side, how far past or
+short of it the scan's table ends, and the same for the simulation's table.
+
+**5. What it brought, on 20 simulated tables** (105 to 124) that nobody had looked at for this, counted once. A side counts when a
+fixed camera sees at least 0.30 m of it:
+
+| | before | after | asked |
+|---|---|---|---|
+| sides within 3 mm of the true edge all along, of 38 | 0 | 5 | 8 of 10 |
+| within 5 mm | 1 | 16 | |
+| within 10 mm | 6 | 25 | |
+| a side's largest distance from the true edge, median | 21.4 mm | 6.6 mm | |
+| tables whose simulation goes at most 5 mm past the edge, of 20 | 0 | 10 | 18 |
+| the simulation's farthest point past the edge, median | 21.9 mm | 5.4 mm | |
+| the same, worst table | 48.3 mm | 38.8 mm | |
+| the simulation's table past the edge, all 20 | 3724 cm2 | 1090 cm2 | |
+| the true table that the simulation lacks, all 20 | 879 cm2 | 1007 cm2 | |
+
+- **Both limits are missed.** The edge is much better than it was, but not exact.
+- **Seven sides now end too early** along half or more of their length, by 6 to 9 mm at their worst and one by 13; before they were
+  about right or went past the edge. They are on tables 105 and 107 (-y), and 107, 109 (the 13 mm), 112, 116 and 124 (+y). A thing
+  put on that rim stands partly over the edge in the simulation.
+- On no table does the simulation go further past the edge than before. Five sides have a largest distance that is more than 3 mm
+  worse. On each it is one single place, in the last 15 mm before the end of the workspace box, where the table is now cut straight.
+- The things are untouched: 57 right before and after, all 130 sizes and places the same. 133 of 134 things stand on the
+  simulation's table before and after.
+- **The next gain lies in the cameras' places, not in the finder.** On 21 other tables (14 of them used to work it out) 13 of 43
+  sides came within 3 mm with the fixed cameras where the calibration puts them, and 30 with their true places. For the 20 tables
+  above that was not tested.
+- **The last two rules of item 2 came after this count.** Replayed on the saved inputs of the same 20 tables they change two: on 116
+  one place at the end of the box goes from 30 to 5 mm off, and on 122 the simulation's table past the edge grows from 118 to
+  121 cm2. Nothing gets worse by more than 1 mm. On 17 other tables the rule for what stands past the cut acts on four. On 30, 40
+  and 48 the simulation's farthest point stays (11, 20 and 9 mm); **on 80 it goes 45 mm past the edge instead of 41,** at a side
+  that was not found.
+
+**The lab's table, three recorded scans** (2026-12-03, 12-15 and 12-20). The steps and scraps are gone, and the 44 other parts have
+the same shapes and places. Two sides each were found on 12-15 and 12-20, and one on 12-03, which neither colour picture shows.
+
+- On the four sides of 12-15 and 12-20 the drawn edge was held against the edge in both fixed cameras' photos, at 24 places. **17 lie
+  within 2 pixels of it; asked were all.** Four are 2 to 5 mm off. Three are 7.5 to 9 mm off: the +y side of 12-15 lies on the edge
+  in the left camera's photo, which alone gave it, and that far beside the edge in the right camera's.
+- On 12-15 a cup stands 15 cm past the box, where nobody saw the table end. With the cut alone it had no table under it and fell in
+  the simulation (958 mm in 5 s). With the rule for what stands there it stays (0.01 mm), as it did before this amendment.
+
+**Time:** a re-scan took 25.8 s instead of 25.3 (the middle of three builds each; single ones differ by up to 2.6 s). That was
+measured before the last two rules. On a laptop they take 0.1 to 0.25 s more where a thing asks for more table, otherwise nothing.
+
+**6. What is still wrong.**
+
+- Where no camera saw a side, the table ends at the box or just past what stands there, though the real one may go on or end before.
+- A hole in the table is not cut in the simulation.
+- A side that one camera alone finds has no witness, and its `sd_mm` is too small. If that camera's colour picture is shifted
+  against its depth by 15 mm, the finder can take the table's lower edge for the upper one, and doesn't notice.

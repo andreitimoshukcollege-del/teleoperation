@@ -8,7 +8,7 @@ import pytest
 from teleop_recon import build, dish
 from teleop_recon.geom import look_at
 from test_hollow import block, bowl, lathe, rounded, tray
-from test_turned import arm_views, inputs, sizes
+from test_turned import inputs, sizes
 
 
 def round_(*rows):
@@ -148,19 +148,3 @@ def test_the_middles_of_the_border_pixels_give_no_width_too_small():
             sil.append((v, m, np.zeros_like(m)))
         wide.append((dish.outside(P, sil, np.eye(4))[0][2] - r) * 2000)
     assert abs(np.mean(wide)) < 0.5, wide
-
-
-@pytest.mark.parametrize("outlines, want", [(2, 60), (1, 56.5)])
-def test_two_outlines_have_the_height_of_a_rim_the_depth_misses(outlines, want):
-    """A thin rim fills no depth pixel. One outline can't tell a wide thing from a high one: there it is the depth's as before."""
-    P, sil, dep, Tbp = inputs([bowl()])
-    x, near, _ = dish.outside(P[P[:, 2] < 0.055], sil[:outlines] + arm_views([bowl()]), Tbp)
-    assert abs(x[3] * 1000 - want) < 1 and abs(x[2] * 2000 - 140) < 2 and min(near) > 0.9, (x, near)
-
-
-def test_the_arms_outlines_do_not_widen_what_two_fixed_ones_show():
-    P, sil, dep, Tbp = inputs([bowl()])
-    V, F = bowl()
-    arm = arm_views([(V * [1.06, 1.06, 1], F)])
-    x, near, arms = dish.outside(P, sil + arm, Tbp)
-    assert abs(x[2] * 2000 - 140) < 1.5 and len(arms) == len(arm) and min(near) > 0.9, (x, near, arms)

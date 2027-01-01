@@ -340,6 +340,7 @@ class States:
         self.changes = [0] * n                                  # how often its place became another
         self.lost = [_Lost() for _ in range(n)]
         self.held = set()                                       # those said "unsure" that are gone but for what may be them elsewhere
+        self.seen_standing = frozenset()                        # those said "unsure" that the cameras see in their place
         self.new = 0.0                                          # m2 that nothing explains, in the last pictures
         self.stepped = set()                                    # those that don't stand quite where they stood, in the last pictures
         self.odd = [0] * n                                      # pictures running in which a flat thing, or its colours, were not as before
@@ -366,6 +367,7 @@ class States:
         cams = [c for c in self.cams.values() if self.t - c.t < PAIR_S]         # one that has no picture now is asked for its last
         self.unexplained = {c.v.cam: (c.label == FRONT) & c.twice for c in cams}
         n = len(self.at)
+        self.seen_standing = frozenset()
         if any([c.bumped() for c in cams]):
             self.said = [UNSURE] * n
             parts = [self.scene.parts[i] for i in self.scene.objects]
@@ -395,7 +397,15 @@ class States:
             moving = k in placed or s in (THERE, MOVED, UNSURE) and sum(c.sums["changed"][k] for c in cams) > CHANGING * max(drawn, 1e-9)
             p = self.scene.parts[self.scene.objects[k]]
             out.append(Thing(p.name, s, self._seen(cams, k), self.found[k] if s == MOVED else None, 1e3 * SHIFT_M / 2, 1.0, moving, p.new_id, p.built))
+        self.seen_standing = frozenset(self.scene.objects[k] for k in range(n) if self._in_place(cams, k))
         return out
+
+    def _in_place(self, cams, k):
+        """Thing k is unsure, and yet measured where it is. Not one that a single look placed: something else may stand there."""
+        if self.said[k] != UNSURE or self.at[k] == GONE or self._once(k):
+            return False
+        on, past, seen = sum(c.fits(k) for c in cams)
+        return on + past >= max(AREA_M2, JUDGED * seen) and on >= EMPTIED * (on + past)
 
     def sought(self):
         """The things that left their place, or stepped from it, and whose first answer, or the second look at it, is still to come from the

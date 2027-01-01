@@ -30,7 +30,8 @@ class Bench(World):
 
     def look(self):
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
-        return self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought(), self.states.placed_once())
+        return self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought(), self.states.placed_once(),
+                                self.states.seen_standing)
 
     def see(self, n=1, **k):
         """The new things of n more reports, one list each."""
@@ -592,3 +593,23 @@ def test_a_line_with_a_new_things_state_or_pose_that_the_format_does_not_have_is
     report.check(dict(line, new=[report.unsure(x)]))
     with pytest.raises(report.ReportError):
         report.check(dict(line, new=[dict(report.new_thing(1, V), **wrong)]))
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+@pytest.mark.parametrize("at, size, could_be", [(MUG, SIZE, []), ((0.363, 0.08, synth.TABLE_Z), (0.024, 0.07, 0.06), [BOX])])
+def test_an_unsure_thing_that_is_seen_in_its_place_holds_back_only_what_is_right_beside_it(bench, at, size, could_be):
+    """What is beside it may be a strip of it, when it made a small step."""
+    w = bench(lambda *a, **k: None).ready()
+    w.states._look = (lambda look: lambda cams, k: "unsure" if k == 0 else look(cams, k))(w.states._look)
+    w.add("new", synth.box(at, size))
+    x, = w.see(25)[-1]
+    assert w.things[BOX].state == "unsure" and x["could_be"] == could_be
+
+
+def test_an_unsure_thing_that_is_not_seen_in_its_place_may_be_the_new_one():
+    w = Bench(lambda *a, **k: None).ready()
+    w.states._look = (lambda look: lambda cams, k: "unsure" if k == 0 else look(cams, k))(w.states._look)
+    w.add("new", synth.box(MUG, SIZE))
+    w.take(BOX)
+    x, = w.see(25)[-1]
+    assert w.things[BOX].state == "unsure" and x["could_be"] == [BOX]

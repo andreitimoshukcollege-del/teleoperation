@@ -405,10 +405,10 @@ for up to 14 s, and one of them for good. Now:
 - **A wrong place is let go.** Where a thing was placed, the pixels that never had a depth of it count as well: measured more than 25 mm
   behind it they say that it isn't there, measured on it that it is. Reason: a place where the thing never was has hardly any other
   pixels, so nothing said that it was empty. Where the scan has the thing they don't count: a thing that depth can't see would be `gone`.
-- **Still open.** The first two were seen once each in the three runs, and the code before this change does the same on the same
-  pictures:
-  - A known thing that the search finds 6 to 10 mm beside its true place can stay `unsure` for a minute. Anything new could be that
-    thing, so in one run a new thing that was put down meanwhile was kept out of the copy to the end, for 61 s.
+- **An unsure thing that is seen in its place holds nothing back.** If at least 70 % of what is measured where it stands fits it, a new
+  thing elsewhere isn't marked as possibly that one (`could_be`). Only what lies right beside it is, because it may be a strip of the
+  thing itself after a small step. Reason: a thing can stay `unsure` for long, and RobotHost doesn't add what may be a known one.
+- **Still open.** The first was seen once in the three runs, and the code before this change does the same on the same pictures:
   - A new thing that was pushed came back under another number, 320 mm tall instead of 78. The copy took the old one out and put the
     other in 0.67 s later. That is the one lost thing above.
   - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one

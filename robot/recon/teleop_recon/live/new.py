@@ -315,9 +315,10 @@ class New:
         r = round(OUTSIDE_M / CELL_M)
         self.outside = cv2.dilate(table, np.ones((2 * r + 1,) * 2, np.uint8)) == 0
 
-    def step(self, cams, unexplained, things, t, sought=frozenset(), once=()):
+    def step(self, cams, unexplained, things, t, sought=frozenset(), once=(), standing=frozenset()):
         """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits;
-        once: ``States.placed_once``: where these stand isn't sure, so it says nothing against a new thing."""
+        once: ``States.placed_once``: where these stand isn't sure, so it says nothing against a new thing;
+        standing: ``States.seen_standing``: of these only what is right beside them may be a part, where they made a step."""
         if not self.ok:
             return [], False
         px = self._pixels(cams, unexplained)
@@ -349,7 +350,8 @@ class New:
                 k.out = new_thing(k.id, k.points, _hull(k.points, k.rest), colours=k.colours, move=k.move and dict(
                     T=k.move.T, others=k.move.others, error_mm=ERROR_MM, error_deg=ERROR_DEG, free_axis=k.move.free_axis))
             if k.id:
-                k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
+                k.may = {i for which, *_ in missing if self._alike(k, which)
+                         and all(i not in standing or self._rim(k.points, i, SHIFTED) for i in which) for i in which}
         return ([unsure(k.out) if k.lost is not None or k.claimed else dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)])
                  for k in self.tracks if k.out is not None and (k.lost is not None or not touched(k))], bool(person.any()))
 

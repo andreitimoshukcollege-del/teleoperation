@@ -477,7 +477,8 @@ argument). Arguments are `key=value`:
   `RECON_GPU_ENV`, a file to source (default `~/envs/teleop-recon/bin/activate`, which `just recon-setup gpu`
   makes).
 - The run waits up to `RECON_GPU_WAIT_S` (300 s) for `RECON_GPU_MIN_FREE_MIB` (10000) of GPU memory, because
-  the machine is shared.
+  the machine is shared. It asks `nvidia-smi`, and CUDA when that gives no number (after an update of the driver it
+  fails until the machine restarts, and CUDA still works). When neither answers, the run stops at once and says so.
 
 **The Femtos through femtod (2026-12-17).** The robot's resident service femtod (docs/femtod-protocol.md)
 keeps both Femtos streaming into a ring, so a capture no longer stops the camera senders or starts the
@@ -526,7 +527,7 @@ does not answer, every capture runs through femto-record as before.
 - **Status is asynchronous.** Each stage leaves its pipeline.json write to a background writer, which
   sends the newest; the pipeline never waits for the robot's ssh.
 - **The build's warm server** (`python -m teleop_recon warm`, the build's `teleop_recon/warm.py`) keeps
-  the models loaded between builds. `just recon-warm` (and `just recon-serve warm=true`) run one for the
+  the models loaded between builds. `just recon-warm` (and `just recon-serve`, or `just recon-serve true`) run one for the
   session on `$RECON_GPU_RUNS/warm/warm.sock`, from this checkout's code; a run whose code matches it
   (the server's fingerprint) builds there. Otherwise the run starts its own server for its build (ready
   in about 7 s, while the cameras record; 28 s the first time on a machine), and with no server it builds

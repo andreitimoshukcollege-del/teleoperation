@@ -64,7 +64,7 @@ It shows the untouched table for 10 seconds, then the changed one until you stop
 
 You collect no files as long as the scan's run is still in `~/analysis/recon-runs` on the lab's machine, where `just recon-scan` leaves it (the last
 six are kept). Otherwise add `from=<run folder>`; it needs three things in it: `rec/<the still the scan was made from>`, `out/calib.json`
-(or `calib.json`) and `takes/`. A calibration other than the scan's own is refused. On the robot: its camera service with depth (`just femtod-status`,
+(or `calib.json`) and `takes/`. A calibration other than the scan's own is refused. On the robot: its camera service with depth (`just femto-status`,
 `just deploy-femtod`) and RobotHost, for the arm's joints. The lab's machine needs an ssh key for the robot. The scene watch must not
 run at the same time: RobotHost gives the joints to one listener.
 

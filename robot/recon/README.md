@@ -231,6 +231,12 @@ hasn't looked at twice yet, or the simulation, with `--starts`. It is `gone` onc
 left or the simulation last carried it. A new thing that is moved keeps its number: it is `unsure` until something of its shape has
 come to rest (ADR 0041, section 10; docs/recon-live-format.md).
 
+**When the pictures come slowly,** as on a busy machine, everything is told later. In simulated runs with a picture every 1.6 to
+3.4 s (median) a thing that was taken left the simulation after 9 to 20 s and a new one came after 8 to 32 s, once after 56 s. Where the
+longest waits for a picture were 9 to 20 s, the simulation was wrong at the end: the taken thing was still in it, a moved one stayed
+`unsure` at its old place, and in two of six a new one stayed where it was before its push. At any speed a thin new thing within 15 mm of
+a known one, where no camera ever saw the place empty, is taken for a side of that one (ADR 0041, section 10; not in `results/`).
+
 **How fast.** Spike numbers from simulated tables, not in `results/`, so not citable (ADR 0040, amendment 20):
 - about five reports a second;
 - a moved thing is `unsure` until a second look finds the same place: about 0.4 s more (median), at most 2.6 s in the runs

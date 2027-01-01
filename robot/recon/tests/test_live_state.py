@@ -723,5 +723,7 @@ def test_a_place_a_little_off_whose_rim_is_seen_through_stays():
 
 
 def test_a_thing_in_its_place_that_depth_never_saw_is_not_gone():
-    w = World(blind=[BOX])
+    w = World()
+    w.take(BOX)                                                 # the cameras have always measured what is behind it
+    w.first = {c: w.clean(c) for c in EYES}
     assert all(w.step()[BOX] != "gone" for _ in range(10))

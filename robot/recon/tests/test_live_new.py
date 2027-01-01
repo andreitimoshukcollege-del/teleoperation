@@ -1,9 +1,11 @@
 """New things and people (live.new) on the made-up table of test_live_state: what is put down, held, moved, and the arm's edge."""
+from types import SimpleNamespace as NS
+
 import numpy as np
 import pytest
 
 import synth
-from teleop_recon.live import new, report
+from teleop_recon.live import new, report, run
 from teleop_recon.live.view import Place, Scene
 from test_live_state import BOX, CAN, EYES, H, K, W, World, part, shift
 
@@ -23,19 +25,41 @@ class Bench(World):
     def add(self, name, VF):
         self.truth.parts.append(part(name, VF, "unknown"))
 
+    def tell(self, views, starts):
+        return self.states.step(views, starts, self.finder.standing())
+
+    def look(self):
+        cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
+        return self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought(), self.states.placed_once())
+
     def see(self, n=1, **k):
         """The new things of n more reports, one list each."""
         out = []
         for _ in range(n):
             self.step(**k)
-            cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
-            found, self.person = self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought())
+            found, self.person = self.look()
             out.append(found)
         return out
 
     def ready(self):
         assert not any(self.see(4)) and not self.person
         return self
+
+
+class Looped(Bench):
+    """Bench, with run.Loop itself handing on what the two say to each other."""
+
+    def __init__(self, place=None):
+        super().__init__(place)
+        lp = self.loop = run.Loop.__new__(run.Loop)
+        lp.states, lp.new, lp.person, lp.last, lp.finish, lp.eyes = self.states, self.finder, False, -np.inf, None, NS(view=lambda v: v)
+
+    def tell(self, views, starts):
+        things, self.found, _ = self.loop.step(views, starts)
+        return things
+
+    def look(self):
+        return self.found, self.loop.person
 
 
 def ids(reports):
@@ -254,6 +278,48 @@ def test_a_known_thing_that_moved_is_not_new_while_the_search_has_not_answered(s
     assert not any(w.see(30))                                   # 6 s, twice as long as a missing thing is waited for else
     s.found = Place(shift(0.0, step), 1.0, 0.5),
     assert not any(w.see(10)) and w.things[CAN].state == "moved"
+
+
+ON_MUG = shift(MUG[0] - 0.38, MUG[1] + 0.12)                    # the can where the mug stands
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+def test_a_missing_thing_is_never_found_in_a_new_one_that_stood_there_before(bench):
+    w = bench(lambda *a, **k: Place(ON_MUG, 1.0, 0.5)).ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    assert ids(w.see(8))[-1] == [1]
+    w.take(CAN)
+    w.add("other", synth.box((0.20, -0.12, synth.TABLE_Z), (0.13, 0.05, 0.03)))         # so that it is searched at all
+    r = [(w.things[CAN].state, x) for _ in range(40) for x in told(w, w.see())]
+    assert {s for s, _ in r[12:]} == {"gone"} and "moved" not in {s for s, _ in r}
+    assert all(any(y["new_id"] == 1 and "state" not in y for y in x) for _, x in r)
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+@pytest.mark.parametrize("right", [False, True])
+def test_one_look_that_finds_a_missing_thing_in_a_new_one_does_not_take_that_off_the_list(bench, right):
+    """It came after the missing one was last seen, so it may be that one. Until a second look says so, 3 s later, it is listed."""
+    w = bench().ready()
+    w.states.beside = s = Slow()
+    w.take(CAN)
+    w.see(3)
+    w.add("mug", synth.box(MUG, SIZE))
+    s.found = None,
+    assert ids(w.see(25))[-1] == [1]
+    s.found = Place(ON_MUG, 1.0, 0.5),
+    for _ in range(50):
+        assert ids(w.see()) == [[1]]
+        if w.states.placed_once():
+            break
+    s.found = None
+    r = told(w, w.see(16))
+    assert w.states.placed_once() and ids(r) == [[1]] * 16 and {x.get("state") for x, in r[2:]} == {"unsure"}
+    s.found = Place(ON_MUG, 1.0, 0.5) if right else None,
+    r = told(w, w.see(12))
+    if right:
+        assert w.things[CAN].state == "moved" and ids(r)[-1] == []
+    else:
+        assert w.things[CAN].state != "moved" and ids(r) == [[1]] * 12 and "state" not in r[-1][0]
 
 
 def test_what_the_search_does_not_find_is_new_and_so_it_is_when_the_search_has_ended():

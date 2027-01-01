@@ -17,7 +17,7 @@ import numpy as np
 
 from ..watch_detect import WatchConfig, dissimilarity
 from .report import GONE, HIDDEN, MOVED, THERE, UNSURE, Thing
-from .view import Scene, View
+from .view import COLUMN_M, Scene, View
 
 SAME, THROUGH, FRONT = 1, 2, 3
 FITS_M = 0.025              # the old depth this near the drawn thing is of the thing
@@ -43,6 +43,7 @@ TILE_M, BUMPED = 0.004, 0.30                    # so many of its tiles this far 
 CONFIRM_S = 0.35, 2.0       # a step of a thing whose old place isn't seen empty counts when it is found again, this much later
 OTHER_END = 25              # deg: ends of a thing further apart than this are two
 INSIDE = 0.2                # a place this much inside another thing is that thing's
+ADDED_IN = 0.35             # ... and with this share of an added thing in it, the place is the added thing's
 STEP = 0.1                  # a thing whose old place isn't seen empty can only have made a step: it stands this much where it stood
 BESIDE_PX = 3               # this near the robot's pixels what stands in front may be the robot
 SOON_S = 0.4                # a surface that fewer than two searches have looked at since it stands still is searched again so soon after the
@@ -342,10 +343,10 @@ class States:
         for c in self.cams.values():
             c.add(len(self.scene.parts) - 1)
 
-    def step(self, views, starts=None):
+    def step(self, views, starts=None, added=()):
         """The things as the report has them. starts: {part name: 4x4 as in ``Part.T``}, where the simulation has them: a first guess for those
-        that left their place, never a reason to look."""
-        self.starts = starts or {}
+        that left their place, never a reason to look. added: (points, the height it stands on, since when) of each thing put there later."""
+        self.starts, self.added = starts or {}, added
         for v in views:
             if v.cam not in self.cams:
                 self.cams[v.cam] = _Cam(v, self.scene)
@@ -397,6 +398,10 @@ class States:
     def known(self, things):
         """step's things for the search for new ones: what is held back from being gone is gone."""
         return [replace(x, state=GONE) if k in self.held else x for k, x in enumerate(things)]
+
+    def placed_once(self):
+        """The things, by their place among the scene's, that stand where one look alone found them."""
+        return [k for k in range(len(self.at)) if self._once(k)]
 
     def _like(self, cams, k, first):
         """New surface that may be thing k came to stand there after first, and after the thing was last in its place."""
@@ -567,7 +572,7 @@ class States:
             if q is not None and not gone and not corrects and (near(p.T) or self._turned(i, q)) \
                     and (near(p.T, 1) or not slid or self._missing(cams, i, q) >= PATCH_M2):    # ... says why, if all of it is measured there
                 q = None
-            if q is None or not self._free(i, q, gone):
+            if q is None or not self._free(i, q, gone) or self._on_added(k, q.T):
                 self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
                 self.lost[k].missed = self.lost[k].missed[1], asked
                 self.doubt[k] = None                            # gone: this look found it nowhere, like the one before
@@ -611,7 +616,7 @@ class States:
         """What a second look says of a place that one look found: the same (told from now on), another (that one is looked at again), or
         nothing: it is asked once more, and then looked for as before. False: it stands nowhere now."""
         i, was = self.scene.objects[k], self.found[k]
-        if q is not None and not self._free(i, q, True):
+        if q is not None and (not self._free(i, q, True) or self._on_added(k, q.T)):
             q = None
         if q is None and not self.tries[k][0]:                  # two of three looks decide
             self.tries[k], self.doubt[k] = (1, -np.inf), asked
@@ -662,6 +667,23 @@ class States:
             return False
         others = [j for j in scene.objects if j != i and scene.parts[j].name not in scene.away]
         return any(all(scene.shared(i, T, j, scene.parts[j].T) < INSIDE for j in others) for T in ends)
+
+    def _on_added(self, k, T):
+        """At T thing k would be in an added thing that stood there before k was last seen in its place. One that came later may be k itself."""
+        return any(since < self.lost[k].stood and self._inside(self.scene.objects[k], T, P, rest) > ADDED_IN for P, rest, since in self.added)
+
+    def _inside(self, i, T, P, rest):
+        """The share of an added thing that is inside thing i at T. Of the added one only points P are seen, most of them on its top: what is
+        between them and rest, where it stands, is its too. So what stands on it or touches it, a few mm wrong, shares next to nothing with it."""
+        V = self.scene.parts[i].V @ T[:3, :3].T + T[:3, 3]
+        c, n = (V.min(0) + V.max(0)) / 2, int(np.linalg.norm(np.ptp(V, axis=0)) / COLUMN_M) + 4
+        low, high = self.scene.columns(i, T, c, n)
+        at, k = np.unique(np.floor(n / 2 + (P[:, 1::-1] - c[1::-1]) / COLUMN_M * (-1, 1)).astype(int), axis=0, return_inverse=True)
+        top = np.full(len(at), rest)
+        np.maximum.at(top, k.ravel(), P[:, 2])                  # of each column
+        m = ((at >= 0) & (at < n)).all(1)
+        r, q = at[m].T
+        return float(np.nansum(np.clip(np.minimum(high[r, q], top[m]) - np.maximum(low[r, q], rest), 0, None)) / max((top - rest).sum(), 1e-9))
 
     @staticmethod
     def _missing(cams, i, q):

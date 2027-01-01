@@ -46,7 +46,7 @@ class World:
         self.first = {c: self.clean(c) for c in EYES}
         self.rgb_ref = dict(self.rgb)
         self.states = state.States(table(), place)
-        self.off, self.eyes = 0.0, list(EYES)
+        self.off, self.eyes, self.added = 0.0, list(EYES), ()
 
     def clean(self, c):
         d, part_, _ = self.truth.render(EYES[c], K, W, H)
@@ -75,8 +75,11 @@ class World:
                 views.append(View(c, self.t, K, T, d.astype(np.float32), self.robot[c], self.first[c],
                                   np.full_like(self.first[c], 0.001), self.rgb[c], self.rgb_ref[c], K, T))
             self.t += 0.2
-            self.things = {x.part: x for x in self.states.step(views, starts)}
+            self.things = {x.part: x for x in self.tell(views, starts)}
         return {n: x.state for n, x in self.things.items()}
+
+    def tell(self, views, starts):
+        return self.states.step(views, starts, self.added)
 
     def over(self, name, grow=4):
         """The pixels round where a thing stood at first."""
@@ -599,3 +602,51 @@ def test_a_moved_thing_that_a_hand_still_covers_is_not_gone():
     w.states.place = know
     said += [w.step()[BOX] for _ in range(6)]
     assert "gone" not in said and said[-1] == "moved", said
+
+
+ADDED = (0.52, -0.10, synth.TABLE_Z)
+ONTO = shift(ADDED[0] - 0.30, ADDED[1] - 0.08)                  # the box where the added thing stands
+
+
+def seen(at, size, since):
+    """An added thing as the search for new ones tells of it: its top and one side, a point every 2 mm."""
+    x, y, z = (np.arange(-s / 2, s / 2 + 1e-9, 0.002) for s in size)
+    top, side = np.stack(np.meshgrid(x, y, [size[2]]), -1).reshape(-1, 3), np.stack(np.meshgrid(x, [size[1] / 2], z + size[2] / 2), -1).reshape(-1, 3)
+    return np.concatenate([top, side]) + at, at[2], since
+
+
+@pytest.mark.parametrize("off", [(0, 0), (0.02, 0), (-0.014, 0.014)])
+def test_a_thing_taken_away_is_not_found_in_an_added_thing_that_stood_there_before(off):
+    size, said = (0.05, 0.05, 0.05), {}
+    for found in (None, Place(shift(*off) @ ONTO, 1.0, 0.5)):
+        w = looks(World(), found)
+        w.step()
+        w.truth.parts.append(part("new", synth.box(ADDED, size)))
+        w.added = [seen(ADDED, size, w.t)]
+        w.step(n=8)
+        w.take(BOX)
+        w.truth.parts.append(part("other", synth.box((0.20, -0.12, synth.TABLE_Z), (0.06, 0.06, 0.06))))      # so that it is searched at all
+        said[found is None] = [w.step()[BOX] for _ in range(40)]
+        assert w.asked
+    assert said[False] == said[True] and said[True][-1] == "gone", said
+    n = said[True].index("gone")
+    assert set(said[True][n:]) == {"gone"} and "moved" not in said[True]
+
+
+@pytest.mark.parametrize("at, size, late", [(ADDED, (0.10, 0.07, 0.06), True), (ADDED, (0.10, 0.07, 0.06), False),
+                                            ((ADDED[0], ADDED[1] + 0.068, ADDED[2]), (0.10, 0.07, 0.06), False)])
+def test_a_find_is_right_in_an_added_thing_that_came_later_on_top_of_one_and_against_one(at, size, late):
+    """late: it may be the box itself. On top and against it the find is 2 mm wrong, into the added thing."""
+    w, T = World(), ONTO.copy()
+    on = not late and at is ADDED
+    T[2, 3] = 0.058 if on else 0
+    w = looks(w, Place(T, 1.0, 0.5))
+    w.step()
+    if not late:
+        w.truth.parts.append(part("new", synth.box(at, size)))
+        w.added = [seen(at, size, w.t)]
+    w.step(n=8)
+    w.put(BOX, T)
+    if late:
+        w.added = [seen(at, size, w.t)]
+    assert w.step(n=12)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, T)

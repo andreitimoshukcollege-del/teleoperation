@@ -189,9 +189,10 @@ class Loop:
             return None
         self.last = max(s.t for s in shots)
         views = [self.eyes.view(s) for s in shots]
-        things = self.states.step(views, starts)
+        things = self.states.step(views, starts, self.new.standing())
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
-        found, self.person = self.new.step(cams, self.states.unexplained, self.states.known(things), self.last, self.states.sought())
+        found, self.person = self.new.step(cams, self.states.unexplained, self.states.known(things), self.last, self.states.sought(),
+                                            self.states.placed_once())
         if self.finish is not None:
             self._finish(shots, cams)
         return things, found, {s.cam: s.t for s in shots}

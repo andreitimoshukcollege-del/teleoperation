@@ -286,6 +286,7 @@ class _Track:
     off: int = 0                                # ... or its middle was elsewhere
     lost: float = None                          # looked for since then; None: it is where its points are
     gone: bool = False                          # ... and nothing of it is there any more
+    claimed: bool = False                       # most of what is measured of it is a known thing's that one look alone put there
     maybe: float = 0                            # when something could last be it
     home: tuple = None                          # once it was moved: the points it had before, and what it stood on
     move: _Move = None                          # ... and from there to where it is
@@ -330,13 +331,14 @@ class New:
         m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
         return float(np.average(z[m], weights=a[m]))
 
-    def step(self, cams, unexplained, things, t, sought=frozenset()):
-        """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits."""
+    def step(self, cams, unexplained, things, t, sought=frozenset(), once=()):
+        """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits;
+        once: ``States.placed_once``: where these stand isn't sure, so it says nothing against a new thing."""
         if not self.ok:
             return [], False
         px = self._pixels(cams, unexplained)
         groups, person = self._groups(px) if px is not None else ([], np.zeros(self.shape, bool))
-        self._taken(cams, unexplained, t)
+        self._taken(cams, unexplained, t, once)
         gone = {i: th.state == GONE for i, th in zip(self.scene.objects, things) if th.state in (GONE, UNSURE)}
         self.since = {i: self.since.get(i, t if self.seen_any else -np.inf) for i in gone}
         self.seen_any = True
@@ -362,8 +364,12 @@ class New:
                     T=k.move.T, others=k.move.others, error_mm=ERROR_MM, error_deg=ERROR_DEG, free_axis=k.move.free_axis))
             if k.id:
                 k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
-        return ([unsure(k.out) if k.lost is not None else dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)])
+        return ([unsure(k.out) if k.lost is not None or k.claimed else dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)])
                  for k in self.tracks if k.out is not None and (k.lost is not None or not touched(k))], bool(person.any()))
+
+    def standing(self):
+        """(points, the height it stands on, since when) of each new thing that isn't looked for: a known one seen later elsewhere isn't there."""
+        return [(k.points, k.rest, k.since) for k in self.tracks if k.id and k.lost is None]
 
     def rough(self):
         """{new_id: (since when it stands there, its hull's vertices)} of those that are no missing known thing and stand where they are listed."""
@@ -483,16 +489,19 @@ class New:
                     return float(hi[2])
         return None
 
-    def _taken(self, cams, unexplained, t):
-        """New things whose pixels show what is known again, twice running, are looked for from then on."""
+    def _taken(self, cams, unexplained, t, once):
+        """New things whose pixels show what is known again, twice running, are looked for from then on. A pixel that shows a known thing where
+        one look alone put it says neither: it may be the new thing's."""
         for k in self.tracks:
-            here = away = all_ = 0
+            here = away = open_ = all_ = 0
             for c in cams:
                 p = k.pixels.get(c.v.cam)
                 if p is not None:
                     f = (unexplained[c.v.cam] | (c.label == 3)).reshape(-1)[p]
                     known = (c.label.reshape(-1)[p] > 0) & ~c.robot.reshape(-1)[p]
-                    here, away, all_ = here + f.sum(), away + (known & ~f).sum(), all_ + len(p)
+                    either = known & ~f & (np.isin(c.who, once) & c.own & (c.label == 1)).reshape(-1)[p]
+                    here, away, open_, all_ = here + f.sum(), away + (known & ~f & ~either).sum(), open_ + either.sum(), all_ + len(p)
+            k.claimed = open_ > here + away
             told, now = here + away > 0.3 * all_, away / max(here + away, 1)
             k.empty = k.empty + 1 if told and now > (SHIFTED if k.lost is None else LEFT) else 0
             if k.empty >= 2 and (k.lost is None or not k.gone):

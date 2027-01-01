@@ -73,7 +73,7 @@ nobody had opened, 73 things, each program counted once:
 
 **A table of the lab showed a fault.** On the recording of 3 December 2026 the first version made the width of two boxes worse:
 one went from 5.3 mm too narrow to 10.5 mm too wide, the other from 0.8 mm too narrow to 4.2 mm too wide. The stricter choice
-left the first as it was and still made the second 4.8 mm too wide.
+left the first as it was and still took the second.
 
 - **The cause.** That day the arm camera's pictures shared no points with either fixed camera's. So the arm was placed by
   surfaces alone, and nothing says for sure where it stood. With such pictures the pass took wrong bodies.

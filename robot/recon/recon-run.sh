@@ -349,12 +349,13 @@ card_wait() {
         [ -n "$said" ] || echo "  GPU: $free MiB free, waiting for $NEED (shared machine)" >&2
         said=1; sleep 2; done; }
 '
+CARD_ABS_SH=$CARD_SH$ABS_SH
 CARD_MUTE="the GPU machine's card can't be asked for its free memory"
 gpu_abs() { case "$1" in /*) echo "$1" ;; *) echo "$GHOME/${1#\~/}" ;; esac; }
 # The preparation, in the background from the start: the run folder (rec/ takes/ out/ code/), the build's code (as on
 # disk here: robot/recon, the URDF, the profile it masks the arm with), the files staged in $LRUN/gpu-stage/out (the
 # calibration), old runs pruned. It prints home=, run=, free_gb=, gpu_free_mib= and, for a calibration, calib= and calib_pass=.
-PREP_SH=$ABS_SH'
+PREP_SH=$CARD_ABS_SH'
 set -e
 R=$(abs "$R"); mkdir -p "$R/rec" "$R/takes" "$R/out" "$R/code"
 tar -C "$R" -xzf -
@@ -367,7 +368,6 @@ echo "gpu_free_mib=$(free_mib 2> /dev/null)"
 case $C in "") exit 0 ;; out/*) C=$R/$C ;; *) C=$(abs "$C") ;; esac
 echo "calib=$C"
 echo "calib_pass=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(\"pass\"))" "$C" 2>/dev/null || echo unreadable)"'
-PREP_SH=$CARD_SH$PREP_SH
 gpu_prep_bg() { # calib spec: a GPU path, out/calib.json when staged here, or empty
     local cal=$1 stage_args=()
     [ -d "$LRUN/gpu-stage/out" ] && stage_args=(-C "$LRUN/gpu-stage" out)

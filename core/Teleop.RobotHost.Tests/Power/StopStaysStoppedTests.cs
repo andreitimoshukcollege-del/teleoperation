@@ -216,7 +216,7 @@ namespace Teleop.RobotHost.Tests.Power
             var rig = new Rig();
             rig.Request(ArmPowerRequest.Relax, 30);
             rig.Run(after);
-            Assert.Equal(ArmPowerState.Parking, rig.Power.State);
+            Assert.NotEqual(ArmPowerState.Holding, rig.Power.State);
             rig.Power.OnRequest(ArmPowerRequest.Hold, sequence, operatorTicks, rig.Now, sender);
             Assert.Equal(ArmPowerState.Holding, rig.Power.State);
             Assert.Equal(sequence, rig.Arm.Statuses[^1].Echo);

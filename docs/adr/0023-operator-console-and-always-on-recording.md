@@ -242,7 +242,8 @@ headset always parks and relaxes, and a new PAUSE does what motion-off did befor
   `--park-timeout-seconds` (20), or 2 s without any reading, it ends in **holding**, refused, where the
   arm is.
 - **Relaxed → holding:** on a hold, torque on through the relay, then holding. A relax while relaxed
-  is answered relaxed; a hold while parking stops the park.
+  is answered relaxed; a hold while parking stops the park. A hold that its sender sent before its last relax (by number and
+  by time) and that arrives within 2 s after it is late, not new, and does nothing; a relax always counts (2027-01-01).
 - **After a restart** RobotHost cannot know whether the arm is relaxed, so the first operator command
   it passes switches the torque on first.
 - **The relay** (wire v5, a kind byte and a torque message) publishes `std_msgs/Int32` 1 or 0 on

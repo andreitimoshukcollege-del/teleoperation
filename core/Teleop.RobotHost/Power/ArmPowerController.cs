@@ -76,6 +76,15 @@ namespace Teleop.RobotHost.Power
         private Torque _torque = Torque.Unknown;
         private uint _echoSequence;
         private long _echoOperatorTicks;
+
+        /// <summary>A hold older than the last relax is taken for a late one only this long after that relax came.</summary>
+        private const double OldHoldSeconds = 2;
+
+        // The newest relax that was not refused: what it carried, when it came and from whom.
+        private bool _haveRelax;
+        private uint _relaxSequence;
+        private long _relaxOperatorTicks, _relaxTicks;
+        private string? _relaxSender;
         private long _lastStatusTicks = long.MinValue;
 
         private long _parkStartTicks;
@@ -175,10 +184,18 @@ namespace Teleop.RobotHost.Power
 
         /// <summary>
         /// An operator message: a heartbeat (<see cref="ArmPowerRequest.None"/>) or a relax or hold
-        /// request. Answered with a status, always.
+        /// request. Answered with a status, always. A hold that <paramref name="sender"/> sent before its last relax and that comes
+        /// within two seconds after it was overtaken on the way: it does nothing. A relax always counts.
         /// </summary>
         public void OnRequest(ArmPowerRequest request, uint sequence, long operatorTicks, long now, string? sender = null)
         {
+            bool overtaken = OlderThanRelax(sequence, operatorTicks, now, sender);
+            if (request == ArmPowerRequest.Hold && overtaken)
+            {
+                SendStatus(now, ArmPowerReason.None); // the echo stays the relax's
+                return;
+            }
+
             _echoSequence = sequence;
             _echoOperatorTicks = operatorTicks;
             ArmPowerReason answerReason = ArmPowerReason.None;
@@ -189,6 +206,11 @@ namespace Teleop.RobotHost.Power
                     break;
                 case ArmPowerRequest.Relax:
                     if (State == ArmPowerState.Holding) answerReason = StartRelax(now);
+                    if (answerReason == ArmPowerReason.None && !overtaken)
+                    {
+                        (_haveRelax, _relaxSequence, _relaxOperatorTicks, _relaxTicks, _relaxSender) = (true, sequence, operatorTicks, now, sender);
+                    }
+
                     break;
                 case ArmPowerRequest.Hold:
                     if (State == ArmPowerState.Parking)
@@ -214,6 +236,10 @@ namespace Teleop.RobotHost.Power
 
             SendStatus(now, answerReason);
         }
+
+        private bool OlderThanRelax(uint sequence, long operatorTicks, long now, string? sender) =>
+            _haveRelax && unchecked((int)(sequence - _relaxSequence)) < 0 && operatorTicks < _relaxOperatorTicks && sender == _relaxSender
+            && now - _relaxTicks <= Ticks(OldHoldSeconds);
 
         /// <summary>
         /// An operator command (joint or Cartesian) is about to be applied. False: ignore it (parking or

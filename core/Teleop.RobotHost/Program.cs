@@ -572,7 +572,7 @@ namespace Teleop.RobotHost
                                     $"{clientText} (now {SessionLines.StateName(power.State)})");
                             }
 
-                            power.OnRequest(powerRequest, powerSequence, powerOperatorTicks, arrivalTicks);
+                            power.OnRequest(powerRequest, powerSequence, powerOperatorTicks, arrivalTicks, clientText);
                             continue;
                         }
 

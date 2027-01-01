@@ -348,11 +348,41 @@ ABS_SH='abs() { case $1 in /*) printf %s "$1" ;; "~"|"~/"*) printf %s "$HOME${1#
 RUN_SPEC=$GPU_RUNS/$STAMP-$kind
 RUN=""; GHOME=""; PASS=""; G_CAL=""
 GENV=${RECON_GPU_ENV:-}; GENV=${GENV#\~/}
+# The card's free memory over there, by the build's environment ($GENV). free_mib prints MiB: nvidia-smi's figure, else CUDA's
+# (2027-01-01: after an update of the driver nvidia-smi fails until the machine restarts, and CUDA still works); nothing when
+# neither answers. A card too full for CUDA to start has 0. Python is only started when nvidia-smi gives no number (seconds).
+# card_wait waits up to $WAIT_S for $NEED MiB: 8 when the card stays busy, 7 when it can't be asked, 9 when CUDA can't for want
+# of the build's environment.
+CARD_SH="GENV=$(q "$GENV")"'
+free_mib() {
+    local f; f=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2> /dev/null | grep -m 1 -xE "[0-9]+")
+    [ -z "$f" ] || { echo "$f"; return; }
+    ( cd && source "${GENV:-envs/teleop-recon/bin/activate}" > /dev/null && timeout 60 python -W ignore -c "
+import sys
+try:
+    import torch
+    print(torch.cuda.mem_get_info()[0] >> 20)
+except Exception as e:
+    if \"out of memory\" not in str(e):
+        sys.exit(\"  CUDA: \" + (str(e).strip() or repr(e)).splitlines()[0])
+    print(0)" ); }
+card_wait() {
+    local free t0=$SECONDS said=""
+    while :; do free=$(free_mib)
+        [ -n "$free" ] || (cd && [ -f "${GENV:-envs/teleop-recon/bin/activate}" ]) || return 9
+        [ -n "$free" ] || { echo "error: neither nvidia-smi nor CUDA says how much of the GPU is free" >&2; return 7; }
+        [ "$free" -lt "$NEED" ] || { echo "  GPU: $free MiB free" >&2; return 0; }
+        [ $(( SECONDS - t0 )) -lt "$WAIT_S" ] || { echo "error: the GPU stays busy ($free MiB free, $NEED needed)" >&2; return 8; }
+        [ -n "$said" ] || echo "  GPU: $free MiB free, waiting for $NEED (shared machine)" >&2
+        said=1; sleep 2; done; }
+'
+CARD_ABS_SH=$CARD_SH$ABS_SH
+CARD_MUTE="the GPU machine's card can't be asked for its free memory"
 gpu_abs() { case "$1" in /*) echo "$1" ;; *) echo "$GHOME/${1#\~/}" ;; esac; }
 # The preparation, in the background from the start: the run folder (rec/ takes/ out/ code/), the build's code (as on
 # disk here: robot/recon, the URDF, the profile it masks the arm with), the files staged in $LRUN/gpu-stage/out (the
 # calibration), old runs pruned. It prints home=, run=, free_gb=, gpu_free_mib= and, for a calibration, calib= and calib_pass=.
-PREP_SH=$ABS_SH'
+PREP_SH=$CARD_ABS_SH'
 set -e
 R=$(abs "$R"); mkdir -p "$R/rec" "$R/takes" "$R/out" "$R/code"
 tar -C "$R" -xzf -
@@ -361,7 +391,7 @@ D=$(dirname "$R") CUR=$(basename "$R") KINDS="(scan|rescan)" bash -c "$PRUNE_SH"
 cd "$(dirname "$R")"
 echo "home=$HOME"; echo "run=$R"
 echo "free_gb=$(df -BG --output=avail . | tail -1 | tr -dc 0-9)"
-echo "gpu_free_mib=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)"
+echo "gpu_free_mib=$(free_mib 2> /dev/null)"
 case $C in "") exit 0 ;; out/*) C=$R/$C ;; *) C=$(abs "$C") ;; esac
 echo "calib=$C"
 echo "calib_pass=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(\"pass\"))" "$C" 2>/dev/null || echo unreadable)"'
@@ -425,10 +455,10 @@ warm_start() {
     echo "  the build's warm server: the session's, or the run's own (log $LRUN/warm.log)"
 }
 # The build and the fetch of its scan in one ssh: with a warm server (WARM=1) it waits for $R/warm.state and sends the
-# build there (the server waits for GPU memory itself: exit 75); without one it waits for GPU memory (exit 8 when it
-# stays busy) and builds cold. The build's log goes to stderr (the run log), then the GPU-side build time, then the scan
-# on stdout. Exit 9: no build environment.
-BUILD_SH='set -o pipefail
+# build there (the server waits for GPU memory itself: exit 75); without one it waits for GPU memory (card_wait:
+# exit 8 when it stays busy, 7 when it can't be asked) and builds cold. The build's log goes to stderr (the run log), then
+# the GPU-side build time, then the scan on stdout. Exit 9: no build environment.
+BUILD_SH=$CARD_SH'set -o pipefail
 if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate;
 else echo "error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)" >&2; exit 9; fi
 state=none
@@ -436,12 +466,7 @@ if [ "$WARM" = 1 ]; then i=0
     until [ -s "$R/warm.state" ] || [ $i -ge 300 ]; do sleep 0.1; i=$(( i + 1 )); done
     state=$(cat "$R/warm.state" 2> /dev/null); fi
 case $state in run) export RECON_WARM_SOCK=$R/warm.sock ;; session) export RECON_WARM_SOCK=$SS ;; *) state=none ;; esac
-if [ "$state" = none ]; then waited=0
-    while :; do free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)
-        if [ -n "$free" ] && [ "$free" -ge "$NEED" ]; then echo "  GPU: $free MiB free" >&2; break; fi
-        [ "$waited" -ge "$WAIT_S" ] && { echo "error: the GPU stays busy (${free:-?} MiB free, $NEED needed)" >&2; exit 8; }
-        [ "$waited" = 0 ] && echo "  GPU: ${free:-?} MiB free, waiting for $NEED (shared machine)" >&2
-        sleep 2; waited=$(( waited + 2 )); done; fi
+[ "$state" != none ] || card_wait || exit $?
 [ -z "$WA" ] || printf "%s\n" "$WA" > "$R/rescan.args"
 cd "$R/code/robot/recon" || exit 1
 t0=$(date +%s%N)
@@ -465,7 +490,8 @@ gpu_build() { # build args... -> $LRUN/scan.tscan (the args name --out "$RUN/out
     mv -f "$LRUN/scan.tscan.part" "$LRUN/scan.tscan"
 }
 build_failed() { # rc
-    case $1 in 8|75) fail BuildFailed "the GPU machine is busy (no free memory)" ;; 9) fail BuildFailed "no build environment on the GPU machine" ;;
+    case $1 in 8|75) fail BuildFailed "the GPU machine is busy (no free memory)" ;; 7) fail BuildFailed "$CARD_MUTE" ;;
+        9) fail BuildFailed "no build environment on the GPU machine" ;;
         *) fail BuildFailed "the scan build failed (see the run log)" ;; esac
 }
 # A recording for the GPU machine: gpu:<path> as is; a local folder copied (tar over ssh: scp is refused there).
@@ -492,15 +518,8 @@ gpu_py() { # python -m teleop_recon <args...> in the run's code, under the build
         else echo 'error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)' >&2; exit 9; fi
         cd $(q "$RUN")/code/robot/recon && PYTHONUNBUFFERED=1 PYTHONPATH=\$PWD python -m teleop_recon$(qa "$@")"
 }
-gpu_wait_memory() { # the GPU is shared: wait until it has room
-    local need=${RECON_GPU_MIN_FREE_MIB:-10000} waited=0 free
-    while :; do
-        free=$(gpu "nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1" | tr -dc 0-9)
-        [ -n "$free" ] && [ "$free" -ge "$need" ] && { echo "  GPU: $free MiB free"; return 0; }
-        [ "$waited" -ge "${RECON_GPU_WAIT_S:-300}" ] && return 1
-        [ "$waited" = 0 ] && echo "  GPU: ${free:-?} MiB free, waiting for $need (shared machine)"
-        sleep 10; waited=$(( waited + 10 ))
-    done
+gpu_wait_memory() { # the GPU is shared: wait until it has room (card_wait's exit codes)
+    gpu "NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$CARD_SH"card_wait)"
 }
 # The recordings' streams the build never reads ($RECON_GPU_SKIP, default IR, the SDK's aligned previews and its log:
 # 20 % of a still's bytes) stay off the GPU machine's copy; the PC's copy keeps everything. A tar filter on a stream:
@@ -1164,7 +1183,9 @@ LASTARGS=()
 # 5. Calibrate: 0 pass, 2 a Femto failed or the two are apart (build anyway, Warning), 3 the wrist failed (stop), 4 wrist inconclusive.
 stage calibrate
 st calibrating None "checking the calibration" 300
-gpu_wait_memory || fail WristCalibFailed "the GPU machine is busy (no free memory)"
+gpu_wait_memory; rc=$?
+case $rc in 0) ;; 7) fail Other "$CARD_MUTE" ;; 8) fail WristCalibFailed "the GPU machine is busy (no free memory)" ;;
+    9) fail BuildFailed "no build environment on the GPU machine" ;; *) fail Other "the GPU machine is not reachable" ;; esac
 gpu_py calibrate --recording "$G_SWEEP" "${TAKEARGS[@]}" "${LASTARGS[@]}" --out "$RUN/out/calib.json"; crc=$?
 BX=()
 case $crc in

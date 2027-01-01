@@ -481,7 +481,8 @@ argument). Arguments are `key=value`:
   `RECON_GPU_ENV`, a file to source (default `~/envs/teleop-recon/bin/activate`, which `just recon-setup gpu`
   makes).
 - The run waits up to `RECON_GPU_WAIT_S` (300 s) for `RECON_GPU_MIN_FREE_MIB` (10000) of GPU memory, because
-  the machine is shared.
+  the machine is shared. It asks `nvidia-smi`, and CUDA when that gives no number (after an update of the driver it
+  fails until the machine restarts, and CUDA still works). When neither answers, the run stops at once and says so.
 
 **The second pass (optional).** `just recon-second` goes over a finished scan once more: a pretrained shape network
 (docs/adr/0042) builds the things the scan itself doubts, and a body of its takes a thing's place only where it explains the

@@ -7,9 +7,7 @@ way only to a body that explains the pictures clearly better. The bodies are fit
 gain goes first and the others are scored again beside what stands by then.
 """
 import copy
-import multiprocessing as mp
 import os
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
 import cv2
@@ -18,6 +16,7 @@ from scipy.spatial import ConvexHull, QhullError
 from scipy.spatial.transform import Rotation
 
 from . import explain, sides
+from .helpers import each
 
 CLEARLY = 0.135          # a gain in the score over the scatter of things that are right
 TRIANGLES = 8000         # a body is fitted, and kept, with so many
@@ -272,9 +271,8 @@ def _all_fitted(table, jobs, workers):
         return [table.fitted(*j) for j in jobs]
     was = os.environ.get("OMP_NUM_THREADS")
     os.environ["OMP_NUM_THREADS"] = "2"         # read by a new process when it starts: they share the cores already
-    try:                                        # spawn: a forked process would inherit locks of open3d's and torch's threads
-        with ProcessPoolExecutor(workers, mp.get_context("spawn"), _start, (table,)) as pool:
-            return list(pool.map(_fitted, jobs))
+    try:
+        return each(_fitted, jobs, workers, _start, table)
     finally:
         if was is None:
             del os.environ["OMP_NUM_THREADS"]

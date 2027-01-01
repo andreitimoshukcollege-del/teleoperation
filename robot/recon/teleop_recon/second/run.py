@@ -220,15 +220,23 @@ def _folder(work):
     yield work
 
 
+def _is_json(path):
+    try:
+        json.loads(path.read_text())
+        return True
+    except ValueError:
+        return False
+
+
 def _only_these(work):
     """The network takes a body that is there for done. So one stays only if it was made from the very picture that is there now: a pass
-    that was stopped goes on, and another table's bodies go."""
+    that was stopped goes on, and another table's bodies go. A note the network was stopped in the middle of says nothing is done."""
     note = work / "made_from.json"
     was = json.loads(note.read_text()) if note.is_file() else {}
     now = {f.stem: hashlib.sha256(f.read_bytes()).hexdigest() for f in (work / "pictures").glob("*.npz")}
     for f in [f for kind in ("*.ply", "*.json") for f in (work / "bodies").glob(kind)]:
         picture = re.sub(r"_s\d+$", "", f.stem)
-        if picture not in now or was.get(picture) != now[picture]:
+        if picture not in now or was.get(picture) != now[picture] or f.suffix == ".json" and not _is_json(f):
             f.unlink()
     _whole(note, json.dumps(now).encode())
 
@@ -237,6 +245,8 @@ def _only_these(work):
 def _stoppable():
     """A polite kill, or a connection that ends, stops the pass as Ctrl+C does: the network's process and the half files go with it."""
     def stop(*_):
+        for s in mine:                  # `timeout` sends two: the second must not break into the clearing up
+            signal.signal(s, signal.SIG_IGN)
         raise Stopped
     mine = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) is signal.SIG_DFL] \
         if threading.current_thread() is threading.main_thread() else []

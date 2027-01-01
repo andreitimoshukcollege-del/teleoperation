@@ -184,3 +184,29 @@ def test_pictures_come_when_they_came_and_late_ones_are_dropped(work, left):
     assert got[0] == 5.0 and got[-1] == pytest.approx(5.36) and got == sorted(got)      # the last one always
     assert len(got) == 10 if left == 10 else len(got) <= left
     assert time.monotonic() - t0 > 0.35
+
+
+@pytest.mark.parametrize("every", [0.2, 3.0])
+def test_with_slow_pictures_a_missing_thing_is_looked_for_before_one_that_made_a_step(every):
+    """One search for each picture: others that always had something to ask left a thing that stood free again without its look until it was told gone."""
+    w, b = world()
+    w.every = every
+    w.put(BOX, shift(0.012, 0.0))
+    w.put(CAN, shift(0.0, 0.012))
+    for _ in range(6 if every > 1 else 25):
+        b.result = MISS if b.task is not None else None
+        w.step()
+    assert {i for i, _ in b.asked} == {1, CAN_AT}
+    w.put(CARD, shift(-0.25, -0.15))
+    while b.asked[-1][0] != 2:
+        b.result = MISS if b.task is not None else None
+        w.step()
+    n = len(b.asked)
+    for _ in range(3 if every > 1 else 15):
+        b.result = MISS if b.task is not None else None
+        w.step()
+    asked = [i for i, _ in b.asked[n:]]
+    if every > 1:
+        assert asked.index(2) == 1, asked                       # not at once again: another has its look in between
+    else:
+        assert {1, CAN_AT} <= set(asked), asked

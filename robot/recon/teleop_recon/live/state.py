@@ -43,6 +43,7 @@ NEW_M2 = 3e-4               # ... for a thing that is gone: when at least this m
 TILE = 16                   # px; the table is compared tile by tile
 TILE_M, BUMPED = 0.004, 0.30                    # so many of its tiles this far off: the camera isn't where it was
 CONFIRM_S = 0.35, 2.0       # a step of a thing whose old place isn't seen empty counts when it is found again, this much later
+LOOKS = 3                   # with slow pictures so many looks in vain are forgiven where all that is measured fits the thing: "two places fit alike"
 OTHER_END = 25              # deg: ends of a thing further apart than this are two
 INSIDE = 0.2                # a place this much inside another thing is that thing's
 ADDED_IN = 0.35             # ... and with this share of an added thing in it, the place is the added thing's
@@ -386,6 +387,8 @@ class States:
         self.t = max(v.t for v in views)
         cams = [c for c in self.cams.values() if self.t - c.t < PAIR_S]         # one that has no picture now is asked for its last
         fresh = [c for c in cams if c.fresh]
+        self.slow = pause(self.cams.values(), self.t)
+        self.end = max(END_S, 2 * self.slow)                    # a search takes a picture, and two things may each need two
         cams = fresh or cams                                    # a picture that nothing confirms waits while another camera can answer
         self.unexplained = {c.v.cam: (c.label == FRONT) & c.twice for c in cams}
         n = len(self.at)
@@ -404,7 +407,7 @@ class States:
             if s == "hold":                                     # one picture alone says otherwise
                 s = UNSURE if not fresh else THERE if self.said[k] in (THERE, MOVED) else self.said[k]
             if self.at[k] == GONE:                              # ... unless a piece of it is still there
-                doubt = self.doubt[k] is not None and self.new >= NEW_M2 and self.t - self.lost[k].begun < END_S       # else no look comes to end it
+                doubt = self.doubt[k] is not None and self.new >= NEW_M2 and self.t - self.lost[k].begun < self.end    # else no look comes to end it
                 s = UNSURE if doubt or sum(c.rest(k) for c in cams) > PATCH_M2 else GONE
                 if self._held(cams, k) and s == GONE:
                     s = UNSURE
@@ -428,6 +431,11 @@ class States:
         """Thing k is unsure, and yet measured where it is. Not one that a single look placed: something else may stand there."""
         if self.said[k] != UNSURE or self.at[k] == GONE or self._once(k):
             return False
+        return self._fits(cams, k)
+
+    @staticmethod
+    def _fits(cams, k):
+        """What is measured where thing k is drawn is where it would be."""
         on, past, seen = sum(c.fits(k) for c in cams)
         return on + past >= max(AREA_M2, JUDGED * seen) and on >= EMPTIED * (on + past)
 
@@ -482,7 +490,7 @@ class States:
             x.astray = x.astray or self._apart(p, S, p.T)
             if self.t - x.went < CARRIED_S:
                 return True
-        if self.t - x.told >= FRESH_S or self.t - x.begun >= END_S:                 # it was said long enough to be believed
+        if self.t - x.told >= FRESH_S or self.t - x.begun >= self.end:             # it was said long enough to be believed
             return False
         if self.place is not None or self.beside is not None and not self.beside.dead:
             if self._like(cams, k, x.missed[0]):
@@ -574,7 +582,9 @@ class States:
         still = [replace(c.v, depth=np.where(c.steady, c.depth, 0).astype(np.float32)) for c in cams]
         search = self.place is not None or self.beside is not None
         answer = self.beside.answer() if self.beside is not None else None
-        turn = lambda k: (self.hint[k][2] is None and not self._once(k), max(self.tries[k][1], self.lost[k].carried), size(k)) if self.beside is not None else size(k)
+        # with slow pictures, and so few searches, one that is missing and has until self.end goes before one that made a step
+        late = lambda k: self.slow > 0 and not self._once(k) and not (self.at[k] == GONE and self.t - self.lost[k].begun < self.end)
+        turn = lambda k: (late(k), self.hint[k][2] is None and not self._once(k), max(self.tries[k][1], self.lost[k].carried), size(k)) if self.beside is not None else size(k)
         for k in sorted(range(len(verdict)), key=turn):
             i, p = objects[k], scene.parts[objects[k]]
             gone, once = self.at[k] == GONE, self._once(k)
@@ -601,7 +611,8 @@ class States:
                 if not search or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
                         or not gone and self.t - (self.doubt[k] if once else self.hint[k][0]) < CONFIRM_S[0]:
                     continue
-                start, looked = self.starts.get(self._name(k)) if gone or once else p.T, not once or self._looked(cams, k)
+                start = self.starts.get(self._name(k)) if gone or once else p.T
+                looked = not once or self._looked(cams, k) and (LOOKS if self.slow and self._fits(cams, k) else 1)       # so many looks in vain are forgiven
                 if self.beside is not None:
                     if self.beside.free():
                         self.beside.ask((k, self.changes[k], self.t, looked), i, still, scene, start)
@@ -618,7 +629,7 @@ class States:
                     continue
                 q = None
             if once:                                            # the second look at a place that one look found
-                if self._again(cams, k, q, asked):
+                if self._again(cams, k, q, asked, looked):
                     placed.add(k)
                     verdict[k] = THERE
                 else:
@@ -638,7 +649,7 @@ class States:
                 continue
             if not gone:
                 (_, t, last), self.hint[k] = self.hint[k], (asked, self.t, q)
-                if asked - t > max(CONFIRM_S[1], pause(self.cams.values(), self.t)):
+                if asked - t > max(CONFIRM_S[1], self.slow):
                     continue
                 if not near(last.T):
                     self.tries[k] = self.tries[k][0] + 1, self.t
@@ -676,12 +687,12 @@ class States:
         a, seen, drawn = sum(c.measured(k) for c in cams)
         return a >= max(min(AREA_M2, JUDGED * drawn), JUDGED * seen) > 0
 
-    def _again(self, cams, k, q, asked):
+    def _again(self, cams, k, q, asked, more=1):
         """What a second look says of a place that one look found: the same (told from now on), another (that one is looked at again), or
-        nothing: it is asked once more, and then looked for as before. False: it stands nowhere now."""
+        nothing: it is asked once more (more: so often), and then looked for as before. False: it stands nowhere now."""
         i, was = self.scene.objects[k], self.found[k]
-        if q is None and not self.tries[k][0]:                  # two of three looks decide
-            self.tries[k], self.doubt[k] = (1, -np.inf), asked
+        if q is None and self.tries[k][0] < more:               # two of three looks decide
+            self.tries[k], self.doubt[k] = (self.tries[k][0] + 1, -np.inf), asked
             return True
         for c, x in self.before[k].items():
             self.cams[c].undo(k, x)

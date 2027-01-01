@@ -818,3 +818,15 @@ def test_what_was_gone_stays_gone_through_a_long_gap():
     assert w.step(n=2)[BOX] == "gone"
     w.every = 6.0
     assert {w.step()[BOX] for _ in range(4)} == {"gone"}
+
+
+@pytest.mark.parametrize("every, looks_", [(0.2, 2), (2.5, 4)])
+def test_a_place_that_fits_outlives_more_looks_in_vain_when_the_pictures_are_slow(every, looks_):
+    """The search may find that two places fit alike, again and again. It ends all the same: else a thing in another's place stays for ever."""
+    w = placed_once(oracle(World()), shift(-0.10, -0.15))
+    asked = []
+    w.states.place = lambda i, *a, **k: asked.append(i) and None
+    w.every = every
+    while w.states.placed_once():
+        w.step()
+    assert len(asked) == looks_ and w.step()[BOX] in ("unsure", "gone")

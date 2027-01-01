@@ -466,6 +466,8 @@ def finish(s, r, looks, scores, inputs=None, arm=None, held=None):
     text = f"{texts[best]}; outside: {best}; held-out depth (mm) {err}"
     if not seen_in and err[best] + ("the turned body" not in best) * depthcheck.MARGIN_M * 1000 > err["filled"]:
         return f"hollow, left filled: {text}"
+    if "the turned body" in best:
+        opened[best] = open_up(turned.with_edge((a if "arm" in best else b)[0], inputs[0], inputs[2]), s.ring, looks_in)[0] or opened[best]
     r.update(accepted=False, keep="hull", union=True, hull=light(*opened[best]), describe=f"hollow, {text}",
              why="open at the top")
     return r["describe"]

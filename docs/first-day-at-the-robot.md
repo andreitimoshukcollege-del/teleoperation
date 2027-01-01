@@ -1,13 +1,13 @@
 # The first day back at the robot
 
-**MOVES** means that the real arm moves. None of this has been tried at the robot yet. Type arguments exactly as shown.
+**MOVES** means that the real arm moves. None of this was tried at the robot yet. Type arguments exactly as shown.
 
 ## 1. Before anything moves
 - **One person stands at the robot's power switch. It is the only immediate stop, and the arm then drops.** Letting go, PAUSE and ROBOT OFF act only after the servo move already sent: by calculation up to 3 s for 90° at the slowest speed, 0.5 s at the fastest.
 - **Never turn the arm more than 60° to the right:** the building column is there. Mind the left camera's tripod too. No check knows either.
 - **One program commands the arm at a time.** Close the headset app before any PC command that moves it. `just robot-off` does not hold against an app that is ON.
 - **Close the app before you restart the robot, its board or RobotHost.** Otherwise the arm goes to the marker as soon as the robot is back.
-- From PAUSED, the big button means ON, not OFF.
+- From PAUSED, the big button means ON.
 - **Ctrl+C does not stop a park.** `just robot-on` in a second terminal does. A sweep or `joint-drive` stops with **Enter** in its own terminal.
 
 In every terminal (without the first line no scan gets built; or make the default environment, 8.5 GB: `just recon-setup gpu`):

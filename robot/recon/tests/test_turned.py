@@ -234,3 +234,46 @@ def test_a_fitted_shape_with_round_ends_gives_way_to_the_better_body_and_one_wit
     build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, sil, dep, Tbp)
     assert bool(r.get("union")) is turns
     assert not turns or abs(sizes(r["hull"][0]) - 70).max() < 2
+
+
+def tumbler():
+    return lathe([(rounded(r, r), z) for r, z in ((.03, 0), (.04, .1))])
+
+
+def test_a_standing_body_gets_a_real_edge_and_shows_the_same_outline():
+    """The top goes on by what an edge hides, a foot in the air comes down, and where the top was seen it still is."""
+    P, sil, dep, Tbp = inputs([tumbler()])
+    (V, F), *_ = turned.fit(P, sil, dep, Tbp)
+    V = V + [0, 0, 0.002 - V[:, 2].min()]
+    W, G = turned.with_edge((V, F), sil, Tbp)
+    assert abs(W[:, 2].min()) < 1e-9 and 0.0003 < W[:, 2].max() - V[:, 2].max() < 0.0007
+    assert abs(sizes(W) - sizes(V))[:2].max() < 1e-6
+    e = np.sort(np.concatenate([G[:, [0, 1]], G[:, [1, 2]], G[:, [2, 0]]]), 1)
+    assert (np.unique(e, axis=0, return_counts=True)[1] == 2).all()                         # closed
+    tip = lambda v, X: (lambda q: (q[:, 1] / q[:, 2]).min())((X @ v.T[:3, :3].T + v.T[:3, 3]) @ v.K.T)
+    for v, *_ in sil:
+        assert abs(tip(v, W) - tip(v, V)) < 0.15 < abs(tip(v, V + [0, 0, W[:, 2].max() - V[:, 2].max()]) - tip(v, V))
+
+
+@pytest.mark.parametrize("make", [ball, bottle])
+def test_what_lies_or_has_no_edge_gets_none(make):
+    P, sil, dep, Tbp = inputs([make()])
+    mesh = turned.fit(P, sil, dep, Tbp)[0]
+    assert turned.with_edge(mesh, sil, Tbp) is mesh
+
+
+def test_the_edge_is_on_the_closed_body_and_on_the_opened_one(one_thing, monkeypatch):  # noqa: F811
+    P, *x = inputs([tumbler()])
+    r = dict(hull=turned.fit(P, *x)[0])
+    sharp = np.ptp(r["hull"][0][:, 2])
+    build.Build.fit_turned(SimpleNamespace(log=print), SimpleNamespace(id=0, P=P), r, *x)
+    assert 0.0003 < np.ptp(r["hull"][0][:, 2]) - sharp < 0.0007
+    views, high = look([bowl()]), []
+    one = hollow.join(*find(views)[1][0])
+    P, *x = inputs([bowl()], one.ring)
+    for edge in (turned.with_edge, lambda mesh, *_: mesh):
+        monkeypatch.setattr(turned, "with_edge", edge)
+        r = dict(keep="hull", hull=block(.070, .070, .06))
+        assert "the turned body" in hollow.finish(one, r, points(views), lambda c: depthcheck.scores(c, one.P, [], PLANE, views), x)
+        high.append(np.ptp(r["hull"][0][:, 2]))
+    assert high[0] > high[1] + 0.0002

@@ -5,7 +5,7 @@ camera's error, and a solid is what the fit and turned.py make of it. A roll's h
 passes there and its hull stays, which is too large. Here
 
 - outside() takes the width from the outlines: what is seen of a dish from above is the circle of its rim, and the depth has
-  no usable pixel along it. The height is the depth's: with every camera's place free by a pixel the outlines have it worse;
+  no usable pixel along it. They have the height too, between where the depth puts the rim and what it may miss of it;
 - profile() reads each camera's own depth of the inside as heights over the distance to that circle's middle;
 - fit() believes in a dish where the outlines are round, that profile rises to the rim in most directions and two cameras
   agree where the inside lies. A glossy top that reads too far does so up to its edge: it does not rise.
@@ -29,7 +29,7 @@ ALIKE_M = 0.004                # ... and is the same all round: half its points 
 MIN_PX = 40
 ROUND_M, OFF_M = 0.03, 0.015   # the table is looked at so far around a thing; a camera's depth is off by up to this
 SHIFT_PX = (0.7, 1.0)          # how far a fixed camera's, an arm picture's place is off
-LOW_M, RIM_M = 0.0015, (0.012, 0.004)     # the depth has a rim this much too low; it is looked for this far in and out
+LOW_M, RIM_M = (0.0015, 0.005), (0.012, 0.004)     # the depth has a rim this much too low, and at most (hollow.LOW_M); it is looked for this far in and out
 ALONE_M, ALONE_WAYS, ALONE_ALIKE_M = 0.015, 0.8, 0.002     # an inside that one camera alone shows: deeper than any top reads too far (13 mm)
 WALL_M, FOOT_M = (0.002, 0.012), 0.003    # a wall's thickness; a hole's bottom is the table, this near it as the depth has it
 THICK_M, TOP_SHARE = 0.010, 0.6     # what is this wide at its top, seen at this share of the height, and falls to the table is a ring
@@ -49,13 +49,13 @@ def circles(x):
 def start(P):
     """What outside() begins with, from the points P alone."""
     lo, hi, tip = np.percentile(P, [2, 98, 99.5], axis=0)
-    return np.r_[(lo[:2] + hi[:2]) / 2, max(np.mean(hi[:2] - lo[:2]) / 2, 0.01), max(tip[2] + LOW_M, 0.006), 0.9, 0.8]
+    return np.r_[(lo[:2] + hi[:2]) / 2, max(np.mean(hi[:2] - lo[:2]) / 2, 0.01), max(tip[2] + LOW_M[0], 0.006), 0.9, 0.8]
 
 
 def outside(P, sil, Tbp):
     """(x as circles() takes it, the share of each fixed outline's border on it, of the arm's outlines') by the outlines, or
-    None. P: the thing's points in its plane's frame, for the start and the height: with every camera's place free by a
-    pixel or two the outlines have that 2 to 5 mm too low."""
+    None. P: the thing's points in its plane's frame: the rim is not lower than they are, nor much higher. Two fixed outlines
+    have width and height; the arm's, whose places are known less well, are only held against that, and help where one is left."""
     pics = []
     for v, m, ign in sil:
         y, x = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
@@ -85,7 +85,7 @@ def outside(P, sil, Tbp):
         """small()'s derivative: a picture's shift moves its own rows only, so all shifts are tried at once."""
         f, k = small(x), np.arange(len(pics))
         J, own = np.zeros((len(f), len(x))), np.r_[np.repeat(k, [len(p[3]) for p in pics]), np.repeat(k, 2), -1, -1]
-        for i in (0, 1, 2, 4, 5):
+        for i in range(6):
             J[:, i] = (small(x + 1e-6 * (np.arange(len(x)) == i)) - f) / 1e-6
         for i in (0, 1):
             d = (small(x + 1e-4 * ((np.arange(len(x)) >= 6) & (np.arange(len(x)) % 2 == i))) - f) / 1e-4
@@ -93,26 +93,38 @@ def outside(P, sil, Tbp):
                 J[own == k, 6 + 2 * k + i] = d[own == k]
         return J
 
+    def solved(x, tip, top, k=0):
+        """x with every picture's shift, its rim between tip and top; k = 6: the shifts alone."""
+        n = np.full(2 * len(pics), 15.0)
+        lo, hi = np.r_[x0[:2] - 0.05, 0.005, tip, 0.2, 0.1, -n], np.r_[x0[:2] + 0.05, 0.25, top + 3e-6, 1, 1, n]
+        y = np.clip(np.r_[x[:6], 0 * n], lo + 1e-6, hi - 1e-6)
+        x = np.r_[y[:k], least_squares(lambda z: small(np.r_[y[:k], z]), y[k:], lambda z: slopes(np.r_[y[:k], z])[:, k:],
+                                       bounds=(lo[k:], hi[k:]), x_scale=np.r_[[0.01] * 4, 0.3, 0.3, n / 15][k:], max_nfev=20).x]
+        share.update({p[2]: float((np.abs(e) < ROUND_PX).mean()) for e, p in zip(each(x), pics)})
+        return x
+
     if not pics or pics[0][0]:
         return None
-    x, every, share = x0, pics, {}
-    for _ in range(3):              # then without the pictures (the arm's first) whose outlines are none of a round thing's: half of
-        n, h = np.full(2 * len(pics), 15.0), x[3]  # the thing hidden, or something else in the mask
-        lo, hi = np.r_[x0[:2] - 0.05, 0.005, 0.2, 0.1, -n], np.r_[x0[:2] + 0.05, 0.25, 1, 1, n]
-        y = np.clip(np.r_[x[:3], x[4:6], 0 * n], lo + 1e-6, hi - 1e-6)
-        y = least_squares(lambda y: small(np.insert(y, 3, h)), y, lambda y: np.delete(slopes(np.insert(y, 3, h)), 3, 1),
-                          bounds=(lo, hi), x_scale=np.r_[[0.01] * 3, 0.3, 0.3, n / 15], max_nfev=20).x
-        x = np.insert(y, 3, h)
-        share.update({p[2]: float((np.abs(e) < ROUND_PX).mean()) for e, p in zip(each(x), pics)})
+    x, every, share, arms = x0, pics, {}, [p for p in pics if p[0]]
+    pics = pics[:-len(arms)] if arms and len(pics) - len(arms) > 1 else pics
+    for _ in range(4):              # then without the pictures (the arm's first) whose outlines are none of a round thing's: half of
+        r = np.hypot(*(P[:, :2] - x[:2]).T) - x[2]           # the thing hidden, or something else in the mask
+        rim = P[(r > -RIM_M[0]) & (r < RIM_M[1]), 2]              # what lies on it or stands beside it is no rim
+        tip = np.percentile(rim, 99) if len(rim) >= MIN_PX else x0[3] - LOW_M[0]
+        two = not pics[-1][0] and len(pics) > 1                   # one alone can't tell a wide thing from a high one
+        x = solved(x, *np.maximum(tip + np.array([0, LOW_M[1]] if two else [LOW_M[0]] * 2), 0.006))
         bad = [p for p in pics if share[p[2]] < LEAST_SHARE]
         good = [p for p in pics if p not in ([q for q in bad if q[0]] or bad)]
         good = good if good and not good[0][0] else pics
-        r = np.hypot(*(P[:, :2] - x[:2]).T) - x[2]
-        rim = P[(r > -RIM_M[0]) & (r < RIM_M[1]), 2]              # what lies on it or stands beside it is no rim
-        tip = max(np.percentile(rim, 99) + LOW_M, 0.006) if len(rim) >= MIN_PX else x[3]
-        if len(good) == len(pics) and abs(tip - x[3]) < LOW_M:
+        good = good + arms if two and len(good) == 1 else good
+        if _ and len(good) == len(pics):
             break
-        pics, x = good, np.r_[x[:3], tip, x[4:]]
+        pics, x = good, x[:6]
+    if two:
+        pics = arms
+        if arms:
+            solved(x, x[3], x[3], 6)
+        x[3] += turned.behind_edge([*x[:2], x[3]], sil, Tbp)
     return x[:6], [share[p[2]] for p in every if not p[0]], [share[p[2]] for p in pics if p[0]]
 
 

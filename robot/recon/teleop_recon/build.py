@@ -2541,6 +2541,7 @@ class Build:
             mesh, text = got
         elif not take:
             return
+        mesh = turned.with_edge(mesh, sil, Tbp)
         r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
                  why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
         self.log(f"[object_{s.id}] {r['describe']}")

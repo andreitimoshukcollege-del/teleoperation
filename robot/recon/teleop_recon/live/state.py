@@ -656,7 +656,8 @@ class States:
         if q is not None:
             V = self.scene.parts[i].V
             off = min(1e3 * np.linalg.norm(V @ (q.T - T)[:3, :3].T + (q.T - T)[:3, 3], axis=1).max() for T in (was.T, *was.others))
-            same = off < max(1e3 * SHIFT_M, SHIFT_SIGMAS * max(q.error_mm, was.error_mm))
+            # what was lower or higher at the first look was in a hand then, and may be still, however unsure its turn
+            same = off < max(1e3 * SHIFT_M, SHIFT_SIGMAS * max(q.error_mm, was.error_mm)) and abs(self._low(i, q.T) - self._low(i, was.T)) < 2 * SHIFT_M
             tries = self.tries[k][0] + (not same), self.t if not same else -np.inf
             self._stand(cams, k, self._both(was, q) if same else q)
             self.tries[k], self.doubt[k] = tries, None if same else asked
@@ -666,6 +667,10 @@ class States:
         self.changes[k] += 1
         self.lost[k].missed = self.lost[k].missed[1], asked
         return False
+
+    def _low(self, i, T):
+        """The height of thing i's lowest point at T."""
+        return float((self.scene.parts[i].V @ T[2, :3]).min() + T[2, 3])
 
     @staticmethod
     def _both(a, b):
@@ -698,7 +703,7 @@ class States:
     def _in_the_air(self, cams, i, T):
         """At T thing i hangs over the table: lowered onto it, it would be looked through. One that stands on something, known or not, would
         be hidden in that."""
-        up = (self.scene.parts[i].V @ T[2, :3]).min() + T[2, 3] - self.top if self.top is not None else 0
+        up = self._low(i, T) - self.top if self.top is not None else 0
         if up <= FITS_M:
             return False
         down = T.copy()

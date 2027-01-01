@@ -691,6 +691,15 @@ def test_a_second_look_that_finds_the_thing_in_the_air_says_nothing_of_another_p
     assert s == "moved" and not says
 
 
+def test_a_second_look_at_a_thing_on_its_way_down_is_not_its_place():
+    at = shift(-0.10, -0.15)
+    w, says = World(), [Place(raised(at, z), 21.0, 7.0) for z in (0.040, 0.015, 0, 0)]     # the looks don't know its turn
+    w.states.place = lambda i, *a, **k: says.pop(0) if i == 1 and says else None
+    w.step()
+    w.put(BOX, at)
+    assert w.step(n=25)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, at)
+
+
 def forced(w, at, T):
     """The box stands at ``at``, and the live scan has it at T, where no camera ever measured it."""
     w.step()

@@ -772,3 +772,49 @@ def test_looks_in_vain_at_a_place_that_is_measured_still_end_it(thing, drawn):
     w.step()
     w.put(thing, drawn)
     assert [w.step()[thing] for _ in range(25)][-1] == "gone"
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_a_moved_thing_is_found_however_slowly_the_pictures_come(every):
+    w = oracle(World())
+    w.every = every
+    w.step()
+    w.put(BOX, shift(-0.10, -0.15))
+    said = [w.step()[BOX] for _ in range(8)]
+    assert "gone" not in said and said[-1] == "moved" and np.allclose(w.things[BOX].place.T, shift(-0.10, -0.15)), said
+    w.put(CAN, shift(0.02, -0.015))                             # a small step: its old place isn't seen empty
+    said = [w.step()[CAN] for _ in range(8)]
+    assert "gone" not in said and said[-1] == "moved", said
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0, 5.0])
+def test_a_thing_that_one_look_placed_is_not_gone_when_the_pictures_get_slow(every):
+    """The search is as the real one: it finds nothing where no reading is the last picture's."""
+    w, at = World(), shift(-0.10, -0.15)
+    know = oracle(w).states.place
+    w.states.place = lambda i, views, *a, **k: know(i, views, *a, **k) if sum((v.depth > 0).sum() for v in views) > 1000 else None
+    placed_once(w, at)
+    w.every = every
+    said = [w.step()[BOX] for _ in range(12)]
+    assert "gone" not in said and said[-1] == ("moved" if every < state.OLDEST_S else "unsure"), said
+
+
+def test_a_thing_taken_away_is_gone_in_the_end_with_slow_pictures_and_unsure_with_too_slow_ones():
+    for every, end in (1.5, "gone"), (3.0, "gone"), (5.0, "unsure"):
+        w = oracle(World())
+        w.every = every
+        w.step(n=2)
+        w.take(BOX)
+        said = [w.step()[BOX] for _ in range(12)]
+        assert said[2:] == [end] * 10 and w.things[CAN].state == "there", (every, said)
+    w.every = 0.2
+    assert w.step(n=2)[BOX] == "gone"
+
+
+def test_what_was_gone_stays_gone_through_a_long_gap():
+    w = oracle(World())
+    w.step()
+    w.take(BOX)
+    assert w.step(n=2)[BOX] == "gone"
+    w.every = 6.0
+    assert {w.step()[BOX] for _ in range(4)} == {"gone"}

@@ -20,6 +20,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, QhullError, cKDTree        # report.convex's too: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing, unsure
+from .state import pause
 from .view import table_top
 
 CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
@@ -47,7 +48,8 @@ LEFT = 0.6                  # ... and so much: nothing of it is there
 BACK = 0.15                 # ... and so little again: it never left
 PUSHED_M = 0.008            # its middle this far from where it was, and as much of it seen as before: it was pushed a little
 SAME_SEEN = 0.15            # ... as much as before: to this share
-GRACE_S = 1.5               # looked for so long after the last moment something could be it: PAIRS at 5 a second and STAND_S, twice over
+GRACE_S = 1.5               # looked for so long after the last moment something could be it: PAIRS at 5 a second and STAND_S, twice over;
+                            # with slow pictures state.pause
 END_S = 12.0                # ... and never longer than this: the slowest in the recorded runs took 7.8 s to be let go and to stand again
 PART, WHOLE = 0.3, 2.5      # a group of this share of its area, up to so many times it, could be it or a part of it, in a gripper too
 NEAR_M = 0.12               # it is pushed no further than this while the robot hides it from every camera
@@ -60,7 +62,7 @@ TURNS, APART = 36, np.radians(20)               # turns tried about the vertical
 TOLD = 7                    # other poses told at most: a reader holds eight
 ERROR_MM, ERROR_DEG = 2.0, 2.0                  # one sigma of a new thing's move: two looks at a thing that rests, through its hulls
 GAP_M, FEW = 0.030, 0.02    # what lies over a gap of this height and is so small a share of a group is no part of the thing
-MISSED_S = 1.0              # a group not seen so long starts again
+MISSED_S = 1.0              # a group not seen so long starts again; with slow pictures state.pause
 COVER_PX, COVER_M = 4, 0.02  # a point so far behind the nearest thing in its square of the colour picture is not what that picture shows there
 LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
 
@@ -295,6 +297,7 @@ class _Track:
     colours: np.ndarray = None                  # of points, red first; None: there was no colour picture
     light: float = 0                            # _light of the picture they came from: a camera that has just started, or a lamp, changes it
     pairs: int = 1
+    middles: dict = field(default_factory=dict)  # {cameras: the middle of what they last saw of it}: slow ones see it in turn, each another side
     id: int = 0
     out: dict = None
     may: set = field(default_factory=set)       # the missing known things it could be, by their place in the scene
@@ -314,7 +317,8 @@ class New:
 
     def __init__(self, scene):
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
-        self.scene, self.tracks, self.count = scene, [], 0
+        self.scene, self.tracks, self.count, self.cams = scene, [], 0, {}
+        self.slow = 0.0                         # state.pause of these cameras
         self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
         self.loose = []                         # what hangs together in the last pictures, groups or not: (cells, area)
         self.ok = len(V) > 0
@@ -336,6 +340,8 @@ class New:
         standing: ``States.seen_standing``: of these only what is right beside them may be a part, where they made a step."""
         if not self.ok:
             return [], False
+        self.cams.update({c.v.cam: c for c in cams})
+        self.slow = pause(self.cams.values(), t)
         px = self._pixels(cams, unexplained)
         groups, person = self._groups(px) if px is not None else ([], np.zeros(self.shape, bool))
         self._taken(cams, unexplained, t, once)
@@ -358,7 +364,7 @@ class New:
             if not any(self._rim(g["points"], i) for i in moved):
                 self._follow(g, recent, t, sought)
         self._look_for(cams, t, bool(person.any()))
-        self.tracks = [k for k in self.tracks if k.id or t - k.last < MISSED_S]
+        self.tracks = [k for k in self.tracks if k.id or t - k.last < max(MISSED_S, self.slow)]
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
             if k.id and k.out is None and not touched(k):
@@ -534,7 +540,7 @@ class New:
                     k.lost = k.maybe = t        # no one reads a report with a person in it as the table's
                 elif not k.gone or self._could_be(k) or self._hidden(k, cams):
                     k.maybe = t
-                if t - k.maybe >= GRACE_S or t - k.lost >= END_S:
+                if t - k.maybe >= max(GRACE_S, self.slow) or t - k.lost >= END_S:
                     continue
             rest.append(k)
         self.tracks = rest
@@ -573,7 +579,7 @@ class New:
             return False
         least = min(m.off for m, _ in fits)
         m, x = min((f for f in fits if f[0].off < least + 2 * ALIKE_M), key=lambda f: np.linalg.norm(f[1].middle - k.middle))    # alike: the nearer one
-        for name in ("cells", "points", "area", "rest", "since", "last", "middle", "pixels", "colours", "light"):
+        for name in ("cells", "points", "area", "rest", "since", "last", "middle", "middles", "pixels", "colours", "light"):
             setattr(x, name, getattr(k, name))
         x.move, x.lost, x.out, x.empty, x.off = m, None, None, 0, 0
         self.tracks = [y for y in self.tracks if y is not k]
@@ -590,13 +596,14 @@ class New:
             k.light = g["light"]
 
     def _follow(self, g, missing, t, sought):
-        n = g["cells"].sum()
+        n, by = g["cells"].sum(), frozenset(g["pixels"])
         mine = [k for k in self.tracks if k.lost is None and (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
         if any(k.id for k in mine):
             k = max((k for k in mine if k.id), key=lambda k: (k.cells & g["cells"]).sum())
             k.last, had = t, k.points
             alone = sum(1 for k in mine if k.id) == 1
-            aside = alone and abs(g["area"] / k.area - 1) < SAME_SEEN and np.linalg.norm(k.middle - g["middle"]) > PUSHED_M
+            was = k.middles.setdefault(by, g["middle"]) if self.slow else k.middle
+            aside = alone and abs(g["area"] / k.area - 1) < SAME_SEEN and np.linalg.norm(was - g["middle"]) > PUSHED_M
             k.off = k.off + 1 if aside else 0
             if k.off >= 2:
                 self._lose(k, t)
@@ -606,15 +613,17 @@ class New:
                 m = k.home and _fit(*k.home, g["points"], g["rest"], k.move.T)
                 if not k.home or m:
                     k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
-                    k.middle, k.move = g["middle"], m
+                    k.middle, k.middles, k.move = g["middle"], {by: g["middle"]}, m
             self._paint(k, g, had)
             return
         k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
-        if k is None or np.linalg.norm(k.middle - g["middle"]) > STEP_M:
+        was = k and (k.middles.get(by) if self.slow else k.middle)
+        if k is None or was is not None and np.linalg.norm(was - g["middle"]) > STEP_M:
             self.tracks = [x for x in self.tracks if x is not k]
-            self.tracks.append(_Track(since=t, last=t, **dict(g, colours=g["colours"]())))
+            self.tracks.append(_Track(since=t, last=t, middles={by: g["middle"]}, **dict(g, colours=g["colours"]())))
             return
-        k.pairs, k.last, k.middle, had = k.pairs + 1, t, g["middle"], k.points
+        k.pairs, k.last, k.middle, had = k.pairs + (was is not None), t, g["middle"], k.points
+        k.middles[by] = g["middle"]
         if g["area"] > k.area:
             k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
         self._paint(k, g, had)

@@ -662,3 +662,57 @@ def test_an_outline_that_was_much_too_large_is_replaced():
     w.take("crumb")
     x, = w.see(4)[-1]
     assert x["new_id"] == 1 and height(x) < 0.10
+
+
+def slow(every, turns=False):
+    """A bench whose pictures come so far apart; turns: from one camera at a time."""
+    w = Bench()
+    w.every = every
+    w.step(n=2)
+    return w, lambda n: [x for k in range(n) for x in (setattr(w, "eyes", [list(EYES)[k % 2]] if turns else list(EYES)), *w.see())[1:]]
+
+
+@pytest.mark.parametrize("every, turns", [(1.5, False), (3.0, False), (1.5, True)])
+def test_a_new_thing_comes_once_however_slowly_the_pictures_come(every, turns):
+    w, see = slow(every, turns)
+    assert not any(see(4))
+    w.add("mug", synth.box(MUG, SIZE))
+    r = see(20)
+    first = next(i for i, x in enumerate(r) if x)
+    assert first <= (10 if turns else 5) and ids(r[first:]) == [[1]] * (20 - first)
+    assert not any("state" in x for v in r for x in v) and abs(height(r[-1][0]) - SIZE[2]) < 0.008
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_one_picture_without_it_doesnt_start_a_new_thing_again(every):
+    w, see = slow(every)
+    w.add("mug", synth.box(MUG, SIZE))
+    hide = lambda c, d: np.ones_like(d, bool)
+    see(3)
+    w.see(miss=[hide])
+    seen_before = [k.since for k in w.finder.tracks]
+    assert seen_before and ids(see(6))[-1] == [1] and w.finder.tracks[0].since == seen_before[0]
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_a_new_thing_that_is_pushed_keeps_its_number_with_slow_pictures(every):
+    w, see = slow(every)
+    w.add("mug", synth.box(MUG, SIZE))
+    assert ids(see(8))[-1] == [1]
+    w.put("mug", shift(0.0, -0.06))
+    see(2)
+    w.see(miss=[lambda c, d: np.ones_like(d, bool)])            # one picture shows nothing of it
+    r = see(8)
+    assert ids(r) == [[1]] * 8 and "state" not in r[-1][0]
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5, 3.0])
+def test_what_holds_still_for_less_than_two_pictures_is_nothing_that_stands(every):
+    """A hand or the gripper, here as large as the missing box: neither that nor anything new."""
+    w, see = slow(every)
+    w.add("hand", synth.box(MUG, (0.10, 0.07, 0.06)))
+    w.take(BOX)
+    for k in range(12):
+        w.put("hand", shift(-0.03 * (k % 4), -0.02 * (k % 3)))
+        assert see(1) == [[]] and w.things[BOX].state != "moved" and not w.finder.tracks
+    assert not w.states.placed_once()

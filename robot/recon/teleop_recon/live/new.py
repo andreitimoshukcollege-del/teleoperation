@@ -20,6 +20,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, QhullError, cKDTree        # report.convex's too: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing, unsure
+from .view import table_top
 
 CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
 MARGIN_M = 0.15             # the map goes this far beyond the table
@@ -304,7 +305,7 @@ class New:
         self.ok = len(V) > 0
         if not self.ok:
             return
-        self.top = self._top(scene)
+        self.top = table_top(scene)
         self.lo = V[:, :2].min(0) - MARGIN_M
         self.shape = tuple(np.ceil((V[:, :2].max(0) + MARGIN_M - self.lo) / CELL_M).astype(int))
         table = np.zeros(self.shape, np.uint8)
@@ -313,23 +314,6 @@ class New:
         self.table = table > 0
         r = round(OUTSIDE_M / CELL_M)
         self.outside = cv2.dilate(table, np.ones((2 * r + 1,) * 2, np.uint8)) == 0
-
-    @staticmethod
-    def _top(scene):
-        """The height most of the table's upward surface has."""
-        z, a = [], []
-        for p in scene.parts:
-            if p.kind == "support":
-                t = p.V[p.F]
-                n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-                up = np.abs(n[:, 2]) > 0.9 * np.linalg.norm(n, axis=1)
-                z.append(t[up].mean(1)[:, 2])
-                a.append(np.abs(n[up, 2]))
-        z, a = np.concatenate(z), np.concatenate(a)
-        h, e = np.histogram(z, np.arange(z.min() - 0.005, z.max() + 0.01, 0.005), weights=a)
-        k = h.argmax()
-        m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
-        return float(np.average(z[m], weights=a[m]))
 
     def step(self, cams, unexplained, things, t, sought=frozenset(), once=()):
         """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits;

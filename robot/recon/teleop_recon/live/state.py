@@ -17,7 +17,7 @@ import numpy as np
 
 from ..watch_detect import WatchConfig, dissimilarity
 from .report import GONE, HIDDEN, MOVED, THERE, UNSURE, Thing
-from .view import COLUMN_M, Scene, View
+from .view import COLUMN_M, Scene, View, table_top
 
 SAME, THROUGH, FRONT = 1, 2, 3
 FITS_M = 0.025              # the old depth this near the drawn thing is of the thing
@@ -309,6 +309,7 @@ class _Lost:
     sim: Optional[np.ndarray] = None            # where the simulation had it when it last went CARRIED_M
     went: float = -np.inf                       # ... and when that was
     astray: bool = False                        # the simulation has had it elsewhere than where it left
+    carried: float = -np.inf                    # when the search last found it in the air
 
 
 class States:
@@ -318,7 +319,7 @@ class States:
 
     def __init__(self, scene: Scene, place=None, beside=None):
         self.scene, self.place, self.beside, self.cams, self.unexplained = scene, place, beside, {}, {}
-        n = len(scene.objects)
+        n, self.top = len(scene.objects), table_top(scene)
         self.at = [THERE] * n                                   # what its place is: THERE, MOVED or GONE
         self.found = [None] * n
         self.said = [UNSURE] * n
@@ -393,7 +394,7 @@ class States:
         if self.beside is None or self.beside.dead:
             return held
         return held | {self.scene.objects[k] for k, at in enumerate(self.at)
-                if (at == GONE or k in self.stepped) and not self.tries[k][0] or self.hint[k][2] is not None or self._once(k)}
+                if (at == GONE or k in self.stepped) and not self.tries[k][0] and self.lost[k].carried == -np.inf or self.hint[k][2] is not None or self._once(k)}
 
     def known(self, things):
         """step's things for the search for new ones: what is held back from being gone is gone."""
@@ -525,7 +526,7 @@ class States:
         still = [replace(c.v, depth=np.where(c.steady, c.depth, 0).astype(np.float32)) for c in cams]
         search = self.place is not None or self.beside is not None
         answer = self.beside.answer() if self.beside is not None else None
-        turn = lambda k: (self.hint[k][2] is None and not self._once(k), self.tries[k][1], size(k)) if self.beside is not None else size(k)
+        turn = lambda k: (self.hint[k][2] is None and not self._once(k), max(self.tries[k][1], self.lost[k].carried), size(k)) if self.beside is not None else size(k)
         for k in sorted(range(len(verdict)), key=turn):
             i, p = objects[k], scene.parts[objects[k]]
             gone, once = self.at[k] == GONE, self._once(k)
@@ -558,6 +559,11 @@ class States:
                         self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)
                     continue
                 q = self.place(i, still, scene, start=start)
+            if q is not None and self._in_the_air(cams, i, q.T):
+                if not once:                                    # somebody carries it: no place, and no search in vain
+                    self.lost[k].carried = self.t
+                    continue
+                q = None
             if once:                                            # the second look at a place that one look found
                 if self._again(cams, k, q, asked):
                     placed.add(k)
@@ -651,14 +657,30 @@ class States:
         return replace(a, others=tuple(ends[1:]))
 
     @staticmethod
-    def _stands(cams, i, T):
-        """Not looked through where thing i would stand."""
+    def _through(cams, i, T):
+        """Where thing i would stand at T: how many pixels are measured there or behind it, and how many behind it."""
         n = through = 0
         for c in cams:
             d = c.scene.render(c.T, c.K, c.w, c.h, only=(i,), poses={i: T})[0]
             m = (d > 0) & (c.depth > d - FITS_M) & ~c.robot
             n, through = n + m.sum(), through + (m & (c.depth > d + FITS_M)).sum()
+        return n, through
+
+    def _stands(self, cams, i, T):
+        """Not looked through where thing i would stand."""
+        n, through = self._through(cams, i, T)
         return through <= 0.5 * n
+
+    def _in_the_air(self, cams, i, T):
+        """At T thing i hangs over the table: lowered onto it, it would be looked through. One that stands on something, known or not, would
+        be hidden in that."""
+        up = (self.scene.parts[i].V @ T[2, :3]).min() + T[2, 3] - self.top if self.top is not None else 0
+        if up <= FITS_M:
+            return False
+        down = T.copy()
+        down[2, 3] -= up
+        n, through = self._through(cams, i, down)
+        return n >= FLAT_PX and through > 0.5 * n
 
     def _free(self, i, q, gone):
         """One place for a thing and one thing in a place: q isn't inside another thing, and near the thing's old place unless that is empty."""

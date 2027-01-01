@@ -132,3 +132,22 @@ class Scene:
         c, n = (V.min(0) + V.max(0)) / 2, int(np.linalg.norm(np.ptp(V, axis=0)) / COLUMN_M) + 4
         (a, b), (p, q) = self.columns(i, T, c, n), self.columns(j, U, c, n)
         return float(np.nansum(np.clip(np.minimum(b, q) - np.maximum(a, p), 0, None)) / max(np.nansum(b - a), 1e-9))
+
+
+def table_top(scene):
+    """The height most of the table's upward surface has; None: the scan has no table."""
+    z, a = [], []
+    for p in scene.parts:
+        if p.kind == "support":
+            t = p.V[p.F]
+            n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+            up = np.abs(n[:, 2]) > 0.9 * np.linalg.norm(n, axis=1)
+            z.append(t[up].mean(1)[:, 2])
+            a.append(np.abs(n[up, 2]))
+    if not sum(map(len, z)):
+        return None
+    z, a = np.concatenate(z), np.concatenate(a)
+    h, e = np.histogram(z, np.arange(z.min() - 0.005, z.max() + 0.01, 0.005), weights=a)
+    k = h.argmax()
+    m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
+    return float(np.average(z[m], weights=a[m]))

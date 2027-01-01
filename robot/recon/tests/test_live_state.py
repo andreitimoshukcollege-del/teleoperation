@@ -650,3 +650,41 @@ def test_a_find_is_right_in_an_added_thing_that_came_later_on_top_of_one_and_aga
     if late:
         w.added = [seen(at, size, w.states.lost[w.states.scene.objects.index(w.states.scene.index(BOX))].stood - 0.5)]
     assert w.step(n=12)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, T)
+
+
+def raised(T, z):
+    T = T.copy()
+    T[2, 3] += z
+    return T
+
+
+def test_a_thing_held_still_in_the_air_is_placed_only_where_it_is_set_down():
+    w, at = oracle(World()), shift(-0.10, -0.15)
+    w.step()
+    w.put(BOX, raised(at, 0.08))
+    said = [w.step()[BOX] for _ in range(8)]
+    assert len(w.asked) >= 2 and "moved" not in said and w.states.found[0] is None and w.states.tries[0][0] == 0 and w.states.sought() <= {1}
+    w.put(BOX, at)
+    said += [w.step()[BOX] for _ in range(5)]
+    assert "gone" not in said and said[-1] == "moved" and np.allclose(w.things[BOX].place.T, at)
+
+
+def test_a_thing_held_in_the_air_for_good_is_gone_after_a_while_and_holds_nothing_back():
+    w = oracle(World())
+    w.step()
+    w.put(BOX, raised(shift(-0.10, -0.15), 0.08))
+    said = [w.step()[BOX] for _ in range(50)]
+    assert said[-1] == "gone" and "moved" not in said and not w.states.sought()
+
+
+def test_a_second_look_that_finds_the_thing_in_the_air_says_nothing_of_another_place():
+    at = shift(-0.10, -0.15)
+    up = raised(shift(0.15, -0.15), 0.10)                       # something else hangs there
+    w = looks(World(), Place(at, 1.0, 0.5), Place(up, 1.0, 0.5), Place(at, 1.0, 0.5))
+    w.step()
+    w.put(BOX, at)
+    w.truth.parts.append(part("held", synth.box((0.45, -0.07, synth.TABLE_Z + 0.10), (0.10, 0.07, 0.06))))
+    for _ in range(10):
+        s = w.step()[BOX]
+        assert w.states.found[0] is None or np.allclose(w.states.found[0].T, at)
+    assert s == "moved" and len(w.asked) == 3

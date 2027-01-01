@@ -398,6 +398,10 @@ for up to 14 s, and one of them for good. Now:
 - **Why the two rules about new things:** three runs without them lost 1 of 15 moved things, for good. One look had found a missing
   block in a new thing of about its size, and the new thing left the list. With that false find forced on the recorded pictures of two
   runs, the new thing now stays in the list.
+- **A thing that is found in the air has no place** (2026-12-31). A place more than 25 mm over the table counts only if the thing stands
+  on something: lowered onto the table it would be hidden in that. If the cameras see through it there, somebody is carrying it, so it
+  is searched again and doesn't count as searched in vain. Reason: a block in the gripper was placed in the air, and was `unsure` from
+  the moment it was set down.
 - **Still open.** The first two were seen once each in the three runs, and the code before this change does the same on the same
   pictures:
   - A known thing that the search finds 6 to 10 mm beside its true place can stay `unsure` for a minute. Anything new could be that

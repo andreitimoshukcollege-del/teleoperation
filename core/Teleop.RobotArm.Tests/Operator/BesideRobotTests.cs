@@ -334,6 +334,135 @@ namespace Teleop.RobotArm.Tests.Operator
             }
         }
 
+        // The robot is held by a real thing, or stands still for another reason, while the copy turned away.
+        [Fact]
+        public void ARealArmThatStandsFarFromTheCopysIsSaid()
+        {
+            World w = Together();
+            w.Copy.BaseYaw -= 90 * Degree;
+            w.Run(1.9);
+            w.Is(BesideStage.Together, null);
+            Assert.False(w.Beside.RealArmElsewhere);
+            w.Run(0.2);
+            for (int i = 0; i < 30; i++)
+            {
+                w.Is(BesideStage.Together, BesideRobot.RealElsewhereText); // as before: both commanded, the copy drawn
+                Assert.True(w.Beside.RealArmElsewhere);
+                Assert.True(w.Beside.DrawFaintRobot);
+                w.Run(1);
+            }
+
+            w.Table.Person = true;
+            w.Run(0.1);
+            w.Is(BesideStage.Together, BesideRobot.RealElsewherePersonText);
+            w.Table.Person = false;
+            w.Copy.BaseYaw = w.Robot.BaseYaw + 9 * Degree;
+            w.Run(0.1);
+            w.Is(BesideStage.Together, null);
+            Assert.False(w.Beside.RealArmElsewhere);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(4)]
+        public void EachJointCounts_AndOneThatMovesAgainClearsIt(int joint)
+        {
+            World w = Together();
+            Turn(ref w.Copy, joint, 40 * Degree);
+            w.Run(2.2);
+            w.Is(BesideStage.Together, BesideRobot.RealElsewhereText);
+            Turn(ref w.Robot, joint, 2 * Degree);
+            w.Run(0.1);
+            w.Is(BesideStage.Together, null);
+            w.Run(2.2);
+            w.Is(BesideStage.Together, BesideRobot.RealElsewhereText); // it stopped again, still far
+        }
+
+        private static void Turn(ref BesideHost host, int joint, float by)
+        {
+            switch (joint)
+            {
+                case 0: host.BaseYaw += by; break;
+                case 1: host.Proximal += by; break;
+                case 2: host.Distal += by; break;
+                case 3: host.WristPitch += by; break;
+                default: host.WristRoll += by; break;
+            }
+        }
+
+        // The robot hears each command later than the copy and its reports take time: that is no arm that stands elsewhere.
+        [Theory]
+        [InlineData(0.5)]
+        [InlineData(1)]
+        [InlineData(3.8)]
+        public void ALongMoveWithTheRobotSixTenthsBehindSaysNothing(double radiansPerSecond)
+        {
+            World w = Together();
+            float start = w.Robot.BaseYaw;
+            double from = w.Now, far = 120 * Math.PI / 180;
+            float At(double t) => start - (float)Math.Min(far, Math.Max(0, t) * radiansPerSecond);
+            while (w.Now - from < far / radiansPerSecond + 5)
+            {
+                w.Copy.BaseYaw = At(w.Now - from);
+                w.Robot.BaseYaw = At(w.Now - from - 0.6);
+                w.Step();
+                w.Is(BesideStage.Together, null);
+            }
+        }
+
+        [Fact]
+        public void ANumberThatIsNoneIsNotNear()
+        {
+            World w = Together();
+            w.Copy.Distal = float.NaN;
+            w.Run(2.2);
+            w.Is(BesideStage.Together, BesideRobot.RealElsewhereText);
+            w.Copy.Distal = w.Robot.Distal;
+            w.Run(0.1);
+            w.Is(BesideStage.Together, null);
+            w.Robot.Distal = float.NaN;
+            w.Run(2.2);
+            w.Is(BesideStage.Together, BesideRobot.RealElsewhereText);
+        }
+
+        [Fact]
+        public void ARealArmThatIsNotMeasuredIsSaid()
+        {
+            World w = Together();
+            w.Robot.ArmMeasured = false;
+            w.Run(0.1);
+            w.Is(BesideStage.Together, BesideRobot.NotShownText);
+            Assert.False(w.Beside.DrawFaintRobot);
+            Assert.False(w.Beside.RealArmElsewhere);
+            w.Table.Person = true;
+            w.Run(0.1);
+            w.Is(BesideStage.Together, BesideRobot.NotShownPersonText);
+            w.Table.Person = false;
+            w.Robot.ArmMeasured = true;
+            w.Run(0.1);
+            w.Is(BesideStage.Together, null);
+        }
+
+        [Fact]
+        public void AfterTogetherEndedTheTwoSecondsBeginAgain()
+        {
+            World w = Together();
+            w.Copy.BaseYaw += 40 * Degree;
+            w.Run(2.2);
+            w.CopyJoints = false;
+            w.Until(BesideStage.Lost);
+            Assert.False(w.Beside.RealArmElsewhere);
+            w.CopyJoints = true;
+            w.Copy.BaseYaw = w.Robot.BaseYaw;
+            w.Until(BesideStage.Together);
+            w.Copy.BaseYaw += 40 * Degree;
+            w.Run(1.9);
+            w.Is(BesideStage.Together, null);
+        }
+
         [Fact]
         public void AFrameAllocatesNothingInAnyStage()
         {
@@ -349,6 +478,9 @@ namespace Teleop.RobotArm.Tests.Operator
 
             Case(_ => { });
             Case(w => w.Table.Person = true);
+            Case(w => w.Copy.BaseYaw += 90 * Degree);
+            Case(w => { w.Copy.BaseYaw += 90 * Degree; w.Table.Person = true; });
+            Case(w => w.Robot.ArmMeasured = false);
             Case(w => w.CopyJoints = false);
             Case(w => w.Copy.MayCommand = false);
             Case(w => { w.Robot.ArmPower = OperatorArmState.Relaxed; w.Robot.ArmPowerReasonText = "too hot"; });

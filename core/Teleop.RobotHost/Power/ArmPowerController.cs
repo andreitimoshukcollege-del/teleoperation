@@ -177,7 +177,7 @@ namespace Teleop.RobotHost.Power
         /// An operator message: a heartbeat (<see cref="ArmPowerRequest.None"/>) or a relax or hold
         /// request. Answered with a status, always.
         /// </summary>
-        public void OnRequest(ArmPowerRequest request, uint sequence, long operatorTicks, long now)
+        public void OnRequest(ArmPowerRequest request, uint sequence, long operatorTicks, long now, string? sender = null)
         {
             _echoSequence = sequence;
             _echoOperatorTicks = operatorTicks;

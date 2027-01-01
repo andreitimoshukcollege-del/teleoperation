@@ -184,6 +184,9 @@ namespace Teleop.RobotArm.Power
         /// <summary>A relax or hold request is out and not answered yet.</summary>
         public bool RequestPending => RequestsAllowed && (_relaxWanted || _holdWanted);
 
+        /// <summary>A request is out and not answered for longer than this many seconds.</summary>
+        public bool UnansweredFor(double seconds, long now) => false;
+
         /// <summary>Seconds since the latest status; infinity before the first.</summary>
         public float SecondsSinceStatus(long now) => _haveStatus ? (now - _lastStatusTicks) / (float)_tps : float.PositiveInfinity;
 

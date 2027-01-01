@@ -131,6 +131,16 @@ namespace Teleop.RobotArm.Tests.World
         }
 
         [Fact]
+        public void TheLabel_BesideTheRobot_DoesNotSayThatItIsOnlyASimulation()
+        {
+            const string Refused = EditRefusalNotice.ArmInTheWay;
+            Assert.Equal("REAL ROBOT + SIMULATION", ScanWorldPoses.LabelText(ScanWorldMode.Running, "", besideRobot: true));
+            Assert.Equal(Refused, ScanWorldPoses.LabelText(ScanWorldMode.Running, Refused, besideRobot: true));
+            Assert.Equal("SIMULATION STOPPED", ScanWorldPoses.LabelText(ScanWorldMode.Stopped, Refused, besideRobot: true));
+            Assert.Equal("", ScanWorldPoses.LabelText(ScanWorldMode.None, "", besideRobot: true));
+        }
+
+        [Fact]
         public void AFrame_AllocatesNothing()
         {
             EditRefusalNotice n = InWorld();

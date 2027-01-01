@@ -102,7 +102,7 @@ namespace Teleop.RobotArm.World
         private static readonly double MovedHalfSine = Math.Sin(MovedDegrees * Math.PI / 360.0);
 
         /// <summary>What the app's label says: that the simulation has stopped before anything else, then why it refused something (<see cref="EditRefusalNotice"/>).</summary>
-        public static string LabelText(ScanWorldMode mode, string refusal) =>
+        public static string LabelText(ScanWorldMode mode, string refusal, bool besideRobot = false) =>
             mode == ScanWorldMode.Stopped ? "SIMULATION STOPPED" : mode != ScanWorldMode.Running ? "" : refusal.Length > 0 ? refusal : "SIMULATION";
 
         /// <summary>The scan file's names of its table: inside the workspace box, and past it (docs/recon-scan-format.md). Never a thing.</summary>

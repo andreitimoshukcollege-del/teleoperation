@@ -99,6 +99,10 @@ namespace Teleop.RobotArm.Operator
         public const string ArmElsewhereText = "SIMULATION NOT BESIDE THE ROBOT YET: ITS ARM IS NOT WHERE THE ROBOT'S IS";
         public const string LostText = "SIMULATION LOST: THE TABLE IS AS IT WAS LAST SEEN";
         public const string PersonText = "SOMEBODY IS AT THE TABLE: NOTHING IS PUT RIGHT NOW";
+        public const string RealElsewhereText = "THE REAL ARM IS ELSEWHERE: LOOK AT THE FAINT ARM";
+        public const string NotShownText = "THE REAL ARM IS NOT SHOWN: NO MEASUREMENT";
+        public const string RealElsewherePersonText = RealElsewhereText + ". SOMEBODY IS AT THE TABLE";
+        public const string NotShownPersonText = NotShownText + ". SOMEBODY IS AT THE TABLE";
         public const string RobotOffText = "ROBOT OFF";
         public const string RobotParkingText = "ROBOT PARKING";
         public const string RobotSilentText = "ROBOT NOT ANSWERING";
@@ -136,6 +140,9 @@ namespace Teleop.RobotArm.Operator
 
         /// <summary>The robot's newest reported pose is drawn faintly beside the copy's.</summary>
         public bool DrawFaintRobot { get; private set; }
+
+        /// <summary>The robot's arm stands still far from the copy's: <see cref="RealElsewhereText"/> is said.</summary>
+        public bool RealArmElsewhere { get; private set; }
 
         /// <summary>What to say, null when there is nothing.</summary>
         public string? Text { get; private set; }

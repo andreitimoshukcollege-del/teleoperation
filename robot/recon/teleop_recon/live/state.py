@@ -361,7 +361,7 @@ class States:
         self.changes = [0] * n                                  # how often its place became another
         self.lost = [_Lost() for _ in range(n)]
         self.held = set()                                       # those said "unsure" that are gone but for what may be them elsewhere
-        self.open = set()                                       # ... and those with something new where the simulation has them: nobody looks for them
+        self.open = set()                                       # ... and those with something new where the simulation has them
         self.seen_standing = frozenset()                        # those said "unsure" that the cameras see in their place
         self.new = 0.0                                          # m2 that nothing explains, in the last pictures
         self.stepped = set()                                    # those that don't stand quite where they stood, in the last pictures

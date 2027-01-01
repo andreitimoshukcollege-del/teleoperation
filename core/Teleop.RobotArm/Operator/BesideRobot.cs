@@ -74,6 +74,8 @@ namespace Teleop.RobotArm.Operator
     /// for <see cref="AgainHoldSeconds"/>.</item>
     /// <item>It ends when the copy's joint or world frames are missing for <see cref="CopyMissingSeconds"/>, when the copy's host takes
     /// no commands any more, or when the robot's state wins. Joints that differ don't end it: the copy hears each command sooner.</item>
+    /// <item>Together, it says when the robot's arm stands still far from the copy's, or isn't measured and so not drawn. That changes
+    /// words only: both are commanded and the copy is drawn as before.</item>
     /// <item>The operator's own pause is no fault of the robot: both arms hold still, so the two stay together.</item>
     /// </list>
     /// Nothing here goes to the robot, and the answer never changes what the robot is sent. No clock, no I/O; a frame allocates nothing (a
@@ -92,6 +94,12 @@ namespace Teleop.RobotArm.Operator
 
         /// <summary>After this long without a joint frame the robot doesn't answer.</summary>
         public const double RobotMissingSeconds = 1;
+
+        /// <summary>A joint of the robot's this far from the copy's that stays within <see cref="StillDegrees"/> for <see cref="ElsewhereSeconds"/> stands elsewhere; one that only follows late moves.</summary>
+        public const double FarDegrees = 10;
+
+        public const double StillDegrees = 1;
+        public const double ElsewhereSeconds = 2;
 
         public const string NoConnectionText = "SIMULATION NOT BESIDE THE ROBOT YET: NO CONNECTION";
         public const string NoTableText = "SIMULATION NOT BESIDE THE ROBOT YET: NO SCANNED TABLE";
@@ -112,7 +120,11 @@ namespace Teleop.RobotArm.Operator
         public const string RobotRefusesText = "ROBOT TAKES NO COMMANDS";
 
         private const float NearRadians = (float)(NearDegrees * Math.PI / 180);
-        private readonly long _firstHold, _againHold;
+        private const float FarRadians = (float)(FarDegrees * Math.PI / 180), StillRadians = (float)(StillDegrees * Math.PI / 180);
+        private const int Joints = 5;
+        private readonly long _firstHold, _againHold, _elsewhere;
+        private readonly float[] _stoodAt = new float[Joints];
+        private readonly long[] _farSince = new long[Joints]; // long.MinValue: that joint isn't far
         private readonly bool _configured;
         private bool _holding, _wasTogether;
         private long _since;
@@ -126,6 +138,8 @@ namespace Teleop.RobotArm.Operator
             _configured = copyConfigured;
             _firstHold = (long)(FirstHoldSeconds * ticksPerSecond);
             _againHold = (long)(AgainHoldSeconds * ticksPerSecond);
+            _elsewhere = (long)(ElsewhereSeconds * ticksPerSecond);
+            Array.Fill(_farSince, long.MinValue);
             Stage = copyConfigured ? BesideStage.Waiting : BesideStage.None;
             Text = copyConfigured ? NoConnectionText : null;
         }
@@ -165,7 +179,7 @@ namespace Teleop.RobotArm.Operator
             {
                 if (!joints || !things) Set(BesideStage.Lost, LostText);
                 else if (!takes) Set(BesideStage.Waiting, _waiting = ArmOffText);
-                else Draw(robot, table);
+                else Draw(now, robot, copy, table);
                 return;
             }
 
@@ -177,7 +191,7 @@ namespace Teleop.RobotArm.Operator
                 {
                     _wasTogether = true;
                     Stage = BesideStage.Together;
-                    Draw(robot, table);
+                    Draw(now, robot, copy, table);
                     return;
                 }
             }
@@ -192,15 +206,44 @@ namespace Teleop.RobotArm.Operator
             Set(lost ? BesideStage.Lost : BesideStage.Waiting, lost ? LostText : _waiting, _holding);
         }
 
-        private void Draw(in BesideHost robot, in BesideTable table)
+        private void Draw(long now, in BesideHost robot, in BesideHost copy, in BesideTable table)
         {
             DrawFaintRobot = robot.ArmMeasured;
-            Text = table.Person ? PersonText : null;
+            RealArmElsewhere = robot.ArmMeasured && StandsElsewhere(now, robot, copy);
+            Text = !robot.ArmMeasured ? (table.Person ? NotShownPersonText : NotShownText)
+                : RealArmElsewhere ? (table.Person ? RealElsewherePersonText : RealElsewhereText)
+                : table.Person ? PersonText : null;
+        }
+
+        private bool StandsElsewhere(long now, in BesideHost robot, in BesideHost copy)
+        {
+            // Every joint is looked at, so that each one's two seconds go on.
+            bool any = JointStandsElsewhere(0, now, robot.BaseYaw, copy.BaseYaw);
+            any |= JointStandsElsewhere(1, now, robot.Proximal, copy.Proximal);
+            any |= JointStandsElsewhere(2, now, robot.Distal, copy.Distal);
+            any |= JointStandsElsewhere(3, now, robot.WristPitch, copy.WristPitch);
+            any |= JointStandsElsewhere(4, now, robot.WristRoll, copy.WristRoll);
+            return any;
+        }
+
+        // Not a number is far from everything, and stands still.
+        private bool JointStandsElsewhere(int joint, long now, float robot, float copy)
+        {
+            if (Math.Abs(robot - copy) <= FarRadians)
+            {
+                _farSince[joint] = long.MinValue;
+                return false;
+            }
+
+            bool still = robot.Equals(_stoodAt[joint]) || Math.Abs(robot - _stoodAt[joint]) <= StillRadians;
+            if (_farSince[joint] == long.MinValue || !still) (_stoodAt[joint], _farSince[joint]) = (robot, now);
+            return now - _farSince[joint] >= _elsewhere;
         }
 
         private void Set(BesideStage stage, string text, bool holding = false)
         {
-            (Stage, Text, _holding, DrawFaintRobot) = (stage, text, holding, false);
+            (Stage, Text, _holding, DrawFaintRobot, RealArmElsewhere) = (stage, text, holding, false, false);
+            Array.Fill(_farSince, long.MinValue);
         }
 
         /// <summary>The robot's own reason why the copy isn't commanded either; null when it holds and answers.</summary>

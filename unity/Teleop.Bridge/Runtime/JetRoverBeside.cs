@@ -148,7 +148,8 @@ namespace Teleop.Bridge
         private void Tell()
         {
             _controls.BesideText = _rules.Text;
-            _controls.BesideLost = _rules.Stage == BesideStage.Lost;
+            _controls.BesideLost = _rules.Stage == BesideStage.Lost || _rules.RealArmElsewhere;
+            _controls.BesideTogether = _rules.Stage == BesideStage.Together;
             _controls.ThingsStill = !_rules.DrawCopy;
             if (_rules.Stage == _said) return;
             _said = _rules.Stage;

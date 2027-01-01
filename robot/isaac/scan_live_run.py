@@ -116,7 +116,7 @@ def robot_answers(source):
     if r.returncode == 255:
         die(f"the robot does not answer this machine over ssh ({last}). Is it on? Does this machine have a key for it? Try here: ssh {target} true")
     if r.returncode:
-        die(f"the robot answers, but its camera service has no depth sockets ({last}). On the PC: just femtod-status; if it has no depth tap: just deploy-femtod")
+        die(f"the robot answers, but its camera service has no depth sockets ({last}). On the PC: just femto-status; if it has no depth tap: just deploy-femtod")
 
 
 def scan_python():
@@ -329,7 +329,7 @@ def wait(a):
             t = time.monotonic()
             if t - began > seconds:
                 die(f"given up after {seconds:.0f} s. The live scan's last words: {last_words(log)} (log {log})"
-                    + (". Look at the robot: just femtod-status for the cameras; RobotHost runs there for the arm's joints; the scene watch must not take the joints" if robot else ""))
+                    + (". Look at the robot: just femto-status for the cameras; RobotHost runs there for the arm's joints; the scene watch must not take the joints" if robot else ""))
             if t - told > 15:
                 told = t
                 say(f"... still waiting after {t - began:.0f} s; it says: {last_words(log)}")

@@ -527,7 +527,7 @@ does not answer, every capture runs through femto-record as before.
 - **Status is asynchronous.** Each stage leaves its pipeline.json write to a background writer, which
   sends the newest; the pipeline never waits for the robot's ssh.
 - **The build's warm server** (`python -m teleop_recon warm`, the build's `teleop_recon/warm.py`) keeps
-  the models loaded between builds. `just recon-warm` (and `just recon-serve warm=true`) run one for the
+  the models loaded between builds. `just recon-warm` (and `just recon-serve`, or `just recon-serve true`) run one for the
   session on `$RECON_GPU_RUNS/warm/warm.sock`, from this checkout's code; a run whose code matches it
   (the server's fingerprint) builds there. Otherwise the run starts its own server for its build (ready
   in about 7 s, while the cameras record; 28 s the first time on a machine), and with no server it builds

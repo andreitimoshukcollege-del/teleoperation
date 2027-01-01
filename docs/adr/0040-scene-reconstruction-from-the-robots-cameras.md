@@ -4341,3 +4341,76 @@ measured before the last two rules. On a laptop they take 0.1 to 0.25 s more whe
 - A hole in the table is not cut in the simulation.
 - A side that one camera alone finds has no witness, and its `sd_mm` is too small. If that camera's colour picture is shifted
   against its depth by 15 mm, the finder can take the table's lower edge for the upper one, and doesn't notice.
+
+## Amendment 24 (2027-01-01): a ball is a ball, a round thing has its real height, and a mug its handle
+
+On 96 simulated tables each of the 40 mugs was built without its handle, about 20 mm too short, and balls, bowls, cups and cans came
+out 1 to 5 mm too small or too low. That had three causes, and each is repaired where it arises. Simulated tables with exact truth
+and recordings of the lab; nothing ran at the robot or on the headset. Spike numbers, not in `results/`, so not citable.
+
+**1. A ball is fitted as a ball (`ball.py`).** Seen from above, a ball's top lies on no camera's outline. The radii of a turned body
+are free there, so it ended 1 to 4 mm under the real top, even with faultless pictures. Now a sphere that stands on its plane is
+tried first. It is taken where every camera's depth lies on it, one outline does, and it explains both at most 1.6 times as badly as
+the free body. Most eggs keep their own shape: with faultless pictures 1 of 16 made-up eggs that were 5 % off round became a ball,
+and 1 of 16 that were 10 % off.
+
+**2. A round thing has its real height (`turned.with_edge`, `dish.py`).** A turned body's ends were sharp, and no real edge is. Seen
+from above, a rounded edge shows the outline of a sharp one that lies about 1 mm lower, so cups, cans and vases came out that much
+too low. Their foot hung 0.5 to 2 mm over what they stand on. Edge and foot are now put right once the shape is chosen. A bowl's or a
+plate's height came from the depth of its rim, and a thin rim fills no depth pixel. Now it comes from the outlines of the two fixed
+cameras, between what the depth says and what it can miss.
+
+**3. A mug gets its handle (`handle.py`).** A round body that is fitted to outlines with a handle in them swallows it: too wide, too
+low, or no round body at all. So each standing thing over 40 mm is fitted once more without what lies beside the body at one side,
+and what is left over is explained by one bent bar with both ends on the wall. The bar stays only where all of this holds:
+
+- Two pictures show it from directions at least 15 degrees apart, or an outline and a fixed camera's depth do.
+- No more than half as many pictures should show it and don't.
+- The fixed cameras' depth fits the whole better than what was there before.
+- Their outlines do so too, or what was there is a raw shape that they fit badly (under 0.90) and they lose no more than 0.10.
+  Without this rule a box and a toy of the lab, both well fitted, became a round body with a bar, because real depth liked
+  that better. No simulated table had shown it.
+
+The simulation gets the bar in pieces of its own (8 at most), so that the room between bar and wall stays open.
+
+**4. What it brought.** Worked out on the tables with even numbers, counted on those with odd ones, and once at the end on 20 tables
+that nobody had looked at for this. Only tables that hold a mug, a ball, a bowl or a cup were built for the first two:
+
+| tables | things | right before -> after | won | lost | missing or joined |
+|---|---|---|---|---|---|
+| 24 with even numbers | 176 | 83 -> 90 | 9 | 2 | 10 -> 10 |
+| 29 with odd numbers | 238 | 115 -> 120 | 6 | 1 | 21 -> 20 |
+| the last 20 | 141 | 57 -> 58 | 4 | 3 | 12 -> 12 |
+
+| kind | wrong before -> after, 53 tables | the last 20 | median height error (mm), 53 tables |
+|---|---|---|---|
+| ball | 17 -> 12 of 31 | 6 -> 4 of 6 | -1.5 -> -1.3 |
+| cup | 15 -> 11 of 24 | 5 -> 5 of 9 | -1.7 -> -0.7 |
+| bowl | 15 -> 13 of 22 | 5 -> 5 of 9 | -1.8 -> -0.7 |
+| vase | 9 -> 8 of 20 | 2 -> 2 of 2 | -1.5 -> -0.6 |
+| can | 11 -> 11 of 30 | 5 -> 6 of 14 | -0.7 -> -0.5 |
+| ring | 7 -> 8 of 16 | 5 -> 4 of 9 | +1.8 -> +1.8 |
+| plate | 3 -> 5 of 13 | 0 -> 1 of 3 | +1.6 -> +0.8 |
+| mug | 31 -> 28 of 31 | 9 -> 9 of 9 | -0.6 -> -1.2 |
+
+**The last count missed its lines.** Written down before it: at least 9 more right, at most 2 lost, missing or joined not more. It
+gave 1 more right and 3 lost. So the change as a whole is not shown to carry over to new tables. By its parts:
+
+- Balls do carry over: fewer wrong on all three sets, and none lost.
+- Edge and foot help cups and vases on the 53 tables, and nothing in the last 20.
+- The new size of dishes does not carry over. All three things lost on the 53 tables are its work: two plates and a roll of tape,
+  which the arm's outlines no longer agreed with, so that they fell back to another shape. It should go back before a merge.
+- 7 of the 31 mugs got a handle, all at the right side, and 3 of them are right in everything; on the last 20 tables 1 got one, and none of their 9 mugs came out right.
+
+**The lab's recordings** (2026-12-03, 12-15 and 12-20): each object's outline score is as before on all three, and nothing got a handle.
+
+**Time:** with a warm server on a quiet machine, one round: 44.3 -> 46.0 s and 41.7 -> 43.1 s for a whole table, all of it in the fits. That is 1.4 to 1.7 s more, above the second that was allowed.
+
+**5. What is still wrong.**
+
+- 24 of 31 mugs still have no handle, mostly because an outline leaves it out or only one picture shows it.
+- The rule about the outlines took one right handle away again (overlap 0.988, with the handle 0.958). One limit for all, a loss of a
+  tenth, would have kept it and still stopped the four false ones. That was seen after the counts, so it is not changed here.
+- Two mugs whose outline leaves their inside out end 3 and 7 mm too low.
+- One tin of the last 20 came out 3.7 mm too high.
+- The limits of the handle were set on the tables with even numbers.

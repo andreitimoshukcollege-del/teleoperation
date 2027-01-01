@@ -185,8 +185,19 @@ cleanup() {
         for h in gpu robot; do [ -S "$CM/$h" ] && ssh -o ControlPath="$CM/$h" -O exit x >/dev/null 2>&1; done
         rm -f "$CM"/*.starting; rmdir "$CM" 2>/dev/null
     fi
+    arm_left
     flock -u 9
     exec 1>&- 2>&-; wait_for "$TEE_PID" 10 # not `wait`: after a Ctrl+C bash has forgotten this child and would not wait
+}
+# The last line when the arm moved and is neither at home nor parked limp, by what arm-power and joint-drive printed. Ctrl+C
+# ends this script, but RobotHost goes on with a park and the Windows dotnet may go on with a sweep.
+CTRL_C=0
+arm_left() {
+    awk '/^  parking: / || /the arm moves in [0-9]/ { before = out; moved = out = 1 } /^  holding: / { out = moved }
+         /before anything moved/ { out = moved = before } /^  relaxed: / || /done: the arm is back at home/ { out = 0 }
+         END { exit !out }' "$LRUN/run.log" 2> /dev/null || return 0
+    if [ "$CTRL_C" = 1 ]; then echo "THE ARM IS NOT AT HOME and may still be moving (Ctrl+C does not stop a park, nor always a sweep): watch it. Where it stops it holds itself, torque on; just robot-off parks it (it moves)."
+    else echo "THE ARM IS NOT AT HOME: it stands where it stopped, with its torque on. just robot-off parks it (it moves)."; fi
 }
 femtod_cleanup() { :; } # defined below, once the robot's helpers are
 trap cleanup EXIT
@@ -311,7 +322,7 @@ fail() { # reason text
     st failed "$1" "$2" 0
     report; exit 1
 }
-trap 'fail Cancelled "cancelled at the PC"' INT TERM
+trap 'CTRL_C=1; fail Cancelled "cancelled at the PC"' INT TERM
 
 # ---- the GPU machine ----
 gpu() { cm_wait gpu; ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ControlMaster=no -o ControlPath="$CM/gpu" "$GPU" "$@"; }

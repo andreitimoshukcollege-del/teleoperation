@@ -4,6 +4,7 @@ The scan's optional second pass (docs/adr/0042) lets a pretrained network build 
 that network's side: a folder of inputs goes in, bodies come out. It is SAM 3D Objects
 (github.com/facebookresearch/sam-3d-objects, commit `f91db41`), it runs in an environment of its own, and nothing here imports the
 scan's code, so another network can take its place. **Neither its code nor its weights are in this repo.**
+`python -m teleop_recon second --net <folder>` calls it (`../README.md`, "The second pass").
 
 | File | What |
 |---|---|
@@ -41,6 +42,11 @@ It was killed half way and went on, and it refused a wheel with another hash or 
 **Not tried with this script:** fetching from the real addresses, and building the six sources (spconv, pytorch3d, gsplat, MoGe,
 utils3d, antlr4). They were built by hand with the same options; a small CUDA package stood in for them. The wheels of torch,
 torchvision and setuptools are compared by a sum over their files, because their own hashes were not kept.
+How long an installation takes was never measured.
+
+**How firm a body is.** The same 46 pictures with both seeds on two machines: 92 bodies, 0.07 mm apart in the middle.
+Three were further apart than 1 mm at 95 % of their surface, the worst 21.9 mm. An RTX 5090 took 6.3 s a body in the middle, and
+13 s to load the network.
 
 ## The weights
 

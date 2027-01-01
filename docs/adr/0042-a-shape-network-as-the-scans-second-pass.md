@@ -2,19 +2,22 @@
 
 ## Status
 
-Accepted by the user, 2026-12-31 ("yes build the network in as an optional second pass"). Written before the code was joined.
-Counted on simulated tables only; it has never run in a session with the robot. The figures come from trials, not from
-`results/`, so none is citable.
+Accepted by the user, 2026-12-31 ("yes build the network in as an optional second pass"). Written before the code was joined,
+and brought up to date the same evening, when the choice had become stricter ("The choice became stricter"). Counted on
+simulated tables; also run on five recordings of the lab, never in a session with the robot. The figures come from trials, not
+from `results/`, so none is citable.
 
 ## In short
 
 - After a finished scan (ADR 0040), one command may go over **the things the scan itself doubts**.
 - SAM 3D Objects, a pretrained network from Meta ([source](https://github.com/facebookresearch/sam-3d-objects)), builds each
   of them again from a picture. We fit its bodies to our cameras.
-- A new body replaces the old part only when it explains the pictures clearly better. Every other thing keeps its bytes, with one
-  exception: a rough neighbour loses the pieces of its surface that are the new body's own.
+- A new body replaces the old part only when it explains the pictures clearly better and a second body has the same size.
+  Every other thing keeps its bytes, with one exception: a rough neighbour loses the pieces of its surface that are the new
+  body's own.
 - It runs only when asked for. Without it every scan is byte for byte what it was.
-- On ten simulated tables nobody had looked at, 33 of 73 things were right with it and 26 without. None was lost.
+- With an older, simpler choice 28 -> 33 of 73 things were right on ten simulated tables nobody had looked at. None was lost.
+- With today's choice, on ten other tables nobody had looked at: OPEN-UNSEEN.
 - Its worst fault: two things that touch can become one body.
 
 **Words.** *Right* is as in ADR 0040, amendment 22: every edge within 3 mm or 2 %, and limits for place, turn and surface.
@@ -30,7 +33,8 @@ ADR 0040 ("What this decides", 2 December) already allowed such a network where 
 measured depth. It also ruled that measured depth stays the geometry. Both still hold: here a body is only a proposal, and the
 cameras' pictures and depths decide.
 
-**The count.** Ten simulated tables that nobody had opened, 73 things, each program counted once:
+**The first count, with the older choice** (the best body, when the score falls by more than 0.135). Ten simulated tables that
+nobody had opened, 73 things, each program counted once:
 
 | | right | every edge within 10 mm | missing | joined with another |
 |---|---|---|---|---|
@@ -43,10 +47,28 @@ cameras' pictures and depths decide.
 - These bodies came from a university cluster. With bodies the same network made on the lab's own graphics card, the count was
   33 of 73 again and none lost (55 within 10 mm). By then the tables were open, so this shows that the machine doesn't matter,
   not a second result on unseen tables.
-- "None lost" is no promise. On 25 known tables it won 14 things and lost 3 (82 to 93 right, of 186).
-- **On the lab's own things no gain is shown.** Of ten tried, three got a new body. A charger came out whole. A roll of tape
-  became 81 mm high where the photo suggests about 50. A box became 222 x 222 mm; it measures 203 x 205, and the scan had
-  210 x 209.
+- "None lost" is no promise. On 25 known tables that choice won 14 things and lost 3 (82 to 93 right, of 186).
+- **On the lab's own things no gain is shown.** Of ten tried, three got a new body, with the older choice. One came out
+  whole. One became 81 mm high where the photo suggests about 50. One became 222 x 222 mm; it measures 203 x 205, and the scan
+  had 210 x 209.
+
+**The choice became stricter** on the evening of 31 December, because of the things lost.
+
+- 36 rules were tried on 25 known tables (the even half). The best one was written down, and then counted once on 25 others
+  (the odd half). It asks for a second body of the same size, and for most of the depth pictures. So the even half flatters
+  it.
+- From stored fits it won 13 things and lost 2 on the odd half (82 to 93 right, of 186), and won 15 and lost none on the even
+  half (92 to 107, of 178).
+- It was made after the first count. So for it those ten tables are known ones, and "nobody had looked" doesn't hold.
+- With the finished command, from the recordings to the new file: the ten tables of the first count OPEN-TEN; the even half
+  OPEN-EVEN.
+
+**A table of the lab showed a fault.** On four of five recordings nothing is doubted (highest score 0.493), and the file stays
+as it is to the byte. On the fifth, of 3 December 2026, the first version made the width of two boxes worse: one went from 5
+mm too narrow to 10 mm too wide, one from 1 mm to 4 mm off. The stricter choice refused the first and still took the second.
+The cause: the pass also judged with depth pictures of the arm camera whose place sideways nobody had checked, 263 of 399 that
+day. Such a picture is right in height only, and can stand some mm beside the thing. Now only checked ones are used. On that
+recording: OPEN-LAB.
 
 ## Decision
 
@@ -61,19 +83,28 @@ is kept.
 2. **Pictures.** One or two pictures for each doubted part, in which its whole outline is seen, with our measured depth.
 3. **Bodies.** The network runs with two seeds a picture, so there are two to four bodies for each part.
 4. **Fit.** Each body is fitted to all cameras: place, turn and size.
-5. **Choice.** The best body replaces the part only when the score falls by more than 0.135.
+5. **Choice.** Only the body with the largest gain is looked at. It replaces the part when all of this holds:
+   - the score falls by more than 0.135;
+   - another body of the same part is within 2 tolerances of it at every edge (a tolerance is 3 mm, or 2 % where that is
+     more);
+   - it explains at least 3 of 4 depth pictures better than the part does;
+   - it reaches no more than 10 mm under the table.
+6. **Order.** The largest gain goes first. The others are then asked again beside what stands by then.
 
-Both limits were fixed before the count, and they are not tuned afterwards. A change to them needs a new count on unseen tables.
+0.685 and 0.135 were fixed before the first count and have stayed. The other limits came after it. A change to any of them
+needs a new count on unseen tables.
 
 ### 3. How it is cut
 
 - **The build** keeps what it knew in one file, on request, right after its fit. The pass needs nothing else but the scan.
+  A re-scan that takes things over from the scan before it keeps no such file, so it can't have a second pass.
 - **`teleop_recon/second/`** holds the pass: that file, the case, the score, the pictures, the fit, the paint and writing,
   and the command.
 - **`robot/recon/shape_net/`** is a separate program in its own environment. A folder of inputs goes in, bodies come out. So
   another network can take its place, and the scan's own environment stays as it is.
 - **The graphics card is shared.** The pass waits until 22 GB are free and says that it waits.
-- **It never leaves a half-written scan.** If anything fails, the first scan stands.
+- **It never leaves a half-written scan.** If anything fails or is stopped, the first scan stands. After a pass that worked it
+  stays beside the new one.
 
 ### 4. Only pretrained
 
@@ -86,18 +117,25 @@ forbidden. Whoever installs it has to accept that licence.
 Measured on an RTX 5090:
 
 - 19 to 20 GB of the card's memory, and 25 GB of disk.
-- 13 s to load the network, then 6.3 s a body, with two to four bodies for each doubted thing.
+- 13 s to load the network, then 6.3 s a body in the middle, with two to four bodies for each doubted thing.
 - 1 to 56 s a table for the fit, on 8 processor cores.
-
-How long a whole pass takes is measured when the command stands. That figure will be in the scan's document, not here.
+- 2 to 3 s for a whole pass when nothing is doubted. Otherwise OPEN-TIME.
+- At most 2.5 s and 3 to 23 MB a scan for what the build keeps.
 
 ## What it can't do
 
-- **Touching things.** Things joined with another went from 4 to 10. No thing that was right was lost by it.
+- **Touching things.** With the older choice, things joined with another went from 4 to 10 on the ten tables, by three pairs.
+  None of the six was right before, and in each pair the second thing was missing already. But as one body the operator can't
+  lift one of them. Today's choice refuses those three bodies for another reason: no second body has their size. No rule looks
+  for joined things. We found none that takes such a pair back without taking a right thing too.
+- **Standing exactly.** One body hung 4.8 mm over the table. Only the table counts as "under": a body that reaches into
+  another thing is taken, and one reached 18 mm into its neighbour with the older choice.
+- **Paint what no camera saw.** Those sides get one plain colour. Pale backs, seams and dark ragged patches were seen.
 - **What the scan doesn't doubt.** A wrong part with a good score stays wrong.
 - **What the scan lost altogether.** This was tried on nine such things: six bodies had every edge within 10 mm, one was right.
 - **Repeat itself exactly.** Tenths of a millimetre in the bodies can change which of a thing's bodies wins, because they are
   often equally good. That happened in 9 of 16 cases on one set and in 1 of 18 on the ten tables. The count there stayed the same.
+  Of 92 bodies made on two machines three were further apart than 1 mm (at 95 % of the surface), the worst 21.9 mm.
 
 ## Rejected
 
@@ -106,10 +144,12 @@ How long a whole pass takes is measured when the command stands. That figure wil
 - **The network for every thing.** It is worse where the scan is already right.
 - **Inside the build.** A scan must be there after about 45 seconds, and both need the card's memory.
 - **For things the scan lost.** One right of nine is too few.
+- **Asking also that the body beats the old part moved to its own best place.** It held on the lab's table, but on the even
+  half it won only 10 things of the 15.
 
 ## Open
 
-- Whether to recommend it. The count on ten more unseen tables decides that. The network was tried on older scans only, before the
-  later items of ADR 0040's amendment 22; what it adds to today's scan is not known before that count.
+- Whether to recommend it. The count on the ten other unseen tables ("In short") decides that.
 - How to keep touching things apart.
+- It was never tried with the robot or with the headset.
 - A later quick re-scan doesn't know yet that a part came from the network.

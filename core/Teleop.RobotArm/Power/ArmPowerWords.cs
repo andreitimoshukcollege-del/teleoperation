@@ -43,8 +43,9 @@ namespace Teleop.RobotArm.Power
             OperatorArmState state = power.RobotState(now);
             if (state == OperatorArmState.Parking) return ArmPowerSaying.Parking;
             if (state == OperatorArmState.Relaxed) return ArmPowerSaying.Relaxed;
+            if (state == OperatorArmState.Unknown) return ArmPowerSaying.NoAnswer; // before a kept reason: the arm may have let go since
             if (power.Reason != ArmPowerReason.None) return ArmPowerSaying.NotOff;
-            if (state == OperatorArmState.Unknown || power.UnansweredFor(AnswerSeconds, now)) return ArmPowerSaying.NoAnswer;
+            if (power.UnansweredFor(AnswerSeconds, now)) return ArmPowerSaying.NoAnswer;
             return power.RequestPending ? ArmPowerSaying.Asking : ArmPowerSaying.Holding;
         }
 
@@ -65,7 +66,7 @@ namespace Teleop.RobotArm.Power
             }
         }
 
-        /// <summary>The button's second line. Parking and a reason make a new string: call it when something changed, not every frame.</summary>
+        /// <summary>The button's second line. In mode Off a press always means ON, and every line but the parking's says so. Parking and a reason make a new string: call it when something changed, not every frame.</summary>
         /// <param name="reason">Why the robot is not off.</param>
         /// <param name="offReason">Why it was turned off without the button; empty otherwise.</param>
         public static string Line(ArmPowerSaying saying, string reason, string offReason, int remainingDeg)
@@ -77,9 +78,9 @@ namespace Teleop.RobotArm.Power
                 case ArmPowerSaying.Paused: return "press to start · torque held";
                 case ArmPowerSaying.Parking: return remainingDeg + "° to the rest pose";
                 case ArmPowerSaying.Relaxed: return (offReason.Length > 0 ? offReason : "relaxed") + " · press to start";
-                case ArmPowerSaying.NotOff: return reason;
-                case ArmPowerSaying.Asking: return "waiting for the answer";
-                case ArmPowerSaying.NoAnswer: return "no answer";
+                case ArmPowerSaying.NotOff: return reason + " · press to start";
+                case ArmPowerSaying.Asking: return "waiting for the answer · press to start";
+                case ArmPowerSaying.NoAnswer: return "no answer · press to start";
                 default: return "press to start";
             }
         }

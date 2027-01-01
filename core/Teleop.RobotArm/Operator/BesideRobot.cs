@@ -75,7 +75,7 @@ namespace Teleop.RobotArm.Operator
     /// <item>It ends when the copy's joint or world frames are missing for <see cref="CopyMissingSeconds"/>, when the copy's host takes
     /// no commands any more, or when the robot's state wins. Joints that differ don't end it: the copy hears each command sooner.</item>
     /// <item>Together, it says when the robot's arm stands still far from the copy's, or isn't measured and so not drawn. That changes
-    /// words only: both are commanded and the copy is drawn as before.</item>
+    /// words only: both are commanded and the copy is drawn as before. So does a refused OFF, whose reason is kept while the mode is Off.</item>
     /// <item>The operator's own pause is no fault of the robot: both arms hold still, so the two stay together.</item>
     /// </list>
     /// Nothing here goes to the robot, and the answer never changes what the robot is sent. No clock, no I/O; a frame allocates nothing (a
@@ -126,7 +126,7 @@ namespace Teleop.RobotArm.Operator
         private readonly float[] _stoodAt = new float[Joints];
         private readonly long[] _farSince = new long[Joints]; // long.MinValue: that joint isn't far
         private readonly bool _configured;
-        private bool _holding, _wasTogether;
+        private bool _holding, _wasTogether, _reasonPerson;
         private long _since;
         private string _waiting = NoConnectionText;
         private string? _reasonHead, _reason, _reasonText;
@@ -179,7 +179,7 @@ namespace Teleop.RobotArm.Operator
             {
                 if (!joints || !things) Set(BesideStage.Lost, LostText);
                 else if (!takes) Set(BesideStage.Waiting, _waiting = ArmOffText);
-                else Draw(now, robot, copy, table);
+                else Draw(now, mode, robot, copy, table);
                 return;
             }
 
@@ -191,7 +191,7 @@ namespace Teleop.RobotArm.Operator
                 {
                     _wasTogether = true;
                     Stage = BesideStage.Together;
-                    Draw(now, robot, copy, table);
+                    Draw(now, mode, robot, copy, table);
                     return;
                 }
             }
@@ -206,12 +206,13 @@ namespace Teleop.RobotArm.Operator
             Set(lost ? BesideStage.Lost : BesideStage.Waiting, lost ? LostText : _waiting, _holding);
         }
 
-        private void Draw(long now, in BesideHost robot, in BesideHost copy, in BesideTable table)
+        private void Draw(long now, OperatorMotionMode mode, in BesideHost robot, in BesideHost copy, in BesideTable table)
         {
             DrawFaintRobot = robot.ArmMeasured;
             RealArmElsewhere = robot.ArmMeasured && StandsElsewhere(now, robot, copy);
             Text = !robot.ArmMeasured ? (table.Person ? NotShownPersonText : NotShownText)
                 : RealArmElsewhere ? (table.Person ? RealElsewherePersonText : RealElsewhereText)
+                : mode == OperatorMotionMode.Off && !string.IsNullOrEmpty(robot.ArmPowerReasonText) ? With(RobotNotOffText, robot.ArmPowerReasonText, table.Person)
                 : table.Person ? PersonText : null;
         }
 
@@ -255,7 +256,7 @@ namespace Teleop.RobotArm.Operator
             if (robot.ArmPower == OperatorArmState.Relaxed) return With(RobotOffText, robot.ArmPowerReasonText);
             if (!robot.Synced) return RobotConnectingText;
             if (!Takes(mode, robot)) return With(RobotRefusesText, robot.ArmPowerReasonText);
-            return mode == OperatorMotionMode.Off && !string.IsNullOrEmpty(robot.ArmPowerReasonText) ? With(RobotNotOffText, robot.ArmPowerReasonText) : null;
+            return null;
         }
 
         /// <summary>Whether a host would take a command: with motion on what its link says, else that its arm isn't parking or relaxed.</summary>
@@ -268,13 +269,13 @@ namespace Teleop.RobotArm.Operator
         // Not a number is not near.
         private static bool Near(float a, float b) => Math.Abs(a - b) <= NearRadians;
 
-        private string With(string head, string? reason)
+        private string With(string head, string? reason, bool person = false)
         {
             if (string.IsNullOrEmpty(reason)) return head;
-            if (!ReferenceEquals(head, _reasonHead) || reason != _reason)
+            if (!ReferenceEquals(head, _reasonHead) || reason != _reason || person != _reasonPerson)
             {
-                (_reasonHead, _reason) = (head, reason);
-                _reasonText = head + ": " + reason!.ToUpperInvariant();
+                (_reasonHead, _reason, _reasonPerson) = (head, reason, person);
+                _reasonText = head + ": " + reason!.ToUpperInvariant() + (person ? ". SOMEBODY IS AT THE TABLE" : "");
             }
 
             return _reasonText!;

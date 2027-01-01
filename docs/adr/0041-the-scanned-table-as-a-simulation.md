@@ -257,8 +257,8 @@ slice inside a second thing.
   the copy's throws.
 - **The robot never depends on the copy.** No command to the robot passes through it, and nothing it says changes one.
   If it stops, the headset goes back to the predicted arm and says so. The things stay where the simulation last had them.
-- **The robot's state wins.** When the robot is off, stopped, refused or in fault, the headset stops commanding the copy
-  too and shows the robot's reason.
+- **The robot's state wins.** When the robot is off, stopped or in fault, the headset stops commanding the copy
+  too and shows the robot's reason. A robot that refused OFF still holds its arm: the copy stays, and the label says why.
 - The mode is offered only after the copy's arm stands at the robot's joints, which come with the reports. If the real arm later
   stands elsewhere, or isn't measured, the label says so (section 12).
 - **The copy hides the delay between itself and the robot, and no more.** In the lab it stands beside the operator and

@@ -103,7 +103,7 @@ namespace Teleop.Bridge
             }
 
             // HoldForScan follows the scan's status, the copy's here. The robot's own host may sweep its arm all the same.
-            bool sweeps = _jointStateLink.Side.Scan.IsFresh(now, _clock.TicksPerSecond) && (_jointStateLink.Side.Scan.Status.Flags & ReconFlags.ArmMoves) != 0;
+            bool sweeps = _jointStateLink.Side.Scan.ArmMaySweep(now, _clock.TicksPerSecond);
             if (_robotSweeps && !sweeps) _reseedAfterHold = true;
             _robotSweeps = sweeps;
         }

@@ -265,11 +265,11 @@ def with_arm(P, sil, dep, Tbp, inside=None):
     return got and (*got[:3], got[4], got[3])
 
 
-def fit(P, sil, dep, Tbp, inside=None, arm=()):
+def fit(P, sil, dep, Tbp, inside=None, arm=(), costs=None):
     """((V base, F), the share of each outline's border that lies on it, of each camera's depth, text) of the turned body
     that the fixed cameras' outlines and depth of an object fit best, None without an outline. P: its points (base); sil,
     dep, Tbp: Build.fit_inputs. inside: a hollow thing's (it stands), [(where a camera is, its points on the inner
-    wall)]: they lie one thickness inside the surface. arm: with_arm()'s."""
+    wall)]: they lie one thickness inside the surface. arm: with_arm()'s. costs: a list that gets what the body costs."""
     Tpb, pics = np.linalg.inv(Tbp), []
     for v, m, ign in sil:
         if v.group != "wrist" and (o := outline(m, ign)) is not None:
@@ -316,6 +316,8 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
             break
         if arm and steps == FIRST_STEPS:                      # the rest of the way for the best start alone
             x, F, lean, lo, hi, lies = (a[k:k + 1] for a in (x, F, lean, lo, hi, lies))
+    if costs is not None:
+        costs.append(float(c[k]))
     text = (f"{'lying' if lies[k] else 'standing'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
             f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}, too far by "
             f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm" + (f", ended {hung * 1000:.1f} mm over what it stands on: "

@@ -436,8 +436,9 @@ The recipes:
 - **`just recon-deliver file`** delivers to the Jetson, and also runs `push-galaxy-scene` when a
   headset is on USB.
 - **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
-  auto policy for `auto-on`), and keeps pipeline.json `listening`. With `warm=true` (the default) it
-  also keeps the build's warm server running for as long as it runs (`just recon-warm`, below).
+  auto policy for `auto-on`), and keeps pipeline.json `listening`. With `true` as its first argument (the
+  default; `warm=true` would read as another word) it also keeps the build's warm server running for as
+  long as it runs (`just recon-warm`, below).
 - **`just recon-warm [idle_exit_s]`** runs the build's warm server on the GPU machine for a session.
 
 All of them live in `robot/recon/recon-run.sh` and `robot/recon/recon-warm.sh` (their headers list every

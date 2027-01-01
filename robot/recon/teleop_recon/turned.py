@@ -139,6 +139,15 @@ def skin(n):
                                                            np.stack([end + i, end + j, np.full(SIDES, n * SIDES + 1)], 1)])
 
 
+def behind_edge(top, sil, Tbp):
+    """How much higher (m) a thing with a real edge is than a sharp one with the same outlines in the fixed cameras. top: the
+    middle of its top, in its plane's frame."""
+    C = np.array([-v.T[:3, :3].T @ v.T[:3, 3] for v, *_ in sil if v.group != "wrist"])
+    C = (C - Tbp[:3, 3]) @ Tbp[:3, :3] - top
+    e = np.arctan2(C[:, 2], np.hypot(C[:, 0], C[:, 1]))
+    return EDGE_M * np.mean((np.cos(e) + np.sin(e) - 1) / np.cos(e))
+
+
 def with_edge(mesh, sil, Tbp):
     """A standing body of fit()'s with a real thing's top edge, and its foot on what it stands on. Its ends are sharp, and no
     real edge is: seen from above, a rounded one shows the outline of a sharp one that lies lower. So where the outlines put
@@ -150,10 +159,7 @@ def with_edge(mesh, sil, Tbp):
     r, z = np.linalg.norm(rows - rows.mean(1, keepdims=True), axis=2).mean(1), rows[:, 0, 2]
     if np.ptp(rows[-1, :, 2]) > 1e-6 or r[-2] - r[-1] > z[-1] - z[-2]:
         return mesh
-    C = np.array([-v.T[:3, :3].T @ v.T[:3, 3] for v, *_ in sil if v.group != "wrist"])
-    C = (C - Tbp[:3, 3]) @ Tbp[:3, :3] - hi
-    e = np.arctan2(C[:, 2], np.hypot(C[:, 0], C[:, 1]))
-    top = hi[2] + EDGE_M * np.mean((np.cos(e) + np.sin(e) - 1) / np.cos(e))
+    top = hi[2] + behind_edge(hi, sil, Tbp)
     rows[..., 2] = np.interp(rows[..., 2], [lo[2], hi[2]], [lo[2] - np.clip(lo[2], 0, HANGS_M), top])
     a = np.linspace(0, np.pi / 2, 4)[:, None, None]
     edge = hi + (rows[-1] - hi) * (1 - min(EDGE_M / r[-1], 0.9) * (1 - np.cos(a)))

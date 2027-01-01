@@ -137,7 +137,8 @@ def desk(table, tmp_path, monkeypatch):  # noqa: F811
         here = os.path.dirname(os.path.abspath(__file__))
         p = subprocess.Popen([sys.executable, str(tmp_path / "net" / "pass.py"), str(tmp_path / "net"), step, here, str(bodies.RUNNER.parents[1]),
                               "--scan", str(scan), "--state", str(state), "--net", f"{sys.executable} '{tmp_path}/net/runner.py' '{mode}' '{tmp_path}/net'",
-                              "--workers", "2", "--json", str(tmp_path / "summary.json"), *more], start_new_session=True)
+                              "--workers", "2", "--json", str(tmp_path / "summary.json"), *more], start_new_session=True,
+                             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})       # pytest may be there through the path alone
         try:
             until(lambda: p.poll() is not None or len(list((tmp_path / "net").glob("pid" if step == "network" else "helper-*"))) > (step != "network"), 60)
             assert p.poll() is None

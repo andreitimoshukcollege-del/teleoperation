@@ -197,15 +197,20 @@ For a scan made with the recipes, `just recon-second` does this on the GPU machi
 It can't bring back a thing that the scan doesn't have. Whether to use it after every scan: see the count on unseen tables.
 
 **What it needs.** The network, installed on the GPU machine, and 22 GB of free GPU memory. And what the build knew: the file
-of `--keep-state` (at most 2.5 s and 3 to 23 MB a scan). A state kept by an older version is refused: build the scan again. A
-re-scan that takes things over from the scan before it keeps no state, so it can't have a second pass. Open only states that
-you made yourself: reading one can run code.
+of `--keep-state` (at most 2.5 s and 3 to 23 MB a scan). Use it with the version that wrote it: no version is checked, and a
+state that can't be read ends the pass with an error. A re-scan that takes things over from the scan before it keeps no state,
+so it can't have a second pass. Open only states that you made yourself: reading one can run code.
+
+**When it declines.** It runs only when at least 4 of the arm camera's pictures share points with a fixed camera's. Otherwise
+nothing says for sure where the arm stood. Then, and for a scan made without a sweep of the arm, it declines before the network
+is loaded, leaves the file as it is, says why (also in the headset's status line) and ends with exit code 0. The summary
+(`--json`) has it as `declined`.
 
 **What it does.**
 
 1. Every part has a score: how badly it explains the cameras' outlines and depths. Over 0.685 it is doubted.
 2. The network gets one or two pictures of each doubted part and makes two bodies from each.
-3. Each body is fitted to all cameras: place, turn and size. Of the arm camera's depth only checked pictures count.
+3. Each body is fitted to all cameras: place, turn and size.
 4. Only the body with the largest gain can take the part's place, and only when all of this holds:
    - the score falls by more than 0.135;
    - another body of the same part has the same size: every edge within twice 3 mm, or twice 2 % where that is more;
@@ -214,16 +219,19 @@ you made yourself: reading one can run code.
 5. The new part keeps its name and its place in the file, and gets new paint and new solid pieces. Every other part stays as
    it was to the byte, except a rough neighbour that had taken a piece of the thing's surface: it loses that piece.
 
-**How long.** 2 to 3 s when nothing is doubted; then the scan stays as it is. Otherwise some minutes: OPEN-TIME. The network
-loads in 13 s and needs about 6 s a body. `--wait` is how long it waits for a busy GPU; then it ends with exit code 75.
+**How long.** 2 to 3 s when nothing is doubted; then the scan stays as it is. Otherwise some minutes: 173 s in the
+middle of ten tables, 252 s at most, with at most 20.0 GB of the GPU's memory (measured with an older, simpler choice). The
+network loads in 13 s and needs about 6 s a body. `--wait` is how long it waits for a busy GPU; then it ends with exit code 75.
 
 **How good it is.** Counted on simulated tables. *Right*: every edge within 3 mm or 2 %, and limits for place, turn and surface.
 
 - Ten tables that nobody had looked at: OPEN-UNSEEN.
-- Ten known tables with 73 things, from the recordings to the new file: OPEN-TEN.
-- 25 other known tables with 186 things, the new bodies taken from an earlier run: 82 -> 93 right, 13 won and 2 lost.
-- The lab's own recordings: on four of five nothing is doubted. On the fifth the first version made the width of two boxes
-  worse, because it trusted arm pictures whose place nobody had checked. With the repaired version: OPEN-LAB.
+- Known tables, the bodies and fits taken from an earlier run: ten with 73 things 28 -> 33 right, none lost; 25 with 178
+  things 92 -> 107, none lost (the choice was made on these); 25 with 186 things 82 -> 93, 13 won and 2 lost.
+- All these counts had the arm camera's depth. The robot's usual scan records none. Without it: OPEN-NODEPTH.
+- The lab's own recordings show no gain yet. Of five, three decline: one of 3 December, where the arm's pictures shared no
+  points with a fixed camera's and the first version made two boxes worse, and two made without a sweep. On the other two
+  nothing is doubted.
 
 **What it gets wrong.**
 

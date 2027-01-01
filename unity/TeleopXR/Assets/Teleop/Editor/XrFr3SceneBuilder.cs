@@ -148,10 +148,10 @@ namespace Teleop.XR.Editor
             SerialChainArmRig measured = Fr3DuoModel.Build(robot, "MeasuredTwin", links, body, visualMeshes: false, fixedBody: false);
             Color ghost = XrControlSetup.TwinColors.Commanded;
             ghost.a = 0.25f;
-            XrControlSetup.SetAppearance(commanded.gameObject, LabMaterials.Transparent("TwinGhost", ghost), null);
+            XrControlSetup.SetAppearance(commanded.gameObject, LabMaterials.TwinArm("TwinGhost", ghost, 1), null);
             Color faint = XrControlSetup.TwinColors.Measured;
             faint.a = 0.3f;
-            XrControlSetup.SetAppearance(measured.gameObject, LabMaterials.Transparent("TwinMeasured", faint), null);
+            XrControlSetup.SetAppearance(measured.gameObject, LabMaterials.TwinArm("TwinMeasured", faint, 0), null);
             // The bridge shows them once there is something to show: previews and the editor see the solid twin alone.
             commanded.gameObject.SetActive(false);
             measured.gameObject.SetActive(false);
@@ -310,8 +310,11 @@ namespace Teleop.XR.Editor
             cap.transform.localScale = new Vector3(0.055f, 0.008f, 0.055f); // a cylinder primitive is 2 units tall
             cap.transform.localPosition = new Vector3(0f, 0.038f, 0f);
             cap.GetComponent<Renderer>().sharedMaterial = LabMaterials.Unlit(capMaterial, capColor);
-            TextMeshPro label = LabParts.Label("Label", root, new Vector3(0f, 0.11f, 0.075f), Quaternion.Euler(15f, 0f, 0f),
-                text, 0.3f, Color.white, new Vector2(0.3f, 0.08f), TextAlignmentOptions.Center, FontStyles.Bold);
+            // On the plinth's front edge, like a desk's nameplate: standing behind and above the cap, it lay over the next row's buttons.
+            // Its box is narrower than the closest neighbours stand apart (0.19 m); what the button says while it runs is fitted into it.
+            TextMeshPro label = LabParts.Label("Label", root, new Vector3(0f, 0.03f, -0.05f), Quaternion.Euler(60f, 0f, 0f),
+                text, 0.2f, Color.white, new Vector2(0.185f, 0.04f), TextAlignmentOptions.Center, FontStyles.Bold);
+            LabParts.KeepInBox(label, 0.12f);
 
             var button = root.gameObject.AddComponent<Fr3MotionButton>();
             SetReference(button, "bridge", bridge);

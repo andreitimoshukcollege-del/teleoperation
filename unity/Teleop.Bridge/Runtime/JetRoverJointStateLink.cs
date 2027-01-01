@@ -179,7 +179,13 @@ namespace Teleop.Bridge
 
         /// <summary>The share of the last 5 s of frames, by sequence number, that never arrived (%).</summary>
         public float LossPercent => (float)(_meter.LossFraction * 100.0);
-        public float RoundTripMilliseconds => _clockSync.Diagnostics.LastRttTicks * 1000f / _clock.TicksPerSecond;
+
+        /// <summary>
+        /// The last round trip measured (ms), 0 before the first. Not ClockSync's own last one: that is the last it accepted, and
+        /// it rejects slow ones, so it stays low for a while after the network gets worse.
+        /// </summary>
+        public float RoundTripMilliseconds => _lastRoundTripTicks * 1000f / _clock.TicksPerSecond;
+        private long _lastRoundTripTicks;
 
         /// <summary>
         /// Seconds since a frame last brought a <i>fresh</i> servo reading (a sensed stamp later than
@@ -554,12 +560,13 @@ namespace Teleop.Bridge
                 {
                     _lastEchoOperatorTicks = echoOperator;
                     _clockSync.AddRoundTrip(echoOperator, _clock.TicksPerSecond, echoRobotRecv, robotSend, robotTps, arrival);
+                    long rtt = ClockSync.RoundTripTicks(echoOperator, _clock.TicksPerSecond, echoRobotRecv, robotSend, robotTps, arrival);
+                    if (rtt >= 0) _lastRoundTripTicks = rtt;
                     Trace?.RoundTrip(echoOperator, echoRobotRecv, robotSend, robotTps, arrival);
                     if (_forecaster != null)
                     {
                         // Every round trip offered, accepted or not, with this frame's delay by the clock after it (views.py).
                         ClockSyncDiagnostics sync = _clockSync.Diagnostics;
-                        long rtt = ClockSync.RoundTripTicks(echoOperator, _clock.TicksPerSecond, echoRobotRecv, robotSend, robotTps, arrival);
                         long down = sync.IsSynced ? arrival - _clockSync.ToOperatorTicks(robotSend, robotTps, _clock.TicksPerSecond) : -1;
                         _forecaster.ObserveRoundTrip(arrival, rtt, down, sync.OffsetUncertaintyTicks, sync.MinRttTicks, sync.IsSynced);
                     }

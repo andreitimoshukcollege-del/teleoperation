@@ -184,6 +184,8 @@ namespace Teleop.XR
             public bool WarningsFull;
             /// <summary>An AUTO request is out (or queued) and the robot has not answered it yet.</summary>
             public bool AutoPending;
+            /// <summary>The live scan looks at the table (the watching of ReconLinkFlags is the re-scan's own).</summary>
+            public bool LiveScanWatching;
         }
 
         private void Awake()
@@ -205,19 +207,31 @@ namespace Teleop.XR
 
         // --- "SIMULATION" (docs/adr/0041 decision 2) -------------------------------------------------------------------------
 
-        private const float WorldLabelAboveToast = 0.045f; // the notice's place stays free
+        // Where SIMULATION stands, from the card's place (this object): over the bench's far edge, right of the card and the console's
+        // figures. The height is for a display raised behind the bench: seated, both signs lie between its camera's picture and its
+        // status lines; standing, they lie under those lines. Lower, the arm would stand before SIMULATION, which must stay in sight.
+        // It faces the operator's default eye, as the card and the notice do.
+        private static readonly Vector3 SignPlace = new Vector3(0.52f, -0.06f, 0.275f), DefaultEye = new Vector3(0.27f, 0.4412f, -0.76f);
+        private const float LastLookAbove = 0.045f; // the last look's place over SIMULATION
         private ScanWorldTwin _world;
         private GameObject _worldLabel;
         private TMP_Text _worldLabelText;
         private string _worldShown = "";
 
-        /// <summary>A second pill like the notice's, above it. No button hides it, nor does hiding the scan: the simulation goes on.</summary>
+        private static void PlaceSign(Transform sign, float above)
+        {
+            Quaternion facing = Quaternion.LookRotation(SignPlace - DefaultEye, Vector3.up);
+            sign.localPosition = SignPlace + facing * new Vector3(0f, above, 0f);
+            sign.localRotation = facing;
+        }
+
+        /// <summary>A second pill like the notice's, right of the console. No button hides it, nor does hiding the scan: the simulation goes on.</summary>
         private void MakeWorldLabel()
         {
             if (toast == null) return;
             _worldLabel = Instantiate(toast.gameObject, toast.parent);
             _worldLabel.name = "SimulationLabel";
-            _worldLabel.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, WorldLabelAboveToast, 0f);
+            PlaceSign(_worldLabel.transform, 0f);
             _worldLabelText = _worldLabel.GetComponentInChildren<TMP_Text>(true);
             _worldLabel.SetActive(false);
             MakeLastLookLabel();
@@ -241,7 +255,7 @@ namespace Teleop.XR
 
         // --- how old the last look at the real table is (docs/adr/0041 section 12) -------------------------------------------
 
-        private const float LastLookAboveToast = 0.09f, LastLookWidth = 0.48f; // over SIMULATION; wide enough for the longest words
+        private const float LastLookWidth = 0.48f; // wide enough for the longest words
         private const float LastLookTextMargin = 0.012f, LastLookFontMax = 0.15f; // metres; TMP's size: the age keeps one size while it counts
         private static readonly Color[] LastLookColours = { Color.white, new Color(1f, 0.75f, 0.25f), new Color(1f, 0.31f, 0.31f) }; // by LastLookColourIndex
         private GameObject _lastLook;
@@ -254,7 +268,7 @@ namespace Teleop.XR
         {
             _lastLook = Instantiate(toast.gameObject, toast.parent);
             _lastLook.name = "LastLookLabel";
-            _lastLook.transform.localPosition = toast.localPosition + toast.localRotation * new Vector3(0f, LastLookAboveToast, 0f);
+            PlaceSign(_lastLook.transform, LastLookAbove);
             Transform backing = _lastLook.transform.Find("Backing");
             if (backing != null) backing.localScale = new Vector3(LastLookWidth, backing.localScale.y, backing.localScale.z);
             _lastLookText = _lastLook.GetComponentInChildren<TMP_Text>(true);
@@ -364,6 +378,7 @@ namespace Teleop.XR
                 HandsOff = _holding,
                 EarlierRunHidden = IsEarlierRunHidden(),
                 AutoPending = _autoSeq != 0 || !float.IsNaN(_autoQueuedUntil),
+                LiveScanWatching = _world != null && _world.LastLookText.StartsWith("LAST LOOK", StringComparison.Ordinal), // not while it starts, nor stopped
             };
             string fullWarnings = Warnings(scan, status, true, out _);
             if (fullWarnings != _warningsSeen)
@@ -482,7 +497,8 @@ namespace Teleop.XR
             // The command on a line of its own, in white, so it reads at a glance (vN5).
             const string howToScan = "close this app, then on the PC run (the arm sweeps):\n<color=#FFFFFF><nobr><b>just recon-scan</b></nobr></color>";
             string note = !c.Linked || (!connected && !lost) ? "file only · no scan link to the PC"
-                : connected && !s.Has(ReconLinkFlags.Watching) && Settled(s.State) ? "not watching for changes" : "";
+                : !connected || s.Has(ReconLinkFlags.Watching) || !Settled(s.State) ? ""
+                : c.LiveScanWatching ? "the live scan is watching" : "not watching for changes";
 
             if (c.HandsOff)
             {

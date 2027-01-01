@@ -86,6 +86,20 @@ namespace Teleop.XR.Editor
             return m;
         }
 
+        /// <summary>
+        /// The see-through look of one of the twin's arms: as <see cref="Transparent"/>, but never fighting with the solid arm where the two
+        /// agree (TwinArm.shader). <paramref name="over"/> is its place among the see-through arms, so that two of them never swap either.
+        /// </summary>
+        public static Material TwinArm(string name, Color color, int over)
+        {
+            Material m = Transparent(name, color);
+            m.shader = Shader.Find("Teleop/TwinArm") ?? throw new System.InvalidOperationException("no shader Teleop/TwinArm");
+            m.SetFloat("_PushBack", 0.01f);
+            m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent + over;
+            EditorUtility.SetDirty(m);
+            return m;
+        }
+
         private static void SetTexture(Material m, Texture2D texture, float tiling)
         {
             m.SetTexture("_BaseMap", texture);

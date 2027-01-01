@@ -207,11 +207,11 @@ namespace Teleop.XR
 
         // --- "SIMULATION" (docs/adr/0041 decision 2) -------------------------------------------------------------------------
 
-        // Where SIMULATION stands, from the card's place (this object): behind the bench's far edge, right of the card and the console's
-        // figures, and low: under the picture, the status lines and, for a standing operator, the name plate of a display raised behind
-        // the bench; over the bench, so that it hides nothing the arm reaches. Seated, the last look lies wholly on that name plate.
+        // Where SIMULATION stands, from the card's place (this object): over the bench's far edge, right of the card and the console's
+        // figures. The height is for a display raised behind the bench: seated, both signs lie between its camera's picture and its
+        // status lines; standing, they lie under those lines. Lower, the arm would stand before SIMULATION, which must stay in sight.
         // It faces the operator's default eye, as the card and the notice do.
-        private static readonly Vector3 SignPlace = new Vector3(0.47f, -0.24f, 0.275f), DefaultEye = new Vector3(0.27f, 0.4412f, -0.76f);
+        private static readonly Vector3 SignPlace = new Vector3(0.52f, -0.06f, 0.275f), DefaultEye = new Vector3(0.27f, 0.4412f, -0.76f);
         private const float LastLookAbove = 0.045f; // the last look's place over SIMULATION
         private ScanWorldTwin _world;
         private GameObject _worldLabel;

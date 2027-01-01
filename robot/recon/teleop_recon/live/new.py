@@ -59,6 +59,7 @@ ALIKE_M = 0.0007            # two turns whose distances differ by less than this
 TURNS, APART = 36, np.radians(20)               # turns tried about the vertical; two that are nearer than this are one
 TOLD = 7                    # other poses told at most: a reader holds eight
 ERROR_MM, ERROR_DEG = 2.0, 2.0                  # one sigma of a new thing's move: two looks at a thing that rests, through its hulls
+GAP_M, FEW = 0.030, 0.02    # what lies over a gap of this height and is so small a share of a group is no part of the thing
 MISSED_S = 1.0              # a group not seen so long starts again
 COVER_PX, COVER_M = 4, 0.02  # a point so far behind the nearest thing in its square of the colour picture is not what that picture shows there
 LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
@@ -133,6 +134,16 @@ def _light(v):
     now, ref = (x[::8, ::8].astype(np.float32) for x in (v.rgb, v.rgb_ref))
     m = ref.any(2) & (ref.max(2) < 250)
     return float(abs(np.median(np.log((now[m].sum(1) + 3) / (ref[m].sum(1) + 3))))) if m.any() else 0.0
+
+
+def _stray(z, beside):
+    """From which height on the points of a group are no part of the thing: over a gap, and few or most of them beside the robot. inf: none."""
+    o = np.argsort(z)
+    z = z[o]
+    for i in np.flatnonzero(np.diff(z) > GAP_M) + 1:
+        if len(z) - i < FEW * len(z) or beside[o[i:]].mean() > 0.5:
+            return z[i]
+    return np.inf
 
 
 def _hull(P, rest):
@@ -424,6 +435,9 @@ class New:
                 continue
             m = (g == i) & still
             its = m & clean if (m & clean).sum() > 20 else m
+            top = _stray(P[its, 2], beside[its])                # one pixel of the arm made a thing of 78 mm 320 mm high
+            stray = m & (P[:, 2] >= top)
+            m, its = m & ~stray, its & ~stray
             q = P[its]
             rest = self._rest(q)
             size = np.percentile(q, 97, 0) - np.percentile(q, 3, 0)
@@ -433,7 +447,7 @@ class New:
             cells.reshape(-1)[cell[m]] = True
             colours = partial(_colours, q, cam[its], self.views, fronts)       # asked for only when a thing will have them
             light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
-            groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i], rest=rest, middle=np.median(q, 0),
+            groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i] - area[stray].sum(), rest=rest, middle=np.median(q, 0),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
         return groups, np.isin(lab, np.flatnonzero(who))
 

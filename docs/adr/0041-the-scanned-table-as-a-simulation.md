@@ -408,9 +408,11 @@ for up to 14 s, and one of them for good. Now:
 - **An unsure thing that is seen in its place holds nothing back.** If at least 70 % of what is measured where it stands fits it, a new
   thing elsewhere isn't marked as possibly that one (`could_be`). Only what lies right beside it is, because it may be a strip of the
   thing itself after a small step. Reason: a thing can stay `unsure` for long, and RobotHost doesn't add what may be a known one.
-- **Still open.** The first was seen once in the three runs, and the code before this change does the same on the same pictures:
-  - A new thing that was pushed came back under another number, 320 mm tall instead of 78. The copy took the old one out and put the
-    other in 0.67 s later. That is the one lost thing above.
+- **One stray pixel is no part of a new thing.** What lies over a gap of more than 30 mm in height within a group is dropped when it is
+  less than 2 % of the points or lies mostly beside the arm's pixels. Reason: a single pixel of the arm made a pushed thing of 78 mm
+  come back 320 mm tall and under another number: the one moved thing that was out of the copy for 0.67 s. A tall thing whose middle is
+  hidden keeps its top.
+- **Still open.**
   - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one
     that was pushed can be listed at both places for up to 1.5 s, or up to 12 s while the arm hides one of them. No run showed that.
 

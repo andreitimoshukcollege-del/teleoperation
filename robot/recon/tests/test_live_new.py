@@ -613,3 +613,41 @@ def test_an_unsure_thing_that_is_not_seen_in_its_place_may_be_the_new_one():
     w.take(BOX)
     x, = w.see(25)[-1]
     assert w.things[BOX].state == "unsure" and x["could_be"] == [BOX]
+
+
+def height(x):
+    return np.ptp(np.array(x["hull"]["vertices"])[:, 2])
+
+
+def crumb(w, at, size=0.016):
+    """Something small over the thing at ``at``."""
+    w.add("crumb", synth.box((at[0], at[1], at[2]), (size, size, size)))
+    n = len(w.truth.parts) - 1
+    return {c: w.truth.render(T, K, W, H)[1] == n for c, T in EYES.items()}
+
+
+def test_one_stray_pixel_over_a_pushed_thing_leaves_its_number_and_its_height():
+    w, U = Bench().ready(), shift(0.0, 0.05)
+    w.add("mug", synth.box(MUG, SIZE))
+    assert ids(w.see(8))[-1] == [1]
+    w.put("mug", U)
+    m = crumb(w, (MUG[0], MUG[1] + 0.05, MUG[2] + 0.28))
+    y, x = (int(np.median(i)) for i in np.nonzero(m["left"]))
+    m["left"][y, x] = False                                     # all of it that is measured
+    r = told(w, w.see(14, miss=[lambda c, d: m[c]]))
+    assert ids(r) == [[1]] * 14 and "pose" in r[-1][0] and height(r[-1][0]) < 0.10
+
+
+def test_a_tall_thing_whose_middle_is_hidden_keeps_its_top():
+    w = Bench().ready()
+    w.add("tall", synth.box(MUG, (0.06, 0.05, 0.20)))
+    band = {}
+    for c, T in EYES.items():
+        d, p, _ = w.truth.render(T, K, W, H)
+        v, u = np.indices((H, W))
+        X = (np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones((H, W))], -1) * d[..., None] - T[:3, 3]) @ T[:3, :3]
+        z = X[..., 2] - synth.TABLE_Z
+        band[c] = (p == len(w.truth.parts) - 1) & (z > 0.05) & (z < 0.11)
+    w.robot["left"] = band["left"]                              # the arm for the one camera, no reading for the other
+    x, = w.see(12, miss=[lambda c, d: band[c]])[-1]
+    assert height(x) > 0.18

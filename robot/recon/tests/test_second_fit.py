@@ -169,6 +169,9 @@ def test_uneven_is_the_side_that_leaves_the_common_size():
 
 
 # ------------------------------------------------------------------------------------------------------ what is taken
+TABLE = 0.2              # play(): the height over it is z + TABLE
+
+
 def sized(x, y, z, turn=0.0):
     return box((0.3, 0.1), (x, y, z), turn)[0]
 
@@ -248,7 +251,7 @@ def play(monkeypatch):
         monkeypatch.setattr(fit, "_all_fitted", lambda t, jobs, workers: [(V, F, t.judged(frozenset(), V, F)) for _, V, F in jobs])
         said = []
         F = np.zeros((60, 3), int)
-        out = fit.choose(types.SimpleNamespace(views={}, name=dict(enumerate(names))), {}, {}, {p: {n: (V, F) for n, (V, _) in own.items()} for p, own in things.items()},
+        out = fit.choose(types.SimpleNamespace(views={}, name=dict(enumerate(names)), plane=((0, 0, 1), TABLE)), {}, {}, {p: {n: (V, F) for n, (V, _) in own.items()} for p, own in things.items()},
                          log=said.append)
         return [(n, c.body) for n, c in out.items()], said[len(names):]
     return go
@@ -271,6 +274,16 @@ def test_every_sign_is_needed(play):
     assert play({"a": two(1.0, .5)}) == ([], ["[a] body 1 gains 1.00 but isn't taken: only 50% of the depth pictures speak for it, less than 75%"])
     out, said = play({"a": {"1": (sized(.06, .04, .05), (1.0, .0))}})
     assert out == [] and "there is no second body; only 0% of the depth pictures" in said[0]
+
+
+def test_a_body_that_reaches_into_the_table_is_not_taken(play):
+    """Everything else speaks for it. 9 mm are left to it: the pictures don't tell a thing's foot to the mm."""
+    def sunk(m):
+        V = sized(.06, .04, .05)
+        V = V - [0, 0, V[:, 2].min() + TABLE + m]                               # the table's top is at -TABLE
+        return {"1": (V, (1.0, 1.0)), "2": (V.copy(), (0.0, 0.0))}
+    assert play({"a": sunk(.009)})[0] == [("a", "1")]
+    assert play({"a": sunk(.014)}) == ([], ["[a] body 1 gains 1.00 but isn't taken: it reaches 14 mm under the table"])
 
 
 def test_the_later_body_is_measured_by_the_earlier(play):

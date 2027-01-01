@@ -4,8 +4,9 @@ The network builds a whole body from one picture; its shape is good, its place, 
 body is started from its own place and from the measured points, turned and set upright in several ways; the best starts by
 the score of explain.py have their sides moved to where the pictures want them (sides.py), and the best end counts. A part gives
 way only to its best body, and only where that explains the pictures clearly better, a second body has the same size, and most of
-the depth pictures speak for it: a score alone also falls for a body of a wrong size. The bodies are fitted beside the scan as it
-is; then the largest gain goes first and the others are scored, and asked, again beside what stands by then.
+the depth pictures speak for it: a score alone also falls for a body of a wrong size. None is taken that reaches into the table,
+which no picture shows. The bodies are fitted beside the scan as it is; then the largest gain goes first and the others are
+scored, and asked, again beside what stands by then.
 """
 import copy
 import os
@@ -23,6 +24,7 @@ from .helpers import each
 CLEARLY = 0.135          # a gain in the score over the scatter of things that are right
 AGREE = 2                # another body of the part has every edge within so many tolerances (apart())
 SPEAK = 0.75             # of the depth pictures, so many at least are explained better than by the part
+UNDER_M = 0.010          # a body that reaches further under the table is not what stands on it
 TRIANGLES = 8000         # a body is fitted, and kept, with so many
 CRUMB = 0.02             # a loose piece under this share of the surface is a crumb
 MOST = np.log(1.25)      # no side of a body goes further than this from its common size: the network's proportions are good
@@ -334,11 +336,14 @@ def choose(case, masks, belongs, bodies, workers=8, log=print):
             if g <= CLEARLY:
                 continue
             near = min((apart(own[b][0], own[a][0]) for a, b in combinations(own, 2) if name in (a, b)), default=np.inf)
+            under = -float((own[name][0] @ np.asarray(case.plane[0], float) + case.plane[1]).min())
             no = []
             if near > AGREE:
                 no.append(f"the nearest other body's edges are {near:.2f} tolerances off, more than {AGREE}" if len(own) > 1 else "there is no second body")
             if share < SPEAK:
                 no.append(f"only {share:.0%} of the depth pictures speak for it, less than {SPEAK:.0%}")
+            if under > UNDER_M:
+                no.append(f"it reaches {under * 1000:.0f} mm under the table")
             if no:
                 kept[part] = f"body {name} gains {g:.2f} but isn't taken: " + "; ".join(no)
             else:

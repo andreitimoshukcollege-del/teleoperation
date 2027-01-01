@@ -59,6 +59,25 @@ namespace Teleop.XR
         /// pinch alone (docs/adr/0034 J6). As of the last frame: the two scripts' order is not fixed.
         /// </summary>
         public bool Owns(int hand) => hand >= 0 && hand < 2 && (_aiming[hand] || _holding[hand]);
+
+        private readonly PointerPinch[] _pinches = { new PointerPinch(), new PointerPinch() };
+
+        /// <summary>
+        /// Whether a closed hand's pinch was taken here and the hand was not seen open since, the robot switched on with it included.
+        /// The caller says each frame how far apart a tracked hand's fingertips are: this script looks at no hand with the robot on.
+        /// </summary>
+        public bool HasPinch(int hand, float distance, float clutchRelease)
+        {
+            _pinches[hand].See(true, distance, releaseMeters, clutchRelease);
+            return _pinches[hand].PointerHasIt;
+        }
+
+        private void Take(int hand)
+        {
+            _holding[hand] = true;
+            _pinches[hand].PointerTook();
+        }
+
         private XRHandSubsystem _hands;
         private MaterialPropertyBlock _block;
 
@@ -130,7 +149,7 @@ namespace Teleop.XR
                         side.UpdatePointer(h, tracked, false, from, dir);
                         Show(h, true, from, dir, at, activeColor);
                         _aiming[h] = false;
-                        _holding[h] = true;
+                        Take(h);
                         continue;
                     }
 
@@ -147,7 +166,7 @@ namespace Teleop.XR
                         side.UpdatePointer(h, tracked, false, from, dir);
                         Show(h, true, from, dir, Vector3.Distance(from, _moving[h].GrabPoint(ray)), activeColor);
                         _aiming[h] = false;
-                        _holding[h] = true;
+                        Take(h);
                         continue;
                     }
 
@@ -170,7 +189,7 @@ namespace Teleop.XR
                     side.UpdatePointer(h, tracked, false, from, dir);
                     Show(h, true, from, dir, at >= 0f ? at : sliderAt, activeColor);
                     _aiming[h] = false;
-                    _holding[h] = true;
+                    Take(h);
                     continue;
                 }
 
@@ -181,7 +200,7 @@ namespace Teleop.XR
                     side.UpdatePointer(h, tracked, false, from, dir);
                     Show(h, true, from, dir, displayAt, activeColor);
                     _aiming[h] = false;
-                    _holding[h] = true;
+                    Take(h);
                     continue;
                 }
 
@@ -197,9 +216,9 @@ namespace Teleop.XR
                 bool wasDragging = side != null && side.PointerDragging;
                 if (side != null) side.UpdatePointer(h, tracked && !near, _pinched[h] && !_onCap[h] && !displayFirst && !sliderFirst, from, dir);
                 _aiming[h] = tracked && !near && hitAt >= 0f;
-                if (rising) _holding[h] = _aiming[h];
+                if (rising && _aiming[h]) Take(h);
                 if (!_pinched[h]) _holding[h] = false;
-                if (!wasDragging && side != null && side.PointerDragging) _holding[h] = true;
+                if (!wasDragging && side != null && side.PointerDragging) Take(h);
                 Show(h, tracked && !near, from, dir, hitAt, _pinched[h] || (dragging && side.PointerDragging) ? activeColor : hitAt >= 0f ? hoverColor : idleColor);
             }
         }

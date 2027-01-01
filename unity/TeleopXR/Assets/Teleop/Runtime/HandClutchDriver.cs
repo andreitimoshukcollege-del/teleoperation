@@ -93,16 +93,19 @@ namespace Teleop.XR
             // The display is only offered while the robot cannot move, so a pinch meant for it can
             // never become a clutch on a live arm, and the reverse.
             bool displayOffered = mover != null && !(bridge.MotionEnabled && bridge.HardwareMotionAllowed);
-            bool pointerOwns = handPointer != null && handPointer.Owns(clutchHand == Handedness.Right ? 1 : 0);
+            int handIndex = clutchHand == Handedness.Right ? 1 : 0;
+            bool pointerOwns = handPointer != null && handPointer.Owns(handIndex);
             bool pointing = false;
             Ray ray = default;
             float hitDistance = 0f;
             if (TryPinch(driving, space, out Vector3 point, out Quaternion rotation, out _, out float distance))
             {
+                // A pinch the pointer took never becomes the clutch, the one that pressed ROBOT ON included, until the hand was seen open.
+                bool pointerTook = handPointer != null && handPointer.HasPinch(handIndex, distance, releaseAboveMeters);
                 ray = HandRay(point);
                 pointing = displayOffered && !clutch.IsEngaged && mover.TryHit(ray, out hitDistance);
 
-                if (!clutch.IsEngaged && !moving && distance < engageBelowMeters && !pointerOwns)
+                if (!clutch.IsEngaged && !moving && distance < engageBelowMeters && !pointerOwns && !pointerTook)
                 {
                     // Where the pinch starts decides what it holds: the display under the ray, or the arm.
                     if (pointing)
@@ -115,7 +118,7 @@ namespace Teleop.XR
                         clutch.Engage(point, rotation);
                     }
                 }
-                else if ((clutch.IsEngaged || moving) && distance > releaseAboveMeters)
+                else if ((clutch.IsEngaged || moving) && (distance > releaseAboveMeters || pointerTook))
                 {
                     clutch.Release();
                     if (mover != null) mover.End();

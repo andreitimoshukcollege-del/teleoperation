@@ -233,7 +233,8 @@ three to be useful.
     pointer; the third-person displays (front-left on the operator's left, front-right above the wrist display), all three
     floating and movable.
   - **The clutch and the pointer share the right hand's pinch.** With the robot off, a pinch the pointer owns (its ray on a
-    button, an object or a display) never engages the clutch (`HandClutchDriver.handPointer`, `Fr3HandPointer.Owns`), and
+    button, an object or a display) never engages the clutch (`HandClutchDriver.handPointer`, `Fr3HandPointer.Owns`; since 2027-01-01 such a pinch
+    stays the pointer's until the hand was seen open, the robot switched on with it or not), and
     the pointer, not the clutch, moves the displays. With the robot on the pointer is off, so nothing changes for driving.
   - `just unity-check-xr` checks the twin's ids against the file, the buttons, the pointer and its three displays, the
     clutch's pointer reference and the feeds' ports.

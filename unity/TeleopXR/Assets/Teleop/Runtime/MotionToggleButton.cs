@@ -20,9 +20,9 @@ namespace Teleop.XR
     /// follows the controls either way. The labels show what RobotHost reports: parking, relaxed, a
     /// refused park and why, or waiting for torque.
     ///
-    /// <para>They read the fingertips from XR Hands (<see cref="FingertipPress"/>) rather than being XRI
-    /// interactables, so no ray or pinch can press them from a distance; a clutch pinch elsewhere in the
-    /// room cannot start the robot.</para>
+    /// <para>They read the fingertips from XR Hands (<see cref="FingertipPress"/>). While the robot is not on, a pinch with
+    /// the hand's ray on a button presses it from a distance too (<see cref="Fr3HandPointer"/>); that pinch never becomes the
+    /// clutch.</para>
     /// </summary>
     public sealed class MotionToggleButton : MonoBehaviour
     {

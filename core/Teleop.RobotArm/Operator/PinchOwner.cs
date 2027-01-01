@@ -20,7 +20,7 @@ namespace Teleop.RobotArm.Operator
         /// </summary>
         public void See(bool tracked, double distance, double pointerRelease, double clutchRelease)
         {
-            PointerHasIt = false;
+            if (tracked && distance > pointerRelease && distance > clutchRelease) PointerHasIt = false;
         }
     }
 }

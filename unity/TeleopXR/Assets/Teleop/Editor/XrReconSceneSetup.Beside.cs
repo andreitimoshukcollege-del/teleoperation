@@ -30,7 +30,8 @@ namespace Teleop.XR.Editor
         {
             const double WithinSeconds = 0.5; // of the check's clock
             const float Aside = 0.15f;
-            float[] both = { 0.10f, 0.35f, -0.55f, -0.50f, 0.20f, 0.30f }, copys = { 0.40f, 0.60f, -0.75f, -0.70f, -0.20f, 0.70f };
+            float[] both = { 0.10f, 0.35f, -0.55f, -0.50f, 0.20f, 0.30f };
+            float[] copys = { 0.26f, 0.51f, -0.71f, -0.66f, 0.04f, 0.70f }; // each arm joint under BesideRobot.FarDegrees from the robot's
             Color amber = new Color(1f, 0.75f, 0.25f), red = new Color(1f, 0.31f, 0.31f);
             WorldFeed.BesideRun run;
             try
@@ -91,7 +92,7 @@ namespace Teleop.XR.Editor
             run.CheckArm(true, copys, "the copy's", Bad);
             run.CheckArm(false, both, "the robot's", Bad);
             if (!run.FaintGripperShown) Bad("the faint arm has no gripper though the robot reports it");
-            Says("SIMULATION", amber);
+            Says("REAL ROBOT + SIMULATION", amber);
             run.CheckThings(Bad);
             Vector3 arms = (Middle(run.Solid.gameObject) + Middle(run.Faint.gameObject)) / 2f;
             int faint = Seen(run.Faint.gameObject, arms, 50f, Png("1-together")), solid = Seen(run.Solid.gameObject, arms, 50f, Png("1-together"));
@@ -132,7 +133,17 @@ namespace Teleop.XR.Editor
             if (run.Label != null) Seen(run.Label.transform.parent.gameObject, run.Label.transform.position, CloseupFov, Png("3-person"));
             run.Person = false;
             Until(() => run.Beside.Text == null, 2, "not said any more");
-            Says("SIMULATION", amber);
+            Says("REAL ROBOT + SIMULATION", amber);
+            Done();
+
+            Row("3b the real arm elsewhere");
+            run.CopyHost.Joints = new[] { 0.80f, 0.51f, -0.71f, -0.66f, 0.04f, 0.70f };
+            Until(() => run.Beside.Text == BesideRobot.RealElsewhereText, BesideRobot.ElsewhereSeconds + WithinSeconds, "said");
+            Says(BesideRobot.RealElsewhereText, red);
+            if (!run.Beside.DrawCopy) Bad("the copy is not drawn any more");
+            run.CopyHost.Joints = copys;
+            Until(() => run.Beside.Text == null, WithinSeconds, "not said any more");
+            Says("REAL ROBOT + SIMULATION", amber);
             Done();
 
             // The simulated arm's frames end; its world's go on and have a thing elsewhere, which must not be drawn.
@@ -543,6 +554,7 @@ namespace Teleop.XR.Editor
                     var all = new List<string>
                     {
                         BesideRobot.NoConnectionText, BesideRobot.NoTableText, BesideRobot.ArmOffText, BesideRobot.ArmElsewhereText, BesideRobot.LostText, BesideRobot.PersonText,
+                        BesideRobot.RealElsewhereText, BesideRobot.NotShownText, BesideRobot.RealElsewherePersonText, BesideRobot.NotShownPersonText,
                         BesideRobot.RobotParkingText, BesideRobot.RobotSilentText, BesideRobot.RobotBoardText, BesideRobot.RobotConnectingText,
                         JetRoverBeside.NoAddressText, JetRoverBeside.SameHostText, JetRoverBeside.FailedText,
                     };

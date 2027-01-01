@@ -437,8 +437,9 @@ The recipes:
   headset is on USB.
 - **`just recon-second`** runs the optional second pass over the last scan ("The second pass", below).
 - **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
-  auto policy for `auto-on`), and keeps pipeline.json `listening`. With `warm=true` (the default) it
-  also keeps the build's warm server running for as long as it runs (`just recon-warm`, below).
+  auto policy for `auto-on`), and keeps pipeline.json `listening`. With `true` as its first argument (the
+  default; `warm=true` would read as another word) it also keeps the build's warm server running for as
+  long as it runs (`just recon-warm`, below).
 - **`just recon-warm [idle_exit_s]`** runs the build's warm server on the GPU machine for a session.
 
 All of them live in `robot/recon/recon-run.sh` and `robot/recon/recon-warm.sh` (their headers list every
@@ -556,7 +557,7 @@ does not answer, every capture runs through femto-record as before.
 - **Status is asynchronous.** Each stage leaves its pipeline.json write to a background writer, which
   sends the newest; the pipeline never waits for the robot's ssh.
 - **The build's warm server** (`python -m teleop_recon warm`, the build's `teleop_recon/warm.py`) keeps
-  the models loaded between builds. `just recon-warm` (and `just recon-serve warm=true`) run one for the
+  the models loaded between builds. `just recon-warm` (and `just recon-serve`, or `just recon-serve true`) run one for the
   session on `$RECON_GPU_RUNS/warm/warm.sock`, from this checkout's code; a run whose code matches it
   (the server's fingerprint) builds there. Otherwise the run starts its own server for its build (ready
   in about 7 s, while the cameras record; 28 s the first time on a machine), and with no server it builds

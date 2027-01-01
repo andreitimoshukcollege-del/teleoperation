@@ -86,9 +86,11 @@ class Run:
         try:
             repo = os.path.join(t, "repo")
             for d in ("bin", "pc", "robot", "gpu", "repo/robot/recon/teleop_recon", "repo/robot/jetrover/urdf",
-                      "repo/core/RobotProfiles", "robot/scenarios/recon-scan"):
+                      "repo/core/RobotProfiles", "robot/scenarios/recon-scan", "gpu/envs/teleop-recon/bin"):
                 os.makedirs(os.path.join(t, d))
             open(os.path.join(repo, "core/RobotProfiles/jetrover.json"), "w").close()
+            # An environment without a Python: the scan asks for it before its question.
+            open(os.path.join(t, "gpu/envs/teleop-recon/bin/activate"), "w").close()
             for n in ("femtod_job.py", "rescan_still.py"):
                 open(os.path.join(repo, "robot/recon", n), "w").close()
             with open(script) as f:

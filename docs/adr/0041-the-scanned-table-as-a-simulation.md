@@ -257,9 +257,10 @@ slice inside a second thing.
   the copy's throws.
 - **The robot never depends on the copy.** No command to the robot passes through it, and nothing it says changes one.
   If it stops, the headset goes back to the predicted arm and says so. The things stay where the simulation last had them.
-- **The robot's state wins.** When the robot is off, stopped, refused or in fault, the headset stops commanding the copy
-  too and shows the robot's reason.
-- The mode is offered only after the copy's arm stands at the robot's joints, which come with the reports.
+- **The robot's state wins.** When the robot is off, stopped or in fault, the headset stops commanding the copy
+  too and shows the robot's reason. A robot that refused OFF still holds its arm: the copy stays, and the label says why.
+- The mode is offered only after the copy's arm stands at the robot's joints, which come with the reports. If the real arm later
+  stands elsewhere, or isn't measured, the label says so (section 12).
 - **The copy hides the delay between itself and the robot, and no more.** In the lab it stands beside the operator and
   the delay to the robot is emulated. From home, a copy on the lab's machine is as far away as the robot and hides
   nothing. Only a copy at home would. It would need no renderer there, but that is not tried (open question 1).
@@ -512,7 +513,12 @@ where it is. During live correction this is the exception.
 Built:
 
 - **A label that cannot be switched off:** "SIMULATION" (before the start with the count of section 5), "SIMULATION STOPPED"
-  when the frames stop, or for 3 s the reason of a refusal.
+  when the frames stop, or for 3 s the reason of a refusal. While the robot is commanded beside the copy it reads "REAL ROBOT +
+  SIMULATION" (2027-01-01).
+- **Beside the robot, where the real arm is** (2027-01-01): red "THE REAL ARM IS ELSEWHERE: LOOK AT THE FAINT ARM" when one of its
+  joints stands still more than 10 degrees from the copy's for 2 s plus the measured round trip (at most 5 s of it), until it is
+  near or moves again; "THE REAL ARM IS NOT SHOWN: NO MEASUREMENT" while its joints are not measured. Words only: what is
+  commanded and drawn stays the same.
 - A corrected or newly added thing pulses yellow, as changed parts do today. A thing taken up is faint for 10 s (section 5).
 - A new thing is solid in its own colours. One that may be a known thing that is missing is an outline with "new?" over it
   (section 11).

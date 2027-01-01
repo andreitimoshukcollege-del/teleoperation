@@ -42,6 +42,7 @@ namespace Teleop.RobotArm.Power
         private bool _relaxWanted;
         private bool _holdWanted;
         private uint _requestSequence;
+        private long _requestSinceTicks;
         private bool _requestSent;
         private ArmPowerState _robotState;
         private bool _haveStatus;
@@ -76,7 +77,9 @@ namespace Teleop.RobotArm.Power
         public void SetMode(OperatorMotionMode mode, long now)
         {
             Mode = mode;
+            Reason = ArmPowerReason.None;
             _requestSent = false;
+            _requestSinceTicks = now;
             _relaxWanted = mode == OperatorMotionMode.Off;
             _holdWanted = mode == OperatorMotionMode.On && RobotDown(now);
             // A changed mode goes out at once, in a request or the next heartbeat.
@@ -89,7 +92,8 @@ namespace Teleop.RobotArm.Power
             _robotState = state;
             _haveStatus = true;
             _lastStatusTicks = now;
-            Reason = reason;
+            // Only the answer to an OFF carries its reason, the heartbeats' answers after it none: while the arm holds it stays true.
+            if (reason != ArmPowerReason.None || Mode != OperatorMotionMode.Off || state != ArmPowerState.Holding) Reason = reason;
             RemainingDeg = remainingDeg;
             bool answersRequest = _requestSent && unchecked((int)(echoSequence - _requestSequence)) >= 0;
 
@@ -106,6 +110,7 @@ namespace Teleop.RobotArm.Power
                 if (down && !_holdWanted)
                 {
                     _holdWanted = true;
+                    _requestSinceTicks = now;
                     _requestSent = false;
                     _lastSentTicks = long.MinValue;
                 }
@@ -175,7 +180,10 @@ namespace Teleop.RobotArm.Power
             }
         }
 
-        /// <summary>The latest status's reason: why a relax was refused or ended in holding; None otherwise.</summary>
+        /// <summary>
+        /// Why a relax was refused or ended in holding; None otherwise. In Off it stays until the robot reports parking or relaxed or
+        /// a mode is set; in the other modes it is the latest status's. <see cref="MayCommand"/> does not depend on it.
+        /// </summary>
         public ArmPowerReason Reason { get; private set; }
 
         /// <summary>The latest status's distance from the rest pose, degrees; NaN when unknown.</summary>
@@ -183,6 +191,9 @@ namespace Teleop.RobotArm.Power
 
         /// <summary>A relax or hold request is out and not answered yet.</summary>
         public bool RequestPending => RequestsAllowed && (_relaxWanted || _holdWanted);
+
+        /// <summary>A request is out and not answered for longer than this many seconds.</summary>
+        public bool UnansweredFor(double seconds, long now) => RequestPending && now - _requestSinceTicks > (long)(seconds * _tps);
 
         /// <summary>Seconds since the latest status; infinity before the first.</summary>
         public float SecondsSinceStatus(long now) => _haveStatus ? (now - _lastStatusTicks) / (float)_tps : float.PositiveInfinity;

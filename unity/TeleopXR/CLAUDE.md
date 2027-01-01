@@ -85,12 +85,14 @@ Contents:
     `TwinGripper` shows the gripper's reading (motor 10 is read back since PR #70); its open and
     closed pulses are uncalibrated, so the fraction is approximate.
   - **`MotionToggleButton`, the robot's power and pause buttons, on the bench's front-left corner**
-    (docs/adr/0023 decision 5). Press them down with a fingertip. Only a fingertip counts; no ray or
-    far pinch can press them. The robot is **off at every launch**.
+    (docs/adr/0023 decision 5). Press them down with a fingertip, or, while the robot is not on, point a hand's
+    ray at them and pinch; that pinch never becomes the clutch until the hand was open again. The robot is **off at every launch**.
     - **Power (the big one): red `ROBOT OFF`, green `ROBOT ON`.** On switches the arm's torque on, and
       no command goes until RobotHost reports the arm holding (`STARTING`). Off parks the arm at its
       rest pose and then switches torque off (`PARKING N°`, then `relaxed`). If RobotHost refuses the
-      park, the label says why, and the arm keeps its torque where it stopped.
+      park, the label reads `ROBOT NOT OFF` and why until something else is asked or reported, and the arm keeps its
+      torque where it stopped. `ROBOT OFF` is said only when the robot reports relaxed: no answer is `ROBOT OFF?`, and an
+      arm that holds with nothing asked `ARM HOLDING`. The hand's line begins with the same words (`PAUSED` when paused).
     - **PAUSE (the small one to its left), amber when paused.** It works only while the robot is on.
       Paused sends nothing and keeps torque on, so the arm holds where it is; press PAUSE or power to
       go on again. Use it instead of power when you do not want the arm to relax.

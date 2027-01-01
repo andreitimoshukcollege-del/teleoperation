@@ -85,7 +85,7 @@ namespace Teleop.XR
         /// <summary>Warnings show in full for this long after a scan swaps in (or they change), then collapse to a count.</summary>
         public const float WarningsFullSeconds = 10f;
 
-        /// <summary>A sweep's hands-off hold outlasts a lost link by this much (the arm may still be moving).</summary>
+        /// <summary>A sweep's hands-off hold outlasts a lost link by this much (the arm may still be moving). Beside a copy the robot's own sweep is held by the same rule, ReconScanState.ArmMaySweep.</summary>
         public const float HoldAfterLostSeconds = 30f;
 
         /// <summary>The hand is busy within this long after driving the arm, or with a fingertip this close to a control.</summary>

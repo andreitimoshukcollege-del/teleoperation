@@ -554,11 +554,13 @@ install-galaxy app="robot":
     just _adb devices -l
     just _adb install -r "$(wslpath -m "$apk")"
 
-# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. `app=sim` refuses it. The host may have a port base too, for a second simulated table that plays the robot (`just isaac-scan-host ... beside=twin`): `just push-galaxy-config <GPU machine>:6100 true false robot copy=<GPU machine>`.
+# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. The arguments go by their place, without names (only the copy has one): address, motion, discover, app, copy. Motion `false` (`just push-galaxy-config auto false`) sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. Discover `false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. App `sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. App `sim` refuses it. The host may have a port base too, for a second simulated table that plays the robot (`just isaac-scan-host ... beside=twin`): `just push-galaxy-config <GPU machine>:6100 true false robot copy=<GPU machine>`.
 [group('headset (Galaxy XR)')]
 push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot" copy="":
     #!/usr/bin/env bash
     set -euo pipefail
+    # The arguments go by their place: `motion=false` in the first one would be the address, and hardware motion would stay on.
+    case '{{host}}{{motion}}{{discover}}{{app}}' in *=*) echo "error: arguments go by their place, without names: just push-galaxy-config <address|auto> <motion: true|false> <discover: true|false> <app: robot|sim> copy=<address>; for example, with hardware motion off: just push-galaxy-config auto false. Nothing was pushed" >&2; exit 1 ;; esac
     case "{{motion}}" in true|false) ;; *) echo "error: motion must be true or false, got '{{motion}}'" >&2; exit 1 ;; esac
     case "{{discover}}" in true|false) ;; *) echo "error: discover must be true or false, got '{{discover}}'" >&2; exit 1 ;; esac
     just _galaxy-app-id "{{app}}" > /dev/null
@@ -567,12 +569,12 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
     # The sim app must never be pointed at the real robot: it needs the GPU machine's address, and never discovers.
     if [ "{{app}}" = sim ]; then
         case "{{host}}" in auto|"") echo "error: app=sim needs the Isaac host's address (the GPU machine): just push-galaxy-config <address> true false sim" >&2; exit 1 ;; esac
-        [ "{{discover}}" = false ] || { echo "error: app=sim never discovers (it would find the real robot): pass discover=false" >&2; exit 1; }
+        [ "{{discover}}" = false ] || { echo "error: app=sim never discovers (it would find the real robot): just push-galaxy-config <address> true false sim" >&2; exit 1; }
     fi
     given="{{host}}"; base=""
     case "$given" in *:*)
         base="${given##*:}"; base="${base:-none}"; given="${given%:*}"
-        [ "{{app}}" = robot ] && [ "{{discover}}" = false ] || { echo "error: <address>:<port base> is for a simulated table that plays the robot: app=robot with discover=false, so the real robot is never found instead" >&2; exit 1; } ;;
+        [ "{{app}}" = robot ] && [ "{{discover}}" = false ] || { echo "error: <address>:<port base> is for a simulated table that plays the robot: just push-galaxy-config <address>:<port base> true false robot, so the real robot is never found instead" >&2; exit 1; } ;;
     esac
     host=$(just _robot-host "$given")
     # The headset has no Tailscale. When this PC can only reach the robot through it (it is on
@@ -2846,11 +2848,11 @@ deploy-ros activate="true" remote_host=default_jetrover_host remote_user="jetson
     "
     just ros-check 4
 
-# Print systemctl status for the Jetson-side services (teleop-robothost, jetrover-relay, jetrover-arm-control) in one shot -- see robot/systemd/README.md
+# Print systemctl status for the Jetson-side services (teleop-robothost, jetrover-relay, jetrover-arm-control) in one shot, and the commits RobotHost and the ROS side were deployed from (the way back) -- see robot/systemd/README.md
 [group('robot: checks and diagnostics (nothing moves)')]
 robot-status remote_host=default_jetrover_host remote_user="jetson":
     ssh -o StrictHostKeyChecking=accept-new "{{remote_user}}@$(just _robot-host "{{remote_host}}")" \
-        "systemctl status teleop-robothost jetrover-relay jetrover-arm-control --no-pager -n 5"
+        "systemctl status teleop-robothost jetrover-relay jetrover-arm-control --no-pager -n 5; s=\$?; for c in robothost teleop_ros; do echo \"\$c runs \$(cat ~/\${c}_current/BUILD_INFO 2>/dev/null || echo 'an unknown commit: no BUILD_INFO')\"; done; exit \$s"
 
 # Read-only: the Jetson's Wi-Fi profiles, visible networks, IPv4/IPv6 addresses, routes and Tailscale state -- moves nothing; run before and after `robot-wifi-join`
 [group('robot: checks and diagnostics (nothing moves)')]
@@ -5784,7 +5786,7 @@ recon-second *args:
 recon-deliver file:
     bash robot/recon/recon-run.sh deliver "{{file}}"
 
-# Keep the robot's recon folder listening for the headset (docs/recon-scan-delivery.md section 8): tails ~/recon/requests.log and runs just recon-rescan once per batch of RESCAN requests (a busy run, exit 75, is logged and skipped), logs auto re-scan on/off, and rewrites pipeline.json every 15 s with listening true and calibration_ready (whether a session calibration stands), so the headset offers RESCAN only while this runs. warm=true (the default) also keeps the build's warm server running on the GPU machine for as long as this runs (just recon-warm with `workers` fit workers, default 1; log $RECON_SESSION_DIR/warm.log; about 3.4 GB of GPU memory once it has built), with a warm-up build at its start and after each full scan, so each re-scan's build is warm (measured 19.4-19.8 s against 35-40 s cold). Enter (or Ctrl+C) stops it and writes listening false. Moves nothing itself; with the robot's femtod the camera senders keep streaming through a re-scan, without it they stop for about 15 s
+# Keep the robot's recon folder listening for the headset (docs/recon-scan-delivery.md section 8): tails ~/recon/requests.log and runs just recon-rescan once per batch of RESCAN requests (a busy run, exit 75, is logged and skipped), logs auto re-scan on/off, and rewrites pipeline.json every 15 s with listening true and calibration_ready (whether a session calibration stands), so the headset offers RESCAN only while this runs. Its first argument, true (the default), also keeps the build's warm server running on the GPU machine for as long as this runs (just recon-warm with `workers` fit workers, default 1; log $RECON_SESSION_DIR/warm.log; about 3.4 GB of GPU memory once it has built), with a warm-up build at its start and after each full scan, so each re-scan's build is warm (measured 19.4-19.8 s against 35-40 s cold). Enter (or Ctrl+C) stops it and writes listening false. Moves nothing itself; with the robot's femtod the camera senders keep streaming through a re-scan, without it they stop for about 15 s
 [group('robot: checks and diagnostics (nothing moves)')]
 recon-serve warm="true" workers="1":
     #!/usr/bin/env bash

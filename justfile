@@ -5773,6 +5773,12 @@ recon-scan *args:
 recon-rescan *args:
     bash robot/recon/recon-run.sh rescan "$@"
 
+# The optional second pass over the last scan (docs/recon-scan-delivery.md section 8): a shape network on the GPU machine (net=<folder>, or RECON_SHAPE_NET) builds the things the scan doubts once more, and the new scan is delivered if one became better; nothing moves
+[group('robot: checks and diagnostics (nothing moves)')]
+[positional-arguments]
+recon-second *args:
+    bash robot/recon/recon-run.sh second "$@"
+
 # Offer a scan file (TSCN, docs/recon-scan-format.md) to the headset through the robot (docs/recon-scan-delivery.md): copies it to the robot's ~/recon/.current.tscan.tmp, checks its sha256 there and renames it to current.tscan, which RobotHost offers within a second; keeps a copy as $RECON_SESSION_DIR/current.tscan; and, when a Galaxy XR is on USB, also pushes it there (just push-galaxy-scene; RECON_PUSH_USB=false skips). Writes pipeline.json delivering, then delivered. RECON_ROBOT_HOST=user@host or local:<dir> picks another target (default the robot, looked up). Moves nothing
 [group('robot: checks and diagnostics (nothing moves)')]
 recon-deliver file:

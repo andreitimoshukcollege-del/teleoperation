@@ -435,6 +435,7 @@ The recipes:
   anything else runs: on 2026-12-20 both recorded colour only while reporting their DC plugged.
 - **`just recon-deliver file`** delivers to the Jetson, and also runs `push-galaxy-scene` when a
   headset is on USB.
+- **`just recon-second`** runs the optional second pass over the last scan ("The second pass", below).
 - **`just recon-serve`** tails `requests.log`, runs `recon-rescan` for each `rescan` (and Watch's
   auto policy for `auto-on`), and keeps pipeline.json `listening`. With `warm=true` (the default) it
   also keeps the build's warm server running for as long as it runs (`just recon-warm`, below).
@@ -464,6 +465,9 @@ argument). Arguments are `key=value`:
   femto-record (`dabai=depth`) even when femtod answers, so the two side pictures on the headset stand still
   during it, and there is about 1.4 MB/s more to copy (an estimate). A sweep with little or no such depth gives a
   note, not a failed scan. recon-rescan refuses it. **Not run at the robot yet.**
+- **`keep_state=true`** (scan, rescan; off by default, `RECON_KEEP_STATE=true` for a session): the build also keeps
+  what a second pass needs, as `out/scan.state` in the run's folder on the GPU machine.
+- **`run=<name or path>`, `net=<folder or command>`** (recon-second): below.
 - `environment=`, `speed=`, `seconds=`, `object_height_cm=`, `camera_mount=`, `still_s=`, `sweep_s=`,
   `depth_mode=` (default `wfov_binned`, femtod's mode), `auto=watch`, `why=`.
 
@@ -478,6 +482,31 @@ argument). Arguments are `key=value`:
   makes).
 - The run waits up to `RECON_GPU_WAIT_S` (300 s) for `RECON_GPU_MIN_FREE_MIB` (10000) of GPU memory, because
   the machine is shared.
+
+**The second pass (optional).** `just recon-second` goes over a finished scan once more: a pretrained shape network
+(docs/adr/0042) builds the things the scan itself doubts, and a body of its takes a thing's place only where it explains the
+pictures clearly better and a second body has the same size. Nothing calls it by itself.
+
+- **When.** After a scan in which a thing looks wrong. Nothing moves and nothing is recorded. The first scan stays on offer
+  and can be used until the new one is delivered, but no other recon run can start meanwhile (one lock).
+- **What it needs.** The network on the GPU machine (`robot/recon/shape_net/README.md`), named by `net=` or for a session
+  `RECON_SHAPE_NET`: its folder, or a whole command; `~` is the home there. 22 GB of free GPU memory. The run's
+  `scan.state`. A run without one is built once more from its recordings first; `keep_state=true` at the scan saves that.
+  A re-scan that took things over from the scan before it can't have a second pass: make a full scan.
+- **When it declines.** When fewer than 4 of the arm camera's pictures share points with a fixed camera's, or the scan had no
+  sweep, it leaves the scan as it is, says why, also in the headset's status line, and ends with 0.
+- **Which scan.** The last finished run on the GPU machine, or `run=<name>`.
+- **How long.** Some minutes: 3.6 for two doubted things (measured once, 2026-12-31). The network loads in 13 s and takes
+  about 6 s a body, at most 20, with two to four bodies for each doubted thing; the fit comes after it. It waits up to
+  `RECON_GPU_WAIT_S` for the GPU.
+- **What comes out.** The doubted things, and the gain for each replaced one (also `second.json` in the run's local folder).
+  The new scan is delivered only if something was replaced (`deliver=false`: not at all). A scan has one second pass.
+- **A pass that was stopped** keeps its finished bodies in the run's `second/work/` on the GPU machine; the next call goes on there.
+- **How to go back.** The first scan stays beside the new one as `scan.first.tscan`, in the run's `out/` on the GPU machine
+  and in the second pass's local run folder: `just recon-deliver <that folder>/scan.first.tscan`. `scan.tscan` there is the new one.
+- **Exit codes.** 0: done, also when nothing was replaced or it declined. 1: failed. 2: wrong use, no network, or this run
+  can't have a second pass. 75: another run holds the lock, or the GPU stayed busy. After anything but 0 the scan on offer
+  is the one from before, unless the message says that the delivery failed: then the new scan is in the local run folder.
 
 **The Femtos through femtod (2026-12-17).** The robot's resident service femtod (docs/femtod-protocol.md)
 keeps both Femtos streaming into a ring, so a capture no longer stops the camera senders or starts the

@@ -39,6 +39,7 @@ from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, par
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
+from .second import state
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -509,12 +510,13 @@ class Build:
     pair_path = None    # the file in pair_dir with what is known of the two fixed cameras (pair)
     arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
+    state_path = None
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
 
     def __init__(self, recordings, calib, out, jlogs=None, takes_root=None, cameras=None, environment="",
                  scan_id=None, fmt=None, allow_failed_calib=False, debug_dir=None, profile=REPO_PROFILE, seed=0,
                  weight_min=WEIGHT_MIN, max_frames=None, calib_notes=(), room=True, surroundings=True, pair_dir=None,
-                 wires=True, arm_depth=True, log=print):
+                 wires=True, arm_depth=True, keep_state=None, log=print):
         self.recordings, self.calib_path, self.out = list(recordings), calib, out
         self.calib_notes = list(calib_notes or ())
         self.jlogs, self.takes_root, self.only = jlogs, takes_root, cameras
@@ -523,6 +525,8 @@ class Build:
         self.profile, self.rng, self.weight_min, self.max_frames = profile, np.random.default_rng(seed), weight_min, max_frames
         self.profile_zeros = profile_zeros(profile)  # read now: a missing profile fails before the build
         self.log, self.seed = log, seed
+        self.state_path = keep_state        # where what the second pass needs is kept (second/state.py)
+        self.drop_state()
         self.warnings = []                  # internal errors a build survived (a fit that raised): manifest, summary
         self.room = room                    # the room beyond the table (floor, backdrop) and LaMa hole filling
         self.surroundings = surroundings    # the fixed cameras' bodies, what stands around the box, the whole table
@@ -2844,6 +2848,32 @@ class Build:
             cams = self.cameras_now()
             optional("this scan for the re-scans", lambda: kp.save(self.keep_path(), self.out, cams, self.kept), lambda: None, self.warn)
 
+    # ------------------------------------------------------------------------------------------------------ for the second pass
+    def drop_state(self):
+        """No file stays at the kept state's place but this scan's own: an earlier scan's goes, and that of a build that fails."""
+        if self.state_path:
+            try:
+                os.remove(self.state_path)
+            except FileNotFoundError:
+                pass
+            except OSError as ex:
+                self.log(f"WARNING [kept state] {type(ex).__name__}: {ex}; the old one is still there")
+
+    def keep_state(self):
+        """What the second pass needs of this build. The scan is the same with it, without it and when it fails, so the log alone tells of it."""
+        if not self.state_path:
+            return
+        if self.kept is not None and self.kept.things:      # they are no seeds of this build: it has neither masks nor pictures of them
+            self.log(f"  state not kept: {len(self.kept.things)} things are taken over from the scan before, and what their shapes were made from "
+                     "is not known here; a second pass needs a scan that built all its things itself")
+            return
+        t = time.perf_counter()
+
+        def save():
+            state.save(self.state_path, self)
+            self.log(f"  state kept for a second pass: {os.path.getsize(self.state_path) / 1e6:.1f} MB in {time.perf_counter() - t:.1f} s")
+        optional("kept state", save, lambda: None, lambda name, text: self.log(f"WARNING [{name}] {text}"))
+
     # ------------------------------------------------------------------------------------------------------ wires
     wire_step = tubes = wire_places = pair_dir = None
     wire_arm = ()
@@ -3350,6 +3380,7 @@ class Build:
                 self.arm_pictures.stopped = True
             if getattr(self, "sam_ahead", None) is not None:
                 self.sam_ahead.pool.shutdown(wait=False, cancel_futures=True)
+            self.drop_state()
             raise
 
     def settle(self):
@@ -3405,6 +3436,7 @@ class Build:
             self.for_wires(self.give_wires)
         with self.T("fit"):
             self.fit()
+        self.keep_state()
         with self.T("parts"):
             parts = self.parts_geometry()
         with self.T("texture"):

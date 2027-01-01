@@ -9,7 +9,7 @@ to the robot or the headset. The scan reaches the headset through `just push-gal
 
 ```bash
 python -m teleop_recon build --recording DIR [--recording DIR ...] --calib FILE --out scan.tscan \
-    [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--pair-dir DIR] \
+    [--environment NAME] [--debug-dir DIR] [--cameras wrist] [--pair-dir DIR] [--keep-state FILE] \
     [--allow-failed-calib --calib-note TEXT]
 python -m teleop_recon evaluate --scan scan.tscan --recording DIR --calib FILE --out DIR [--outlines FILE]
 python -m teleop_recon twin-calib --take TAKE --out calib.json
@@ -27,6 +27,10 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --record
     the same calibration (re-scans) use it (CALIBRATION.md, "The build corrects what it can see"). `recon-run.sh` sets it.
     A full scan also leaves its cables there, with the fixed cameras' pictures, and a re-scan takes over those that its own
     pictures show unchanged, with what the robot hides of them (`wirekeep.py`; ADR 0040, amendment 16, item 7).
+  - `--keep-state FILE` also keeps what the build knew when its fits were done (cut-outs, masks, pictures, depth), which a
+    second pass over the finished scan needs (`second/state.py`). The scan is the same with and without it, and a failure
+    is a warning in the log. A re-scan that takes things over from the scan before it keeps nothing and says so: it has no
+    masks of them.
 - `evaluate`: scores a scan against the recordings and writes `metrics.json` and images:
   - side-by-side and object views;
   - per-object mask IoU per fixed view, with SAM 2.1 masks of the real frames. SAM is prompted with the scan's own
@@ -50,6 +54,10 @@ python -m teleop_recon live --scan scan.tscan --calib FILE --before DIR --record
 `just recon-scan arm_depth=true` also records the arm camera's depth map while the arm sweeps (`front/` in the sweep's
 folder; off by default). The two side pictures on the headset stand still meanwhile and there is more data to copy. It has
 not been run at the robot yet; more in docs/recon-scan-delivery.md, "PC side".
+
+`just recon-second` runs the optional second pass over the last scan on the GPU machine and delivers the new scan if something
+became better. `keep_state=true` for `just recon-scan` and `just recon-rescan` keeps what it needs (docs/recon-scan-delivery.md,
+"The second pass").
 
 ## What the build does
 
@@ -170,6 +178,77 @@ tagged measured, completed or mixed. The manifest carries:
 - the corrections of the cameras' poses (`registration`);
 - the parts and their scores;
 - `recon_scan_build_s` by stage.
+
+## The second pass (optional)
+
+After a finished scan one more command can go over the things that the scan itself doubts. A pretrained network, SAM 3D
+Objects (source, licence and versions: `shape_net/README.md`), builds each of them again as a whole body from one picture. The
+pass fits those bodies to all cameras and puts one in the old part's place only where the pictures speak for it. Nothing calls
+it by itself, and without it a scan is what it was. Why it is built like this: docs/adr/0042.
+
+```bash
+python -m teleop_recon build ... --out scan.tscan --keep-state scan.state
+python -m teleop_recon second --scan scan.tscan --state scan.state --net <folder of the network>
+```
+
+For a scan made with the recipes, `just recon-second` does this on the GPU machine and delivers the result.
+
+**When to use it.** When a thing in a finished scan looks wrong: a ring that became a block, an open box without its inside.
+It can't bring back a thing that the scan doesn't have. On simulated tables it made far more things right than it
+lost. Its use on real tables isn't shown yet (below), so it stays off unless asked for.
+
+**What it needs.** The network, installed on the GPU machine, and 22 GB of free GPU memory. And what the build knew: the file
+of `--keep-state` (at most 2.5 s and 3 to 23 MB a scan). Use it with the version that wrote it: no version is checked, and a
+state that can't be read ends the pass with an error. A re-scan that takes things over from the scan before it keeps no state,
+so it can't have a second pass. Open only states that you made yourself: reading one can run code.
+
+**When it declines.** It runs only when at least 4 of the arm camera's pictures share points with a fixed camera's. Otherwise
+nothing says for sure where the arm stood. Then, and for a scan made without a sweep of the arm, it declines before the network
+is loaded, leaves the file as it is, says why (also in the headset's status line) and ends with exit code 0. The summary
+(`--json`) has it as `declined`.
+
+**What it does.**
+
+1. Every part has a score: how badly it explains the cameras' outlines and depths. Over 0.685 it is doubted.
+2. The network gets one or two pictures of each doubted part and makes two bodies from each.
+3. Each body is fitted to all cameras: place, turn and size.
+4. Only the body with the largest gain can take the part's place, and only when all of this holds:
+   - the score falls by more than 0.135;
+   - another body of the same part has the same size: every edge within twice 3 mm, or twice 2 % where that is more;
+   - at least 3 of 4 depth pictures are explained better by it than by the part;
+   - it reaches no more than 10 mm under the table.
+5. The new part keeps its name and its place in the file, and gets new paint and new solid pieces. Every other part stays as
+   it was to the byte, except a rough neighbour that had taken a piece of the thing's surface: it loses that piece.
+
+**How long.** 2 to 3 s when nothing is doubted; then the scan stays as it is. Otherwise one to four minutes: 78 to 195 s on
+the eight unseen tables where something was doubted, 102 s in the middle, with at most 20 GB of the GPU's memory. The
+network loads in 13 s and needs about 6 s a body. `--wait` is how long it waits for a busy GPU; then it ends with exit code 75.
+
+**How good it is.** Counted on simulated tables. *Right*: every edge within 3 mm or 2 %, and limits for place, turn and surface.
+
+- Ten tables that nobody had looked at, 68 things, counted once: 29 -> 34 right, 5 won, none lost. Within 10 mm 50 -> 53,
+  missing 3 -> 2, none joined with another. Every limit set before that count held.
+- Known tables, the bodies and fits taken from an earlier run: ten with 73 things 28 -> 33 right, none lost; 25 with 178
+  things 92 -> 107, none lost (the choice was made on these); 25 with 186 things 82 -> 93, 13 won and 2 lost. The whole
+  command gave the same on the ten, but one mug that was wrong before came out worse.
+- All these counts had the arm camera's depth. The robot's usual scan records none, and is less exact without it: on those ten
+  known tables 17 of 73 things were right instead of 28. The pass made that 20, 3 won and none lost.
+- **On the lab's own recordings it has changed nothing yet, so its use on real tables isn't shown.** Of five,
+  three decline: one of 3 December, where the arm's pictures shared no points with a fixed camera's and the first version
+  made two boxes worse, and two made without a sweep. On the other two nothing is doubted.
+
+**What it gets wrong.**
+
+- Two things that touch can become one body, and then the operator can't lift one of them. No rule looks for this.
+- A body can stand some mm too high or too deep (one hung 4.8 mm over the table), or reach into the thing beside it.
+- Only the sides that a camera saw are painted from pictures. The rest gets one plain colour. Pale backs, seams and dark
+  ragged patches were seen.
+- The same pictures don't always give the same body: on another GPU 3 of 92 were more than 1 mm off (at 95 % of it).
+- It has never run with the robot or the headset.
+
+**How to go back.** The first scan stays beside the new one as `scan.first.tscan`. With `--out` the new scan goes to that file
+and the first one isn't touched. A pass that fails or is stopped leaves no half-written scan. With `--work DIR` it keeps its
+finished bodies, and the same call goes on there. A scan has one second pass.
 
 ## The live scan
 

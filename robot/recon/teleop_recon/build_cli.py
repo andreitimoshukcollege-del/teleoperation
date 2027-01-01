@@ -48,6 +48,8 @@ def main(argv=None, failed=None):
     b.add_argument("--no-arm-depth", action="store_true", help="build as if the arm camera had recorded no depth")
     b.add_argument("--pair-dir", help="folder where the first build with a calibration leaves what it found between the two "
                                       "fixed cameras, for the later builds with it (re-scans) to use as it is")
+    b.add_argument("--keep-state", metavar="FILE", help="also keep what the second pass needs (cut-outs, masks, pictures, depth) in this file; "
+                                                        "a re-scan that takes things over from the scan before keeps nothing")
     b.add_argument("--debug-dir", help="write plates, masks and a summary here")
     b.add_argument("--seed", type=int, default=0)
     b.add_argument("--profile", help="robot profile in force when the readings were taken, for the joints' profile "
@@ -75,13 +77,16 @@ def main(argv=None, failed=None):
     t.add_argument("--cameras", help="comma-separated camera ids (default: every camera with colour)")
     a = ap.parse_args(argv)
     if a.cmd == "build":
+        if a.keep_state and os.path.realpath(a.keep_state) == os.path.realpath(a.out):
+            b.error("--keep-state and --out are the same file")
         from .build import Build, WEIGHT_MIN
         bd = Build(a.recording, a.calib, a.out, jlogs=a.joints, takes_root=a.takes_root,
                    cameras=a.cameras.split(",") if a.cameras else None, environment=a.environment, scan_id=a.scan_id,
                    fmt=a.format, allow_failed_calib=a.allow_failed_calib, calib_notes=a.calib_note,
                    debug_dir=a.debug_dir, pair_dir=a.pair_dir, seed=a.seed, **({"profile": a.profile} if a.profile else {}),
                    weight_min=a.weight_min if a.weight_min is not None else WEIGHT_MIN, max_frames=a.max_frames, room=not a.no_room,
-                   surroundings=not (a.no_room or a.no_surroundings), wires=not a.no_wires, arm_depth=not a.no_arm_depth)
+                   surroundings=not (a.no_room or a.no_surroundings), wires=not a.no_wires, arm_depth=not a.no_arm_depth,
+                   keep_state=a.keep_state)
         try:
             s = bd.run()
         except Exception as ex:

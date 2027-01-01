@@ -37,7 +37,9 @@ def shift(x, y):
 
 
 class World:
-    """What really stands there (truth), and the cameras' pictures of it, five a second."""
+    """What really stands there (truth), and the cameras' pictures of it, five a second, or one every ``every`` seconds."""
+
+    every = 0.2
 
     def __init__(self, place=None, blind=()):
         self.truth, self.blind, self.t, self.rng = table(), blind, 100.0, np.random.default_rng(1)
@@ -74,7 +76,7 @@ class World:
                 d = np.where(self.robot[c], 5, np.where(self.rng.random(d.shape) < 0.03, 0, d))
                 views.append(View(c, self.t, K, T, d.astype(np.float32), self.robot[c], self.first[c],
                                   np.full_like(self.first[c], 0.001), self.rgb[c], self.rgb_ref[c], K, T))
-            self.t += 0.2
+            self.t += self.every
             self.things = {x.part: x for x in self.tell(views, starts)}
         return {n: x.state for n, x in self.things.items()}
 
@@ -736,3 +738,37 @@ def test_a_thing_in_its_place_that_depth_never_saw_is_not_gone():
     w.take(BOX)                                                 # the cameras have always measured what is behind it
     w.first = {c: w.clean(c) for c in EYES}
     assert all(w.step()[BOX] != "gone" for _ in range(10))
+
+
+def placed_once(w, at):
+    """The box went to ``at``, and one look alone has found it there."""
+    w.step()
+    w.put(BOX, at)
+    while not w.states.placed_once():
+        w.step()
+    return w
+
+
+def test_a_look_without_a_reading_that_stays_is_no_look():
+    """The thing stands where one look found it; then no reading there is the last picture's, and the search finds nothing."""
+    at = shift(-0.10, -0.15)
+    w = placed_once(oracle(World()), at)
+    know, w.states.place = w.states.place, lambda *a, **k: None
+    m = {c: w.truth.render(T, K, W, H, only=(1,))[0] > 0 for c, T in EYES.items()}
+    said, clean = [], w.clean
+    for k in range(20):
+        w.clean = lambda c: clean(c) + np.where(m[c], 0.01 * (-1) ** k, 0)
+        said.append(w.step()[BOX])
+    assert w.states.placed_once() == [0] and set(said) <= {"unsure", "hidden"}, said
+    w.clean, w.states.place = clean, know
+    said += [w.step()[BOX] for _ in range(10)]
+    assert "gone" not in said and said[-1] == "moved", said
+
+
+@pytest.mark.parametrize("thing, drawn", [(CARD, shift(-0.20, -0.20)), (BOX, shift(-0.10, -0.15))])
+def test_looks_in_vain_at_a_place_that_is_measured_still_end_it(thing, drawn):
+    """Also for a flat thing: what lies behind it is hardly deeper."""
+    w = looks(World(), Place(drawn, 1.0, 0.5), None)
+    w.step()
+    w.put(thing, drawn)
+    assert [w.step()[thing] for _ in range(25)][-1] == "gone"

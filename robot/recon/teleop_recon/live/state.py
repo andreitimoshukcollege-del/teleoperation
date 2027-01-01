@@ -236,6 +236,14 @@ class _Cam:
         on = here & (d <= front + FITS_M)
         return np.array([a[on].sum(), a[here & ~on].sum(), a[seen].sum()])
 
+    def measured(self, k):
+        """Of thing k as drawn now, however flat: what of it has a reading that stays, its own or one behind it, all of it that neither the
+        robot nor anything nearer hides, and all of it, m2."""
+        p = self.pixels[self.whose == k]
+        d, front, steady, robot, a = (x.reshape(-1)[p] for x in (self.depth, self.front, self.steady, self.robot, self.area))
+        seen = ~robot & ~((d > 0) & (d < front - FITS_M))
+        return np.array([a[seen & steady].sum(), a[seen].sum(), a.sum()])
+
     def rest(self, k):
         """What is still measured where a thing was that left, m2."""
         return self._pieces(self.stale & self.tells0 & (self.who0 == k) & (self.label == SAME) & self.steady)
@@ -566,7 +574,7 @@ class States:
                 continue
             q, asked = None, self.t
             if answer is not None and answer[0][:2] == (k, self.changes[k]):            # it counts if the thing's place is still what it was
-                (_, _, asked), q = answer
+                (_, _, asked, looked), q = answer
                 if q is not None and not self._stands(cams, i, q.T):                    # ... and nobody took it from there since
                     continue
             else:
@@ -577,12 +585,17 @@ class States:
                 if not search or not (gone or look) or gone and new < NEW_M2 or self.t - self.tries[k][1] < wait \
                         or not gone and self.t - (self.doubt[k] if once else self.hint[k][0]) < CONFIRM_S[0]:
                     continue
-                start = self.starts.get(self._name(k)) if gone or once else p.T
+                start, looked = self.starts.get(self._name(k)) if gone or once else p.T, not once or self._looked(cams, k)
                 if self.beside is not None:
                     if self.beside.free():
-                        self.beside.ask((k, self.changes[k], self.t), i, still, scene, start)
+                        self.beside.ask((k, self.changes[k], self.t, looked), i, still, scene, start)
                     continue
                 q = self.place(i, still, scene, start=start)
+            if once and q is not None and (not self._free(i, q, True) or self._on_added(k, q.T)):
+                q = None
+            if q is None and not looked:                        # nothing was measured where it stands: no look, neither for nor against
+                self.tries[k], self.doubt[k] = (self.tries[k][0], self.t), asked
+                continue
             if q is not None and self._in_the_air(cams, i, q.T):
                 if not once:                                    # somebody carries it: no place, and no search in vain
                     self.lost[k].carried = self.t
@@ -642,12 +655,15 @@ class States:
         """It stands where one look found it."""
         return self.at[k] == MOVED and self.doubt[k] is not None
 
+    def _looked(self, cams, k):
+        """Enough is measured where thing k is drawn for a search that doesn't find it there to say something."""
+        a, seen, drawn = sum(c.measured(k) for c in cams)
+        return a >= max(min(AREA_M2, JUDGED * drawn), JUDGED * seen) > 0
+
     def _again(self, cams, k, q, asked):
         """What a second look says of a place that one look found: the same (told from now on), another (that one is looked at again), or
         nothing: it is asked once more, and then looked for as before. False: it stands nowhere now."""
         i, was = self.scene.objects[k], self.found[k]
-        if q is not None and (not self._free(i, q, True) or self._on_added(k, q.T)):
-            q = None
         if q is None and not self.tries[k][0]:                  # two of three looks decide
             self.tries[k], self.doubt[k] = (1, -np.inf), asked
             return True

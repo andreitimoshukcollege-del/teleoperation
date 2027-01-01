@@ -3,14 +3,16 @@
 The network builds a whole body from one picture; its shape is good, its place, turn and size are off by a few per cent. Each
 body is started from its own place and from the measured points, turned and set upright in several ways; the best starts by
 the score of explain.py have their sides moved to where the pictures want them (sides.py), and the best end counts. A part gives
-way only to a body that explains the pictures clearly better. The bodies are fitted beside the scan as it is; then the largest
-gain goes first and the others are scored again beside what stands by then.
+way only to its best body, and only where that explains the pictures clearly better, a second body has the same size, and most of
+the depth pictures speak for it: a score alone also falls for a body of a wrong size. The bodies are fitted beside the scan as it
+is; then the largest gain goes first and the others are scored, and asked, again beside what stands by then.
 """
 import copy
 import multiprocessing as mp
 import os
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from itertools import combinations
 
 import cv2
 import numpy as np
@@ -20,6 +22,8 @@ from scipy.spatial.transform import Rotation
 from . import explain, sides
 
 CLEARLY = 0.135          # a gain in the score over the scatter of things that are right
+AGREE = 2                # another body of the part has every edge within so many tolerances (apart())
+SPEAK = 0.75             # of the depth pictures, so many at least are explained better than by the part
 TRIANGLES = 8000         # a body is fitted, and kept, with so many
 CRUMB = 0.02             # a loose piece under this share of the surface is a crumb
 MOST = np.log(1.25)      # no side of a body goes further than this from its common size: the network's proportions are good
@@ -174,6 +178,29 @@ def placed(region, points, ground, V, F, Q):
     return best.astype(np.float32).astype(float), F
 
 
+# ------------------------------------------------------------------------------------------------------ may it be taken
+def apart(A, B):
+    """The largest difference between the edges of two bodies, in tolerances: 3 mm, or 2 % of B's edge where that is more. The
+    edges are those of the smallest upright box round A or round B, whichever makes them more alike."""
+    out = []
+    for V in (A, B):
+        a = np.radians(cv2.minAreaRect(V[:, :2].astype(np.float32))[2])
+        U = np.array([[np.cos(a), np.sin(a), 0], [-np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        p, q = np.ptp(A @ U.T, axis=0) * 1000, np.ptp(B @ U.T, axis=0) * 1000
+        out.append(float((np.abs(p - q) / np.maximum(3, .02 * q)).max()))
+    return min(out)
+
+
+def speaking(old, new):
+    """The share of the depth pictures that new explains better than old (both from one scores()), of those that judge both."""
+    better = []
+    for k in old:
+        if k[0] == "depth" and k in new:
+            now = {e[0]: e[1] / e[2] for e in new[k]}
+            better += [e[1] / e[2] > now[e[0]] for e in old[k] if e[0] in now]
+    return float(np.mean(better)) if better else 0.0
+
+
 # ------------------------------------------------------------------------------------------------------ one table
 @dataclass
 class Place:
@@ -237,10 +264,10 @@ class Table:
 
     @staticmethod
     def judged(region, V, F):
-        """(gain, before, after) of the body in place of what the region has now."""
+        """(gain, before, after, speaking()) of the body in place of what the region has now."""
         scenes = [region.scene, [(V, F)]]
         a, b = region.frame(scenes).scores(scenes)
-        return float(explain.gain(a, b)), explain.total(a), explain.total(b)
+        return float(explain.gain(a, b)), explain.total(a), explain.total(b), speaking(a, b)
 
     def fitted(self, place, V, F):
         region = self.region(place)
@@ -283,7 +310,7 @@ def _all_fitted(table, jobs, workers):
 
 
 def choose(case, masks, belongs, bodies, workers=8, log=print):
-    """{part name: Choice} of the doubted parts that give way, the largest gain first.
+    """{part name: Choice} of the doubted parts that give way, the largest gain first; log hears once why a better body wasn't taken.
 
     masks    {seed id: [(view's name, mask, ignore)]}: whole outlines, in place of the scan's own
     belongs  {seed id: [seed ids that are one body with it]}
@@ -295,25 +322,44 @@ def choose(case, masks, belongs, bodies, workers=8, log=print):
     todo = places(case, belongs, table.bodies)
     jobs = [(p, n) for p in todo for n, (_, F) in sorted(bodies.get(p.part, {}).items()) if len(F) > 50]
     done = _all_fitted(table, [(p, *bodies[p.part][n]) for p, n in jobs], workers)
-    left = {}                                   # {part: (its place, {body's name: [V, F, (gain, before, after)]})}
+    left = {}                                   # {part: (its place, {body's name: [V, F, what judged() says]})}
     for (p, n), x in zip(jobs, done):
         left.setdefault(p.part, (p, {}))[1][n] = list(x)
     for p in todo:
         log(f"[{p.part}] doubted, " + (", ".join(f"body {n} gains {x[2][0]:.2f}" for n, x in left[p.part][1].items()) if p.part in left else "no body"))
-    out = {}
+    out, kept = {}, {}                          # kept: {part: why its best body, with gain enough, was last refused}
     while left:
-        gain = lambda x: x[2][0]
-        part = max(left, key=lambda k: max(map(gain, left[k][1].values())))
-        p, own = left.pop(part)
-        name = max(own, key=lambda n: gain(own[n]))
-        V, F, (g, before, after) = own[name]
-        if g <= CLEARLY:
+        may = {}                                # {part: (gain, body's name, apart() of the nearest other)} of those that could go now
+        for part, (_, own) in left.items():
+            name = max(own, key=lambda n: own[n][2][0])
+            g, _, _, share = own[name][2]
+            if g <= CLEARLY:
+                continue
+            near = min((apart(own[b][0], own[a][0]) for a, b in combinations(own, 2) if name in (a, b)), default=np.inf)
+            no = []
+            if near > AGREE:
+                no.append(f"the nearest other body's edges are {near:.2f} tolerances off, more than {AGREE}" if len(own) > 1 else "there is no second body")
+            if share < SPEAK:
+                no.append(f"only {share:.0%} of the depth pictures speak for it, less than {SPEAK:.0%}")
+            if no:
+                kept[part] = f"body {name} gains {g:.2f} but isn't taken: " + "; ".join(no)
+            else:
+                may[part] = g, name, near
+        if not may:
             break
+        part = max(may, key=lambda k: may[k][0])
+        name, near = may[part][1:]
+        p, own = left.pop(part)
+        kept.pop(part, None)
+        V, F, (g, before, after, share) = own[name]
         out[part] = Choice(V, F, g, before, after, name, [case.name[i] for i in p.seeds if i in case.name and case.name[i] != part])
-        log(f"[{part}] body {name} takes its place: score {before:.2f} -> {after:.2f}, gain {g:.2f}")
+        log(f"[{part}] body {name} takes its place: score {before:.2f} -> {after:.2f}, gain {g:.2f}, "
+            f"the nearest other body {near:.2f} tolerances off, {share:.0%} of the depth pictures for it")
         table.stand({**{i: b for i, b in table.bodies.items() if i not in p.seeds}, p.seed: (V, F)})
         for q, others in left.values():
             region = table.region(q)
             for x in others.values():
                 x[2] = table.judged(region, x[0], x[1])
+    for part, why in kept.items():
+        log(f"[{part}] {why}")
     return out

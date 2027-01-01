@@ -79,10 +79,11 @@ def table(tmp_path_factory):
 
 
 def bodies():
-    """As the network's: one with the right shape, a bit too large, turned and beside its place; one of another shape."""
+    """As the network's: two with the right shape, too large or too small, turned and beside their place; one of another shape."""
     V, F = TRUE[0]
     c = V.mean(0)
-    return {"1": (fit.turn((V - c) * 1.06 + c, 12) + [.008, -.006, .004], F), "2": box((0.30, 0.0), (.05, .05, .12))}
+    return {"1": (fit.turn((V - c) * 1.06 + c, 12) + [.008, -.006, .004], F), "1_s7": (fit.turn((V - c) * .96 + c, -8) + [-.005, .006, .003], F),
+            "2": box((0.30, 0.0), (.05, .05, .12))}
 
 
 @pytest.fixture(scope="module")
@@ -107,10 +108,17 @@ def test_a_case_knows_its_parts_and_what_is_wrong(table):
 def test_the_right_body_takes_the_part_and_lies_on_the_thing(chosen):
     out, said = chosen
     c = out["red_box"]
-    assert list(out) == ["red_box"] and c.body == "1" and c.gone == [] and c.gain > 1 and c.before - c.after == pytest.approx(c.gain, abs=.3)
+    assert list(out) == ["red_box"] and c.body in ("1", "1_s7") and c.gone == [] and c.gain > 1 and c.before - c.after == pytest.approx(c.gain, abs=.3)
     assert np.abs(sizes(c.V) - (.09, .06, .07)).max() < .002
     assert np.linalg.norm((c.V.min(0) + c.V.max(0) - TRUE[0][0].min(0) - TRUE[0][0].max(0)) / 2) < .002
-    assert len(said) == 2
+    assert len(said) == 2 and "takes its place" in said[1]
+
+
+def test_a_right_body_alone_is_not_taken(table):
+    case, masks = table
+    said = []
+    assert fit.choose(case, masks, {}, {"red_box": {n: b for n, b in bodies().items() if n != "1_s7"}}, workers=1, log=said.append) == {}
+    assert len(said) == 2 and "body 1 gains" in said[1] and "tolerances off, more than 2" in said[1] and "depth" not in said[1]
 
 
 def test_more_processes_change_nothing(table, chosen):
@@ -158,3 +166,135 @@ def test_uneven_is_the_side_that_leaves_the_common_size():
     V, _ = box((0, 0), (.06, .04, .05))
     assert fit.uneven(V, V * 1.1) == pytest.approx(np.log(1.1) * 2 / 3)
     assert fit.uneven(V, V * [1.3, 1, 1]) == pytest.approx(np.log(1.3))
+
+
+# ------------------------------------------------------------------------------------------------------ what is taken
+def sized(x, y, z, turn=0.0):
+    return box((0.3, 0.1), (x, y, z), turn)[0]
+
+
+def test_apart_counts_the_worst_edge_in_tolerances():
+    A = sized(.06, .04, .05)
+    assert fit.apart(A, A) == pytest.approx(0, abs=1e-4)
+    assert fit.apart(sized(.0659, .04, .05), A) == pytest.approx(5.9 / 3, abs=.01) and 5.9 / 3 < fit.AGREE
+    assert fit.apart(sized(.06, .04, .0561), A) == pytest.approx(6.1 / 3, abs=.01) and 6.1 / 3 > fit.AGREE
+    assert fit.apart(sized(.062, .037, .051), A) == pytest.approx(1, abs=.01)
+    assert fit.apart(A + [.1, -.2, .05], A) == pytest.approx(0, abs=1e-3)       # the place plays no role
+
+
+def test_apart_looks_along_both_boxes_and_takes_the_smaller():
+    A, B = sized(.06, .04, .05, 10), sized(.06, .04, .05, 40)
+    far = np.ptp(fit.turn(B, -10), axis=0)[:2] - (.06, .04)                     # B's spread along A's edges; A's along B's is the same
+    assert fit.apart(A, B) == pytest.approx(far.max() * 1000 / 3, abs=.02) and fit.apart(A, B) > fit.AGREE
+    assert fit.apart(sized(.06, .04, .05, 100), sized(.06, .04, .05, 10)) == pytest.approx(20 / 3, abs=.02)     # the edges stay on their axes
+    # a square on its corner beside a round thing, whose box lies another way: along the square's edges they are alike
+    a = np.radians(np.arange(0, 360, 5))
+    disc = np.concatenate([np.c_[.03 * np.cos(a), .03 * np.sin(a), np.full(len(a), z)] for z in (0, .05)])
+    disc[np.argmax(disc[:, 0]), 0] += .0005
+    square = sized(.06, .06, .05, 45)
+    assert abs(fit.cv2.minAreaRect(disc[:, :2].astype(np.float32))[2] % 90 - 45) > 10
+    assert fit.apart(disc, square) < .5 and fit.apart(square, disc) < .5
+
+
+def test_a_long_edge_has_a_wider_tolerance_by_the_earlier_body():
+    A, B = sized(.212, .04, .05), sized(.2, .04, .05)
+    assert fit.apart(A, B) == pytest.approx(12 / 4, abs=.01) and fit.apart(B, A) == pytest.approx(12 / 4.24, abs=.01)
+
+
+def depth(**pictures):
+    """Evidence of one scene: {picture: its share}; names in capitals are the arm's."""
+    out = {}
+    for n, x in pictures.items():
+        out.setdefault(("depth", "arm" if n.isupper() else "fixed"), []).append((n, x * 50, 50, 50, .001))
+    return out
+
+
+def test_speaking_is_the_share_of_the_depth_pictures_both_have():
+    old = depth(l=.5, r=.5, A=.5, B=.5)
+    assert fit.speaking(old, depth(l=.1, r=.6, A=.1, B=.4)) == .75 >= fit.SPEAK
+    assert fit.speaking(old, depth(l=.1, r=.6, A=.5, B=.4)) == .5 < fit.SPEAK            # no change is no voice for it
+    assert fit.speaking(old, depth(l=.1, r=.1, C=.9)) == 1 and fit.speaking({**old, **depth(D=.1)}, depth(l=.1)) == 1
+    other = {("outline", "fixed"): [("l", 1, 50, 50, .001)]}
+    assert fit.speaking({**old, **other}, other) == 0 and fit.speaking(old, depth(C=.1)) == 0 and fit.speaking({}, {}) == 0
+
+
+@pytest.fixture
+def play(monkeypatch):
+    """choose() with made-up figures. play({part: {body: (V, its figures)}}): figures (gain, share), or a function of the parts
+    taken by then that gives them. Returns what was taken, in its order, and what was said."""
+    def go(things):
+        names = list(things)
+        figures = {id(V): say for own in things.values() for V, say in own.values()}
+
+        class Table:
+            def __init__(self, case, inputs, bodies):
+                self.bodies, self.taken = bodies, frozenset()
+
+            def stand(self, bodies):
+                self.taken = frozenset(names[i] for i, b in bodies.items() if b is not None)
+                self.bodies = bodies
+
+            def region(self, place):
+                return self.taken
+
+            def judged(self, taken, V, F):
+                say = figures[id(V)]
+                gain, share = say(taken) if callable(say) else say
+                return gain, 3.0, 3.0 - gain, share
+        monkeypatch.setattr(fit, "Table", Table)
+        monkeypatch.setattr(fit, "with_masks", lambda case, masks: {})
+        monkeypatch.setattr(fit.explain, "bodies_of", lambda case: dict.fromkeys(range(len(names))))
+        monkeypatch.setattr(fit, "places", lambda case, belongs, now: [fit.Place(n, i, [i], None) for i, n in enumerate(names)])
+        monkeypatch.setattr(fit, "_all_fitted", lambda t, jobs, workers: [(V, F, t.judged(frozenset(), V, F)) for _, V, F in jobs])
+        said = []
+        F = np.zeros((60, 3), int)
+        out = fit.choose(types.SimpleNamespace(views={}, name=dict(enumerate(names))), {}, {}, {p: {n: (V, F) for n, (V, _) in own.items()} for p, own in things.items()},
+                         log=said.append)
+        return [(n, c.body) for n, c in out.items()], said[len(names):]
+    return go
+
+
+def test_only_the_best_body_is_asked(play):
+    """Two others agree with each other, and every picture speaks for them: the part still keeps its place."""
+    own = {"1": (sized(.06, .04, .05), (1.0, 1.0)), "1_s7": (sized(.061, .04, .05), (.9, 1.0)), "2": (sized(.08, .04, .05), (1.1, 1.0))}
+    out, said = play({"a": own})
+    assert out == [] and said == ["[a] body 2 gains 1.10 but isn't taken: the nearest other body's edges are 6.33 tolerances off, more than 2"]
+    own["2_s7"] = sized(.083, .04, .05), (-1.0, 0.0)                            # a second body need not be a good one
+    assert play({"a": own})[0] == [("a", "2")]
+
+
+def test_every_sign_is_needed(play):
+    def two(gain, share):
+        return {"1": (sized(.06, .04, .05), (gain, share)), "2": (sized(.06, .04, .05), (0.0, 0.0))}
+    assert play({"a": two(.136, .75)})[0] == [("a", "1")]
+    assert play({"a": two(.135, 1.0)}) == ([], [])                              # no better body: nothing to tell
+    assert play({"a": two(1.0, .5)}) == ([], ["[a] body 1 gains 1.00 but isn't taken: only 50% of the depth pictures speak for it, less than 75%"])
+    out, said = play({"a": {"1": (sized(.06, .04, .05), (1.0, .0))}})
+    assert out == [] and "there is no second body; only 0% of the depth pictures" in said[0]
+
+
+def test_the_later_body_is_measured_by_the_earlier(play):
+    """211.9 mm beside 220.4: 2.005 tolerances of the one, 1.93 of the other."""
+    long, short = sized(.2204, .04, .05), sized(.2119, .04, .05)
+    assert fit.apart(long, short) > fit.AGREE > fit.apart(short, long)
+    for best in (1.0, .5), (.5, 1.0):
+        assert play({"a": {"1": (short, (best[0], 1.0)), "1_s7": (long, (best[1], 1.0))}})[0] == []
+        assert len(play({"a": {"1": (long, (best[0], 1.0)), "1_s7": (short, (best[1], 1.0))}})[0]) == 1
+
+
+def test_the_largest_gain_of_those_that_pass_goes_first(play):
+    def two(gain, share=1.0):
+        return {"1": (sized(.06, .04, .05), (gain, share)), "2": (sized(.06, .04, .05), (0.0, 0.0))}
+    out, said = play({"a": two(.5), "b": two(2.0, .5), "c": two(1.0)})
+    assert out == [("c", "1"), ("a", "1")]
+    assert [s[:3] for s in said] == ["[c]", "[a]", "[b]"] and "isn't taken" in said[2]       # said once, not once a round
+
+
+def test_a_refused_part_is_asked_again_beside_its_new_neighbour(play):
+    def two(say):
+        return {"1": (sized(.06, .04, .05), say), "2": (sized(.06, .04, .05), (0.0, 0.0))}
+    later = {"a": two((.5, 1.0)), "b": two(lambda taken: (.9, 1.0) if "a" in taken else (2.0, .5))}
+    out, said = play(later)
+    assert out == [("a", "1"), ("b", "1")] and not any("isn't taken" in s for s in said)
+    out, said = play({"a": two((.5, 1.0)), "b": two(lambda taken: (.1, 1.0) if "a" in taken else (.4, 1.0))})
+    assert out == [("a", "1")] and len(said) == 1                               # ... and one that passed before may fail now

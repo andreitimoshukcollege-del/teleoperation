@@ -320,7 +320,7 @@ class New:
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
         self.scene, self.tracks, self.count, self.cams = scene, [], 0, {}
         self.slow = 0.0                         # state.pause of these cameras
-        self.deepest = {}                       # {camera: the farthest each of its pixels ever measured, m}
+        self.deepest = {}                       # {camera: the farthest each of its pixels ever measured twice running, m}
         self.sides = {}                         # the planes of the known things' hulls
         self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
         self.loose = []                         # what hangs together in the last pictures, groups or not: (cells, area)
@@ -406,7 +406,7 @@ class New:
             blank = np.zeros_like(front)                        # beside the table it may never have seen anything: every other pixel will do
             blank[::2, ::2] = c.base[::2, ::2] <= 0
             at = np.flatnonzero((front | blank) & (c.depth > 0) & ~c.robot)
-            far = self.deepest[c.v.cam] = np.maximum(self.deepest.get(c.v.cam, c.ref), np.where(c.robot, 0, c.depth))
+            far = self.deepest[c.v.cam] = np.maximum(self.deepest.get(c.v.cam, c.ref), np.where(c.steady & ~c.robot, c.depth, 0))
             bare = (c.ref > 0) & (c.ref < c.depth - c.thr) & (far < c.depth + c.thr)       # the scan saw something nearer, and nobody ever saw deeper
             d, front = c.depth.ravel()[at], front.ravel()[at]
             P = c.ray.reshape(-1, 3)[at] * d[:, None] - c.T[:3, 3] @ c.T[:3, :3]

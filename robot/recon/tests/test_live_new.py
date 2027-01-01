@@ -748,6 +748,15 @@ def test_a_side_of_a_known_thing_that_the_scan_never_saw_is_no_new_thing_when_wh
     assert ids(w.see(n)) == [[]] * n and w.things[SCREEN].state == "gone" and w.things[BOX].state == "there"
 
 
+def test_one_picture_that_reads_deeper_there_is_no_proof_that_the_place_was_empty():
+    w = uncovered(0.2, LONG)
+    w.see(2)
+    w.off = 0.05
+    w.see()
+    w.off = 0.0
+    assert ids(w.see(40)) == [[]] * 40 and w.things[BOX].state == "there"
+
+
 @pytest.mark.parametrize("every", [0.2, 1.5])
 def test_what_stood_behind_it_and_is_no_side_of_anything_is_new(every):
     w = uncovered(every, 0, ((0.42, 0.01, synth.TABLE_Z), (0.05, 0.04, 0.06)))

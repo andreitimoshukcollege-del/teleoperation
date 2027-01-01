@@ -53,6 +53,7 @@ PLATE = 0.002                        # m; thickness of the unseen plates, and th
 SLAB = 0.04                          # m; thickness of the table's slab
 TABLE_OFF = 0.001                    # m; the table's outline is convex when no corner of it lies further inside its hull
 MAX_PIECES = 32                      # of a thing (format)
+HANDLE_PIECES = 8                    # a handle's bar
 MAX_POINTS, MAX_POINTS_MANY = 64, 32  # corners of a piece (format, PhysX); of each piece when a thing has more than 4
 MAX_THINGS, LAST_PLACE = 32, 199     # things that can move, and the highest place in the file's table they may have (format)
 MAX_TILT_DEG = 5.0                   # of the table's plane against base_link's z (format)
@@ -363,8 +364,9 @@ def _slices(tri, axis, step=14):
     return [{"points": _reduce(q)} for q, _ in parts]
 
 
-def _wedges(tri, n):
-    """A hollow thing, a dish or a ring: its floor, and its wall in wedges about the table's normal."""
+def _wedges(tri, n, fine=True):
+    """A hollow thing, a dish or a ring: its floor, and its wall in wedges about the table's normal (fine: more of them where
+    that fits better)."""
     E = _frame(n)
     t = tri @ E.T
     p = t.reshape(-1, 3)
@@ -396,7 +398,7 @@ def _wedges(tri, n):
     ends = sorted(math.atan2(*(np.array(z) @ r)[::-1]) for z in ((lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1])))
     base = low if floor is None else floor
     foot = [] if floor is None else [_solid(_clip_soup(t, np.array([0, 0, 1.0]), floor + 1e-5).reshape(-1, 3))]
-    up = _clip_soup(t, np.array([0, 0, -1.0]), -base)
+    up = _clip_soup(t, np.array([0, 0, -1.0]), -base - (0 if fine else 2e-5))        # rounded to float32 a floor is not all at one height
     found = None
     for k, bands in ((8, 1), (12, 2)) if square else ((16, 1), (15, 2)):         # with the floor, never more than MAX_PIECES
         if square:
@@ -415,7 +417,7 @@ def _wedges(tri, n):
         d = _distance(tri, pieces)
         if found is None or d < found[1] - 0.0007:
             found = (pieces, d)
-        if d < 0.002:
+        if d < 0.002 or not fine:
             break
     return found or ([{"points": _reduce(tri.reshape(-1, 3))}], math.inf)
 
@@ -479,10 +481,21 @@ def sort_of(label, text):
     return "round-box"
 
 
+def _with_handle(tri, lab, n):
+    """A hollow thing with a handle (handle.py): the biggest part's wedges and the bar's slices, so that both stay open."""
+    size = [_volume(tri[lab == k].reshape(-1, 3)) for k in range(lab.max() + 1)]
+    pieces, _ = _wedges(tri[lab == np.argmax(size)], n, False)
+    for k in np.flatnonzero(np.arange(len(size)) != np.argmax(size)):
+        pieces += _fewer(_slices(tri[lab == k], n), HANDLE_PIECES)
+    return pieces, _distance(tri, pieces)
+
+
 def _fit(t: _Thing, n):
     tri = t.vertices[t.triangles]
     d = None
-    if t.sort in ("hollow", "dish", "ring"):
+    if t.sort == "hollow" and "with a handle" in t.text and (lab := _components(t.vertices, t.triangles)).max() > 0:
+        t.pieces, d = _with_handle(tri, lab, n)
+    elif t.sort in ("hollow", "dish", "ring"):
         t.pieces, d = _wedges(tri, n)
     elif t.sort != "measured":
         lab = _components(t.vertices, t.triangles)

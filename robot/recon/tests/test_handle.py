@@ -1,0 +1,62 @@
+"""Handles (handle.py): a mug gets its bar at the right side and size, a cup none, and the bar's hole stays open in the blocks."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from teleop_recon import handle, physics
+from test_hollow import PLANE, lathe, rounded
+from test_physics import at, scan, solid, written
+from test_turned import arm_views, inputs
+
+WAY, REACH, THICK, LOW, HIGH = 0.9, 0.032, 0.011, 0.020, 0.072
+
+
+def bar(way=WAY):
+    return handle.tube((way, LOW, HIGH, REACH, THICK), lambda z: 0.0385)
+
+
+def mug(way=WAY):
+    (V, F), (Vh, Fh) = lathe([(rounded(.0385, .0385), 0), (rounded(.0385, .0385), .09)]), bar(way)
+    return np.r_[V, Vh], np.r_[F, Fh + len(V)]
+
+
+def got(mesh, now):
+    """What the step does with a thing of this mesh that is `now` after the steps before it."""
+    P, sil, dep, Tbp = inputs([mesh])
+    sil += arm_views([mesh], moved=3)
+    s, r = SimpleNamespace(P=P, plane=PLANE, height=0.09), dict(describe="turned body")
+    views = [(v, d) for v, d, *_ in dep]
+    score = lambda m: {k: dict(err_mm=abs(np.ptp(V[:, 0]) - np.ptp(mesh[0][:, 0])) * 1000) for k, (V, _) in m.items()}
+    return handle.put_on(s, r, now, (sil, dep, Tbp), [], views, score), r
+
+
+@pytest.mark.parametrize("way", [WAY, WAY + 2.2])
+def test_a_mug_gets_its_handle_at_the_right_side_and_size(way):
+    wide = lathe([(rounded(.05, .05), 0), (rounded(.05, .05), .085)])
+    said, r = got(mug(way), wide)
+    assert r["describe"].startswith("turned body, with a handle"), said
+    V, _ = r["hull"]
+    out = V[np.linalg.norm(V[:, :2], axis=1) > 0.050]
+    off = np.arctan2(*out[:, :2].mean(0)[::-1]) - way
+    assert abs((off + np.pi) % (2 * np.pi) - np.pi) < np.radians(6), said
+    assert abs(np.linalg.norm(V[:, :2], axis=1).max() - 0.0385 - REACH) < 0.003, said
+    assert abs(np.ptp(V[:, 2]) - 0.09) < 0.003, said
+
+
+def test_a_cup_gets_none():
+    cup = lathe([(rounded(.0385, .0385), 0), (rounded(.0385, .0385), .09)])
+    said, r = got(cup, lathe([(rounded(.05, .05), 0), (rounded(.05, .05), .085)]))
+    assert r == dict(describe="turned body"), said
+
+
+def test_the_mug_and_its_handle_stay_open_in_the_blocks():
+    a, b = .0385, .0355
+    (V, F), (Vh, Fh) = lathe([(rounded(a, a), 0), (rounded(a, a), .09), (rounded(b, b), .09), (rounded(b, b), .003), (rounded(.01, .01), .003)]), bar()
+    mesh = np.array([at(*q) for q in np.r_[V, Vh] + [0.4, 0, 0]]), np.r_[F, Fh + len(V)]
+    d = written(scan({"mug": (mesh, "hollow, with a handle, wall 3.0 mm")}))
+    pieces = solid(d, "mug", unseen=False)
+    hole = (a + REACH - THICK) / 2 + a / 2
+    for p in ([.4, 0, .05], [.4 + .028 * np.cos(WAY), .028 * np.sin(WAY), .05], [.4 + hole * np.cos(WAY), hole * np.sin(WAY), (LOW + HIGH) / 2]):
+        assert min((physics._planes(h) @ [*p, 1]).max() for h in pieces) > 0.003, p
+    assert len(pieces) <= physics.MAX_PIECES - 3 and physics.read(d)["parts"]["mug"]["notes"]["fit_p95_mm"] < 1.5

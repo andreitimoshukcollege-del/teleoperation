@@ -116,14 +116,17 @@ In order (each stage's time is in the manifest under its name; docs/adr/0040 ame
    - `twoviews.py`: an outline that the other camera contradicts is asked for again;
    - `standing.py`: what stands on another object and has no depth is looked for in the two pictures
 9. fit (rounded box, superquadric or tapered cylinder, each kept only if it passes the held-out test and the sharp
-   outlines don't prefer the visual hull, `hull.py`). What is round about an axis and passes none of them becomes a turned
-   body (`turned.py`: a ball, a bottle, a lying torch; where the fixed cameras leave its size open the arm's outlines help). One
-   that ends more than 2.5 mm over what it stands on, because its foot is dark or hidden, is fitted again, standing (a
-   lying one only where that does not make it higher or wider than its pictures). And
+   outlines don't prefer the visual hull, `hull.py`). What is round about an axis and passes none of them becomes a
+   sphere on its plane where the cameras show one (`ball.py`), else a turned body (`turned.py`: a bottle, a can, a lying
+   torch; where the fixed cameras leave its size open the arm's outlines help). One that ends more than 2.5 mm over what it
+   stands on, because its foot is dark or hidden, is fitted again, standing (a lying one only where that does not make it
+   higher or wider than its pictures). And
    a hollow thing gets its opening back (`hollow.py`; the arm's depth says how high its rim is and whether it is open). A plate,
    a bowl or a roll of tape then becomes one round body with its inside, where two cameras see that inside or one sees it deep
-   and even all round (`dish.py`). A thin part that depth and outlines had cut off, a screwdriver's blade or a bracket's foot
-   plate, is added where SAM's masks of the whole thing agree on it (`thinparts.py`). The books
+   and even all round (`dish.py`). What sticks out at one side of a standing round thing becomes its handle, one bent bar
+   with the room behind it open, where two views show it (`handle.py`). A thin part that depth and outlines had cut off, a
+   screwdriver's blade or a bracket's foot plate, is added where SAM's masks of the whole thing agree on it
+   (`thinparts.py`). The books
    of a pile take their sizes from the lines of their boards and pages in the pictures (`boards.py`). The levels of a nearly
    flush stack keep the sizes that step 8 gave them. A box then takes its
    last size from the Femtos' pictures, not from depth: from its outlines where they hold it (`true_size` in

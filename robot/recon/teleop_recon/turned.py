@@ -23,9 +23,10 @@ BEND_M = 0.004                 # ... and how far a radius lies from the line thr
 BLUNT_M = 0.001
 STAND_M = 0.001                # the body's lowest point is this near its plane
 HANGS_M, STANDS_M = 0.0025, 0.0001      # one that ends more than this over it is fitted again, this near
+WALL_M = (0.002, 0.012)        # a hollow one's wall
+EDGE_M = WALL_M[0] / 2          # a real edge is at least this round: with_edge()
 LARGER_M = 0.002                # ... but a lying one that gets so much higher or wider by that keeps its first fit
 LEAN = 0.05                    # rad; how far a lying body's axis is off the level (a standing one's is upright)
-WALL_M = (0.002, 0.012)        # a hollow one's wall
 FAR_M, FAR_SIGMA_M = (0.0, 0.016), 0.008     # a camera's depth of a thing is too far by some of this: glossy plastic, 5 to 16 mm
 MIN_BORDER, MIN_POINTS = 20, 50
 ROUND_PX, ROUND_M, ROUND_SHARE = 1.5, 0.004, 0.9    # a turned body: this share of the border and of the depth is this near it
@@ -126,13 +127,40 @@ class Body:
         V = (self.o[k] + self.z[k, :, None] * self.a[k])[:, None] + self.r[k, :, None, None] * (WAYS @ n)
         ends = self.o[k] + self.z[k, [0, -1], None] * self.a[k]
         V = torch.cat([V.reshape(-1, 3), ends]).numpy() @ Tbp[:3, :3].T + Tbp[:3, 3]
-        i, j = np.arange(SIDES), (np.arange(SIDES) + 1) % SIDES
-        row = np.arange(K - 1)[:, None] * SIDES
-        F = [np.stack([row + i, row + j, row + SIDES + j], 2), np.stack([row + i, row + SIDES + j, row + SIDES + i], 2)]
-        end = (K - 1) * SIDES
-        F = np.concatenate([a.reshape(-1, 3) for a in F] + [np.stack([j, i, np.full(SIDES, K * SIDES)], 1),
-                                                            np.stack([end + i, end + j, np.full(SIDES, K * SIDES + 1)], 1)])
-        return V, F if np.linalg.det(torch.stack([self.e[k], self.f[k], self.a[k]]).numpy()) > 0 else F[:, ::-1].copy()
+        return V, skin(K)
+
+
+def skin(n):
+    """The faces of a closed body of n rings of SIDES points and, after them, the middles of its first and its last one."""
+    i, j = np.arange(SIDES), (np.arange(SIDES) + 1) % SIDES
+    row, end = np.arange(n - 1)[:, None] * SIDES, (n - 1) * SIDES
+    F = [np.stack([row + i, row + j, row + SIDES + j], 2), np.stack([row + i, row + SIDES + j, row + SIDES + i], 2)]
+    return np.concatenate([a.reshape(-1, 3) for a in F] + [np.stack([j, i, np.full(SIDES, n * SIDES)], 1),
+                                                           np.stack([end + i, end + j, np.full(SIDES, n * SIDES + 1)], 1)])
+
+
+def with_edge(mesh, sil, Tbp):
+    """A standing body of fit()'s with a real thing's top edge, and its foot on what it stands on. Its ends are sharp, and no
+    real edge is: seen from above, a rounded one shows the outline of a sharp one that lies lower. So where the outlines put
+    a sharp top the thing goes on by that much. EDGE_M is given, not solved for: the outlines hardly tell it, and the fit
+    would make other errors good with it. So this is done last, when the shape is chosen; its width stays. A lying body,
+    and one that is round at its top (a ball has no edge), stays as it is."""
+    V = (mesh[0] - Tbp[:3, 3]) @ Tbp[:3, :3]
+    rows, (lo, hi) = V[:-2].reshape(-1, SIDES, 3), V[-2:]
+    r, z = np.linalg.norm(rows - rows.mean(1, keepdims=True), axis=2).mean(1), rows[:, 0, 2]
+    if np.ptp(rows[-1, :, 2]) > 1e-6 or r[-2] - r[-1] > z[-1] - z[-2]:
+        return mesh
+    C = np.array([-v.T[:3, :3].T @ v.T[:3, 3] for v, *_ in sil if v.group != "wrist"])
+    C = (C - Tbp[:3, 3]) @ Tbp[:3, :3] - hi
+    e = np.arctan2(C[:, 2], np.hypot(C[:, 0], C[:, 1]))
+    top = hi[2] + EDGE_M * np.mean((np.cos(e) + np.sin(e) - 1) / np.cos(e))
+    rows[..., 2] = np.interp(rows[..., 2], [lo[2], hi[2]], [lo[2] - np.clip(lo[2], 0, HANGS_M), top])
+    a = np.linspace(0, np.pi / 2, 4)[:, None, None]
+    edge = hi + (rows[-1] - hi) * (1 - min(EDGE_M / r[-1], 0.9) * (1 - np.cos(a)))
+    edge[..., 2] = top - EDGE_M * (1 - np.sin(a[..., 0]))
+    rows = np.concatenate([rows[:-1], edge])
+    V = np.concatenate([rows.reshape(-1, 3), rows[[0, -1]].mean(1)])
+    return V @ Tbp[:3, :3].T + Tbp[:3, 3], skin(len(rows))
 
 
 def on_depth(b, x, points):
@@ -265,11 +293,11 @@ def with_arm(P, sil, dep, Tbp, inside=None):
     return got and (*got[:3], got[4], got[3])
 
 
-def fit(P, sil, dep, Tbp, inside=None, arm=()):
+def fit(P, sil, dep, Tbp, inside=None, arm=(), costs=None):
     """((V base, F), the share of each outline's border that lies on it, of each camera's depth, text) of the turned body
     that the fixed cameras' outlines and depth of an object fit best, None without an outline. P: its points (base); sil,
     dep, Tbp: Build.fit_inputs. inside: a hollow thing's (it stands), [(where a camera is, its points on the inner
-    wall)]: they lie one thickness inside the surface. arm: with_arm()'s."""
+    wall)]: they lie one thickness inside the surface. arm: with_arm()'s. costs: a list that gets what the body costs."""
     Tpb, pics = np.linalg.inv(Tbp), []
     for v, m, ign in sil:
         if v.group != "wrist" and (o := outline(m, ign)) is not None:
@@ -316,6 +344,8 @@ def fit(P, sil, dep, Tbp, inside=None, arm=()):
             break
         if arm and steps == FIRST_STEPS:                      # the rest of the way for the best start alone
             x, F, lean, lo, hi, lies = (a[k:k + 1] for a in (x, F, lean, lo, hi, lies))
+    if costs is not None:
+        costs.append(float(c[k]))
     text = (f"{'lying' if lies[k] else 'standing'}, {float(x[k, 5]) * 1000:.1f} mm long, {float(b.r[k].max()) * 2000:.1f} mm wide; "
             f"on its outlines {np.round(near, 2)}, on its depth {np.round(deep, 2)}, too far by "
             f"{np.round(x[k, 7 + K:].numpy() * 1000, 1)} mm" + (f", ended {hung * 1000:.1f} mm over what it stands on: "

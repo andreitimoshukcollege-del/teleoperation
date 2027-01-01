@@ -37,8 +37,8 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
+from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, handle, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import armdepth as ad, armplace, ball, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
 from .second import state
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -2336,6 +2336,7 @@ class Build:
             inputs[k] = self.fit_inputs(next(s for s in self.seeds if s.id == k))
         loo = {}        # by seed: its leave-one-out fits, where the fit workers have them already
         hulls = {}      # by seed: its hull, likewise
+        handles = {}    # by seed: what handle.py sees in its pictures, likewise
         last = {}       # by seed: (the pieces of its last try there, lasttry.begin)
         ahead = fitpool.get() is not None
 
@@ -2344,6 +2345,10 @@ class Build:
 
         def pixels(s):
             return sum(int(m.sum()) for _, m, _ in inputs[s.id][0])
+
+        def stands(s):
+            """Whether seed s is asked for a handle."""
+            return getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform and s.height > handle.LEAST_TALL_M
 
         def one(s, tried=None):
             """Seed s's result; tried: the one it had when the solids, tried first, were refused."""
@@ -2451,6 +2456,8 @@ class Build:
                 step("turned", lambda: self.fit_turned(s, r, *inputs[s.id]))
             if getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform:
                 step("dish", lambda: self.fit_dish(s, r, *inputs[s.id]))
+            if stands(s):
+                step("handle", lambda: self.fit_handle(s, r, inputs[s.id], handles.get(s.id)))
             if ahead and raw_yet(s, r) and (begun := step("last try ahead", lambda: lasttry.begin(self, s, r, *inputs[s.id]))):
                 last[s.id] = {key: self._ahead(s.id + k, lambda: begun[3][key]) for k, key in enumerate(begun[4])}, begun
 
@@ -2467,6 +2474,8 @@ class Build:
                     hulls[s.id] = self._ahead(len(plain) - k, lambda: (hull.carve_said, s, sil, dep, self._scene_depths(sil), name))
                 loo[s.id] = heldout.leave_out_ahead(name, sil, dep, Tbp, self._solid_points(s, dep),
                                                     lambda text, name=name: self.warn(name, text), cfg=upright(s))
+                if stands(s):
+                    handles[s.id] = self._ahead(k, lambda: (handle.look_for, s.P, inputs[s.id], list(self.median_depth.values())))
         try:
             for s in sorted(self.seeds, key=lambda s: ahead and ((0, -pixels(s)) if dented(s) else (1, pixels(s)))):
                 one(s)                          # the largest dented one's solids are the longest piece of all: first
@@ -2476,7 +2485,7 @@ class Build:
                 if x[4] is None or x[4].cancel():
                     self.fit_solids(*x[:4])
         finally:                                # none outlives this call; the last tries' go on, unless this failed
-            fitpool.settle([f for fs, _ in last.values() for f in fs.values() if sys.exc_info()[0]] + [f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values()])
+            fitpool.settle([f for fs, _ in last.values() for f in fs.values() if sys.exc_info()[0]] + [f for x in late for f in x[4:] if f] + [f for d in loo.values() for f in d.values()] + [*hulls.values(), *handles.values()])
         for x in late:
             if x[4] is not None and not x[4].cancelled():
                 self.fit_solids(*x)
@@ -2522,10 +2531,28 @@ class Build:
                  why="round, and its inside is seen", fixed_iou=dict(dish=heldout.fixed_ious(*mesh, sil)))
         self.log(f"[object_{s.id}] {text}")
 
+    def fit_handle(self, s, r, inputs, ahead=None):
+        """A standing round thing gets its handle (handle.py), on a body fitted without it. ahead: the future of a fit worker
+        that looks for it."""
+        name, found = f"object_{s.id}", None
+        if ahead is not None and not ahead.cancel():
+            try:
+                found = fitpool.result(ahead)
+            except Exception as ex:
+                heldout._pool_failed(ex, {name: ahead}, lambda text: self.warn(name, text), name, "the handle")
+        kept = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
+        self.log(f"[{name}] " + handle.put_on(s, r, kept, inputs, self.looks(), list(self.median_depth.values()), self.depth_judge(s, inside=True),
+                                              getattr(self, "arm_kept", None), found))
+
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
         which the outlines and the depth bear out as much."""
         if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
+            return
+        if got := ball.found(s.P, sil, dep, Tbp):       # in the place of a fitted shape too: no box is as good a ball
+            r.update(accepted=False, keep="hull", union=True, hull=got[0], describe=f"turned body, {got[3]}", heldout=[], sdf_med_m=None,
+                     why="a ball fits its outlines and depth as a free body does", fixed_iou=dict(turned=heldout.fixed_ious(*got[0], sil)))
+            self.log(f"[object_{s.id}] {r['describe']}")
             return
         kept, sure = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull"), False
         if r.get("accepted"):           # what the fixed cameras bear out they don't overrule, one outline not what two
@@ -2545,6 +2572,7 @@ class Build:
             mesh, text = got
         elif not take:
             return
+        mesh = turned.with_edge(mesh, sil, Tbp)
         r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"turned body, {text}", heldout=[], sdf_med_m=None,
                  why="round: one turned body fits its outlines and depth", fixed_iou=dict(turned=heldout.fixed_ious(*mesh, sil)))
         self.log(f"[object_{s.id}] {r['describe']}")

@@ -533,6 +533,26 @@ def test_the_simulations_place_behind_the_arm_keeps_a_thing_and_not_for_good():
     assert set(said[1:n]) == {"unsure"} and 35 <= n <= 45 and set(said[n:]) == {"gone"}
 
 
+def test_something_new_where_the_simulation_has_a_thing_keeps_it_for_as_long_as_it_stands_there():
+    """The search never says what it is. The search for new things hears "gone" as before, and waits for nothing."""
+    w, T = finds_at_last(World(), 10 ** 9), shift(-0.10, -0.15)
+    w.step(starts={BOX: np.eye(4)})
+    w.put(BOX, T)
+    said = [w.step(starts={BOX: T})[BOX] for _ in range(75)]    # 15 s: longer than any search is waited for
+    assert set(said[1:]) == {"unsure"}, said
+    assert w.states.known(list(w.things.values()))[0].state == "gone" and not w.states.sought()
+    w.take(BOX)
+    assert w.step(n=3, starts={BOX: T})[BOX] == "gone"          # with it goes the doubt
+
+
+def test_something_new_elsewhere_than_the_simulation_has_a_thing_keeps_it_no_longer_than_before():
+    w = finds_at_last(World(), 10 ** 9)
+    w.step(starts={BOX: np.eye(4)})
+    w.put(BOX, shift(-0.10, -0.15))
+    said = [w.step(starts={BOX: shift(0.10, -0.2)})[BOX] for _ in range(60)]
+    assert set(said[15:]) == {"gone"}, said
+
+
 def test_the_simulations_place_seen_empty_keeps_nothing():
     w = oracle(World())
     w.step(starts={BOX: np.eye(4)})

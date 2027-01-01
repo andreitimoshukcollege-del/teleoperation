@@ -41,7 +41,8 @@ REST_M = 0.035              # its lowest reading is at most this far above what 
 BESIDE_PX = 4               # this near the robot's pixels it may be the robot
 BESIDE = 0.03               # ... when this share of its pixels are
 PERSON_M2 = 2e-3            # so much that moves, or comes from outside, is a person
-RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found
+RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found; and from one
+                            # that stands, a side of it that was covered when the scan was made
 THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
 SHIFTED = 0.3               # so much of a new thing's pixels no longer in front of what is known: it isn't quite there any more, and is looked for
 LEFT = 0.6                  # ... and so much: nothing of it is there
@@ -319,6 +320,8 @@ class New:
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
         self.scene, self.tracks, self.count, self.cams = scene, [], 0, {}
         self.slow = 0.0                         # state.pause of these cameras
+        self.deepest = {}                       # {camera: the farthest each of its pixels ever measured, m}
+        self.sides = {}                         # the planes of the known things' hulls
         self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
         self.loose = []                         # what hangs together in the last pictures, groups or not: (cells, area)
         self.ok = len(V) > 0
@@ -361,7 +364,8 @@ class New:
             any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})
         self.tracks = [k for k in self.tracks if not found(k)]
         for g in groups:
-            if not any(self._rim(g["points"], i) for i in moved):
+            bare, here = g.pop("bare"), [i for i in self.scene.objects if i not in gone]
+            if not any(self._rim(g["points"], i) for i in moved) and not self._uncovered(g["points"], bare, here):
                 self._follow(g, recent, t, sought)
         self._look_for(cams, t, bool(person.any()))
         self.tracks = [k for k in self.tracks if k.id or t - k.last < max(MISSED_S, self.slow)]
@@ -394,7 +398,7 @@ class New:
 
     def _pixels(self, cams, unexplained):
         """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean,
-        how many it stands for)."""
+        how many it stands for, first seen when what had covered it left)."""
         out = []
         for n, c in enumerate(cams):
             front = unexplained[c.v.cam] | (c.label == 3)
@@ -402,6 +406,8 @@ class New:
             blank = np.zeros_like(front)                        # beside the table it may never have seen anything: every other pixel will do
             blank[::2, ::2] = c.base[::2, ::2] <= 0
             at = np.flatnonzero((front | blank) & (c.depth > 0) & ~c.robot)
+            far = self.deepest[c.v.cam] = np.maximum(self.deepest.get(c.v.cam, c.ref), np.where(c.robot, 0, c.depth))
+            bare = (c.ref > 0) & (c.ref < c.depth - c.thr) & (far < c.depth + c.thr)       # the scan saw something nearer, and nobody ever saw deeper
             d, front = c.depth.ravel()[at], front.ravel()[at]
             P = c.ray.reshape(-1, 3)[at] * d[:, None] - c.T[:3, 3] @ c.T[:3, :3]
             ij = np.floor((P[:, :2] - self.lo) / CELL_M).astype(int)
@@ -415,7 +421,7 @@ class New:
             deep = cv2.dilate(c.depth, np.ones((3, 3), np.uint8)) - cv2.erode(np.where(c.depth > 0, c.depth, 9).astype(np.float32), np.ones((3, 3), np.uint8))
             at, d, front = at[k], d[k], front[k]
             out.append((P[k], cell[k], d * d / (c.K[0, 0] * c.K[1, 1]) * front, np.full(len(at), n), (unexplained[c.v.cam] & c.steady).ravel()[at],
-                        arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2)))
+                        arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2), bare.ravel()[at]))
         if not out:
             return None
         self.names, self.views = [c.v.cam for c in cams], [c.v for c in cams]
@@ -423,7 +429,7 @@ class New:
 
     def _groups(self, px):
         """The groups that could be things, and the cells of what a person is over."""
-        P, cell, area, cam, still, beside, pixel, clean, many = px
+        P, cell, area, cam, still, beside, pixel, clean, many, bare = px
         full = np.bincount(cell, many, np.prod(self.shape)).reshape(self.shape) >= 2
         n, lab = cv2.connectedComponents(cv2.dilate(full.astype(np.uint8), np.ones((2, 2), np.uint8)), connectivity=8)
         g = lab.reshape(-1)[cell]
@@ -458,6 +464,7 @@ class New:
             colours = partial(_colours, q, cam[its], self.views, fronts)       # asked for only when a thing will have them
             light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
             groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i] - area[stray].sum(), rest=rest, middle=np.median(q, 0),
+                               bare=bare[its].mean(),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
         return groups, np.isin(lab, np.flatnonzero(who))
 
@@ -482,6 +489,19 @@ class New:
         p = self.scene.parts[i]
         x, V = (q - p.T[:3, 3]) @ p.T[:3, :3], np.concatenate([p.V, self.rough_box.get(p.new_id, p.V[:0])])
         return ((x > V.min(0) - RIM_M) & (x < V.max(0) + RIM_M)).all(1).mean() > share
+
+    def _uncovered(self, q, bare, things):
+        """These points, this share of them bare, are a side of one of these things that the scan never saw, for something stood in front of it:
+        it was there as soon as that had left, and lies right beside the thing's shape, which ends too early there."""
+        if bare <= 0.5:
+            return False
+        for i in things:
+            p = self.scene.parts[i]
+            if i not in self.sides:
+                self.sides[i] = _planes(convex(p.V)[0])
+            if (_off(((q - p.T[:3, 3]) @ p.T[:3, :3])[None], self.sides[i])[0] < RIM_M).mean() > 0.5:
+                return True
+        return False
 
     def _box(self, i):
         p = self.scene.parts[i]

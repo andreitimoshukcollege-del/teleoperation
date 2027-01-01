@@ -716,3 +716,47 @@ def test_what_holds_still_for_less_than_two_pictures_is_nothing_that_stands(ever
         w.put("hand", shift(-0.03 * (k % 4), -0.02 * (k % 3)))
         assert see(1) == [[]] and w.things[BOX].state != "moved" and not w.finder.tracks
     assert not w.states.placed_once()
+
+
+SCREEN, LONG = "screen", 0.014
+
+
+def uncovered(every, longer, behind=None):
+    """A bench whose scan had a screen in front of the box, which really is so much longer on that side than the scan has it, and maybe something
+    behind it that the scan doesn't have at all. The screen is taken away after a few reports."""
+    w = Bench()
+    w.every = every
+    z, screen = synth.TABLE_Z, synth.box((0.44, -0.05, synth.TABLE_Z), (0.18, 0.05, 0.24))
+    w.truth.parts[w.truth.index(BOX)] = part(BOX, synth.box((0.30 + longer / 2, 0.07, z), (0.10 + longer, 0.16, 0.10)))
+    w.add(SCREEN, screen)
+    if behind:
+        w.add("mug", synth.box(*behind))
+    for c in EYES:
+        w.first[c] = w.clean(c)
+    known = {BOX: part(BOX, synth.box((0.30, 0.07, z), (0.10, 0.16, 0.10)))}
+    w.states = type(w.states)(Scene([known.get(p.name, p) for p in w.states.scene.parts] + [part(SCREEN, screen)]))
+    w.finder.scene = w.states.scene
+    w.ready()
+    w.take(SCREEN)
+    return w
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5, 2.5])
+def test_a_side_of_a_known_thing_that_the_scan_never_saw_is_no_new_thing_when_what_covered_it_leaves(every):
+    w = uncovered(every, LONG)
+    n = 12 if every > 1 else 40
+    assert ids(w.see(n)) == [[]] * n and w.things[SCREEN].state == "gone" and w.things[BOX].state == "there"
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5])
+def test_what_stood_behind_it_and_is_no_side_of_anything_is_new(every):
+    w = uncovered(every, 0, ((0.42, 0.01, synth.TABLE_Z), (0.05, 0.04, 0.06)))
+    assert ids(w.see(25))[-1] == [1]
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5])
+def test_as_thin_a_thing_put_right_beside_it_once_the_place_was_seen_empty_is_new(every):
+    w = uncovered(every, 0)
+    assert not any(w.see(4))
+    w.add("slab", synth.box((0.35 + LONG / 2 + 0.001, 0.07, synth.TABLE_Z), (LONG, 0.16, 0.10)))
+    assert ids(w.see(25))[-1] == [1]

@@ -477,7 +477,8 @@ argument). Arguments are `key=value`:
   `RECON_GPU_ENV`, a file to source (default `~/envs/teleop-recon/bin/activate`, which `just recon-setup gpu`
   makes).
 - The run waits up to `RECON_GPU_WAIT_S` (300 s) for `RECON_GPU_MIN_FREE_MIB` (10000) of GPU memory, because
-  the machine is shared.
+  the machine is shared. It asks `nvidia-smi`, and CUDA when that gives no number (after an update of the driver it
+  fails until the machine restarts, and CUDA still works). When neither answers, the run stops at once and says so.
 
 **The Femtos through femtod (2026-12-17).** The robot's resident service femtod (docs/femtod-protocol.md)
 keeps both Femtos streaming into a ring, so a capture no longer stops the camera senders or starts the

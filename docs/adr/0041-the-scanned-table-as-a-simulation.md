@@ -402,6 +402,9 @@ for up to 14 s, and one of them for good. Now:
   on something: lowered onto the table it would be hidden in that. If the cameras see through it there, somebody is carrying it, so it
   is searched again and doesn't count as searched in vain. Reason: a block in the gripper was placed in the air, and was `unsure` from
   the moment it was set down.
+- **A wrong place is let go.** Where a thing was placed, the pixels that never had a depth of it count as well: measured more than 25 mm
+  behind it they say that it isn't there, measured on it that it is. Reason: a place where the thing never was has hardly any other
+  pixels, so nothing said that it was empty. Where the scan has the thing they don't count: a thing that depth can't see would be `gone`.
 - **Still open.** The first two were seen once each in the three runs, and the code before this change does the same on the same
   pictures:
   - A known thing that the search finds 6 to 10 mm beside its true place can stay `unsure` for a minute. Anything new could be that

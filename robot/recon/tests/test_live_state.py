@@ -680,11 +680,48 @@ def test_a_thing_held_in_the_air_for_good_is_gone_after_a_while_and_holds_nothin
 def test_a_second_look_that_finds_the_thing_in_the_air_says_nothing_of_another_place():
     at = shift(-0.10, -0.15)
     up = raised(shift(0.15, -0.15), 0.10)                       # something else hangs there
-    w = looks(World(), Place(at, 1.0, 0.5), Place(up, 1.0, 0.5), Place(at, 1.0, 0.5))
+    w, says = World(), [Place(T, 1.0, 0.5) for T in (at, up, at)]
+    w.states.place = lambda i, *a, **k: says.pop(0) if i == 1 else None
     w.step()
     w.put(BOX, at)
     w.truth.parts.append(part("held", synth.box((0.45, -0.07, synth.TABLE_Z + 0.10), (0.10, 0.07, 0.06))))
     for _ in range(10):
         s = w.step()[BOX]
         assert w.states.found[0] is None or np.allclose(w.states.found[0].T, at)
-    assert s == "moved" and len(w.asked) == 3
+    assert s == "moved" and not says
+
+
+def forced(w, at, T):
+    """The box stands at ``at``, and the live scan has it at T, where no camera ever measured it."""
+    w.step()
+    w.put(BOX, at)
+    w.states.place = lambda *a, **k: None
+    w.step(n=3)
+    cams = list(w.states.cams.values())
+    was = [c.keep() for c in cams]
+    w.states._stand(cams, 0, Place(T, 1.0, 0.5))
+    for c, x in zip(cams, was):
+        c.undo(0, x)
+        c.want[:] = False
+        c.rebase()
+    return oracle(w)
+
+
+def test_a_wrong_place_in_the_air_is_let_go():
+    at = shift(-0.10, -0.15)
+    w = forced(World(), at, raised(at, 0.08))
+    assert w.step(n=8)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, at)
+
+
+def test_a_place_a_little_off_whose_rim_is_seen_through_stays():
+    at = shift(-0.10, -0.15)
+    w = forced(World(), at, shift(-0.088, -0.15))
+    w.states.place = lambda *a, **k: None
+    n = w.states.changes[0]
+    w.step(n=10)
+    assert w.states.at[0] == "moved" and w.states.changes[0] == n
+
+
+def test_a_thing_in_its_place_that_depth_never_saw_is_not_gone():
+    w = World(blind=[BOX])
+    assert all(w.step()[BOX] != "gone" for _ in range(10))

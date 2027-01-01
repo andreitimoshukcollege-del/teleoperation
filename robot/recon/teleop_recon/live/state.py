@@ -226,6 +226,16 @@ class _Cam:
         big = a >= CRUMB_M2
         return float(a[big].sum()), int(np.bincount(lab[m], minlength=n)[big].sum())
 
+    def fits(self, k, strange=False):
+        """Of thing k as drawn now, where nothing is in front of it and what lies behind is clearly deeper: what is measured on it, what is
+        measured behind it, and all of it, m2. strange: only the pixels without an earlier depth of it."""
+        p = self.pixels[self.whose == k]
+        d, front, steady, robot, E, own, a = (x.reshape(-1)[p] for x in (self.depth, self.front, self.steady, self.robot, self.E, self.own, self.area))
+        seen = (E > FITS_M) & ~robot & ~((d > 0) & (d < front - FITS_M)) & ~(strange & own)
+        here = seen & steady & (d > 0)
+        on = here & (d <= front + FITS_M)
+        return np.array([a[on].sum(), a[here & ~on].sum(), a[seen].sum()])
+
     def rest(self, k):
         """What is still measured where a thing was that left, m2."""
         return self._pieces(self.stale & self.tells0 & (self.who0 == k) & (self.label == SAME) & self.steady)
@@ -473,7 +483,11 @@ class States:
         base = sum(c.base_area[k] for c in cams)
         judged = s["same"] + s["through"]
         enough = judged >= max(AREA_M2, JUDGED * s["tells"])
-        if enough and s["through"] >= EMPTIED * judged:
+        # where a thing was placed, also the pixels that never had a depth of it: a wrong place has hardly any others. Not where the scan has
+        # it: there they are what the cameras never could see
+        on, past, seen = sum(c.fits(k, strange=True) for c in cams) if self.at[k] == MOVED else (0.0, 0.0, 0.0)
+        measured = judged + on + past
+        if (enough or measured >= max(AREA_M2, JUDGED * (s["tells"] + seen))) and s["through"] + past >= EMPTIED * measured:
             return "empty"
         if s["through"] >= PATCH_M2 and max(c.patch(k) for c in cams) >= PATCH_M2:
             return "changed"

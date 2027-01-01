@@ -229,7 +229,8 @@ network loads in 13 s and needs about 6 s a body. `--wait` is how long it waits 
 - Ten tables that nobody had looked at, 68 things, counted once: 29 -> 34 right, 5 won, none lost. Within 10 mm 50 -> 53,
   missing 3 -> 2, none joined with another. Every limit set before that count held.
 - Known tables, the bodies and fits taken from an earlier run: ten with 73 things 28 -> 33 right, none lost; 25 with 178
-  things 92 -> 107, none lost (the choice was made on these); 25 with 186 things 82 -> 93, 13 won and 2 lost.
+  things 92 -> 107, none lost (the choice was made on these); 25 with 186 things 82 -> 93, 13 won and 2 lost. The whole
+  command gave the same on the ten, but one mug that was wrong before came out worse.
 - All these counts had the arm camera's depth. The robot's usual scan records none, and is less exact without it: on those ten
   known tables 17 of 73 things were right instead of 28. The pass made that 20, 3 won and none lost.
 - **On the lab's own recordings it has changed nothing yet, so its use on real tables isn't shown.** Of five,

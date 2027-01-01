@@ -73,6 +73,9 @@ nobody had opened, 73 things, each program counted once:
 
 - The whole command, from the recordings to the new file, ran on the ten with the older choice: 28 -> 33 right, none lost, 50 ->
   54 within 10 mm, 5 -> 2 missing, 4 -> 10 joined. 19 things were doubted and 15 replaced. Today's choice replaces nine of them.
+- With today's choice, on the code joined with `main`, the whole command gave 28 -> 33 right on them too: 5 won, none lost, 50 ->
+  54 within 10 mm, still 5 missing and 4 joined, 3 -> 4 hanging. Four of the nine replaced things still aren't right. One of them,
+  a mug, got worse: 20.5 mm too short instead of 9 mm too long, 12.8 mm off its place instead of 3.2, and turned wrongly.
 
 **The count of today's pass.** Ten other simulated tables that nobody had opened, 68 things, from the recordings to the new
 file, counted once. The limits were set before.

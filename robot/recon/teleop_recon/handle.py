@@ -331,6 +331,13 @@ def look_for(P, inputs, depths):
     return (*(a.numpy() for a in got), q) if ok else None, text
 
 
+def fits_less(was, now):
+    """Whether the fixed cameras' outlines (mean overlap with the thing as it is, and with its handle) speak against one. A
+    thing that they fit already gets none unless they like it better: real depth can like a round body and a bar better than
+    the box that is there. Any other may lose a tenth: an outline that leaves a mug's inside out fits the raw shape better."""
+    return now < was - (0 if was >= 0.9 else 0.1)
+
+
 def put_on(s, r, kept, inputs, looks, depths, scores, arm=None, found=None):
     """Gives the result r of the standing thing s a round body with its handle, where the cameras show one; the text for the
     log. kept: its mesh now; inputs, depths: as look_for, whose answer found is where a fit worker has it; the rest as
@@ -346,14 +353,18 @@ def put_on(s, r, kept, inputs, looks, depths, scores, arm=None, found=None):
     ring = ring_of(bar, s.plane, Tbp)
     above = hollow.arm_looks(arm, ring) if arm else []
     Vh, Fh = tube(q, bar.r_at)
+    whole = lambda m: (np.r_[m[0], (Vh + bar.o) @ Tbp[:3, :3].T + Tbp[:3, 3]], np.r_[m[1], Fh + len(m[0])])
     solid, tries = turned.with_edge(turned.Body(*got).mesh(0, Tbp), sil, Tbp), {}
+    was, now = (np.mean([*heldout.fixed_ious(*m, sil).values()] or [0]) for m in (kept or (None, ()), whole(solid)))
+    if fits_less(was, now):
+        return f"no handle ({time.perf_counter() - t:.1f} s): the fixed cameras' outlines fit the thing as it is better ({was:.3f}, so {now:.3f}); {text}"
     opened, how = hollow.open_up(solid, ring, looks + above) if looks or above else (None, "")
     for k, m in ((how, opened and hollow.light(*opened)), ("filled", solid)):
         if m:
-            tries[k] = np.r_[m[0], (Vh + bar.o) @ Tbp[:3, :3].T + Tbp[:3, 3]], np.r_[m[1], Fh + len(m[0])]
+            tries[k] = whole(m)
     err = {k: round(v["err_mm"], 2) for k, v in scores(dict(now=kept, **tries)).items()}
     how = min(tries, key=lambda k: err.get(k, np.inf))
-    mesh, text = tries[how], f"{how}; {text}; held-out depth (mm) {err}"
+    mesh, text = tries[how], f"{how}; {text}; fixed outlines {was:.3f} -> {now:.3f}; held-out depth (mm) {err}"
     if "now" in err and err.get(how, np.inf) >= err["now"]:
         return f"no handle ({time.perf_counter() - t:.1f} s), the depth likes it no better: {text}"
     r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=f"{'turned body' if how == 'filled' else 'hollow'}, with a handle, {text}",

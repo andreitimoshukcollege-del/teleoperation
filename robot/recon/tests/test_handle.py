@@ -22,13 +22,13 @@ def mug(way=WAY):
     return np.r_[V, Vh], np.r_[F, Fh + len(V)]
 
 
-def got(mesh, now, ahead=False):
+def got(mesh, now, ahead=False, score=None):
     """What the step does with a thing of this mesh that is `now` after the steps before it. ahead: a fit worker looked for it."""
     P, sil, dep, Tbp = inputs([mesh])
     sil += arm_views([mesh], moved=3)
     s, r = SimpleNamespace(P=P, plane=PLANE, height=0.09), dict(describe="turned body")
     views = [(v, d) for v, d, *_ in dep]
-    score = lambda m: {k: dict(err_mm=abs(np.ptp(V[:, 0]) - np.ptp(mesh[0][:, 0])) * 1000) for k, (V, _) in m.items()}
+    score = score or (lambda m: {k: dict(err_mm=abs(np.ptp(V[:, 0]) - np.ptp(mesh[0][:, 0])) * 1000) for k, (V, _) in m.items()})
     found = pickle.loads(pickle.dumps(handle.look_for(P, (sil, dep, Tbp), views))) if ahead else None
     return handle.put_on(s, r, now, (sil, dep, Tbp), [], views, score, found=found), r
 
@@ -57,6 +57,17 @@ def test_a_cup_gets_none_and_no_bar_is_tried(monkeypatch):
     cup = lathe([(rounded(.0385, .0385), 0), (rounded(.0385, .0385), .09)])
     said, r = got(cup, lathe([(rounded(.05, .05), 0), (rounded(.05, .05), .085)]))
     assert r == dict(describe="turned body"), said
+
+
+def test_what_its_outlines_explain_stays_whatever_the_depth_likes():
+    said, r = got(mug(), mug(), score=lambda m: {k: dict(err_mm=5.0 + 2 * (k == "now")) for k in m})
+    assert r == dict(describe="turned body") and "fit the thing as it is better" in said, said
+
+
+@pytest.mark.parametrize("was, now, less", [(.975, .69, True), (.92, .50, True), (.95, .972, False), (.95, .94, True), (.871, .814, False)])
+def test_only_a_raw_thing_may_lose_some_of_its_outlines(was, now, less):
+    """Two things of the lab without a handle (a box, a toy), and three mugs."""
+    assert handle.fits_less(was, now) == less
 
 
 def test_the_mug_and_its_handle_stay_open_in_the_blocks():

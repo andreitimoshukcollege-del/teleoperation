@@ -90,7 +90,9 @@ Contents:
     - **Power (the big one): red `ROBOT OFF`, green `ROBOT ON`.** On switches the arm's torque on, and
       no command goes until RobotHost reports the arm holding (`STARTING`). Off parks the arm at its
       rest pose and then switches torque off (`PARKING N°`, then `relaxed`). If RobotHost refuses the
-      park, the label says why, and the arm keeps its torque where it stopped.
+      park, the label reads `ROBOT NOT OFF` and why until something else is asked or reported, and the arm keeps its
+      torque where it stopped. `ROBOT OFF` is said only when the robot reports relaxed: no answer is `ROBOT OFF?`, and an
+      arm that holds with nothing asked `ARM HOLDING`. The hand's line begins with the same words (`PAUSED` when paused).
     - **PAUSE (the small one to its left), amber when paused.** It works only while the robot is on.
       Paused sends nothing and keeps torque on, so the arm holds where it is; press PAUSE or power to
       go on again. Use it instead of power when you do not want the arm to relax.

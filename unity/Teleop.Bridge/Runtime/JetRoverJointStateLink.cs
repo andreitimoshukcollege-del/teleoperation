@@ -375,6 +375,9 @@ namespace Teleop.Bridge
         /// </summary>
         public string ArmPowerReasonText => ArmPowerCodec.Describe(_power.Reason);
 
+        /// <summary>What to say about the arm's power now.</summary>
+        public ArmPowerSaying ArmSaying => ArmPowerWords.Of(_power, _clock.NowTicks);
+
         /// <summary>The largest arm joint's distance from the rest pose, degrees, by the latest status; NaN when unknown.</summary>
         public float ArmPowerRemainingDeg => _power.RemainingDeg;
 

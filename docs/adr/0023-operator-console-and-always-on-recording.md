@@ -218,6 +218,9 @@ headset always parks and relaxes, and a new PAUSE does what motion-off did befor
   the servos.
 - **Off:** no commands, and a *relax* request, repeated until the status says parking or relaxed, or
   refused (the reason is shown). Setting Off again retries.
+  Since 2027-01-01 the reason stays, as `ROBOT NOT OFF`, until the robot reports parking or relaxed or a mode is set, and
+  `ROBOT OFF` is said only of a robot that reports relaxed (`ArmPowerWords`: `ROBOT OFF?` without an answer, `ARM HOLDING`
+  with nothing asked).
 - **At launch** the mode is Off with nothing requested (the arm may already be resting); only the
   heartbeat goes. `MotionEnabled` stays and maps to On (true) and Paused (false), so the motion button
   and `XrSceneCheck` work unchanged until the XR buttons are rewired. The decisions are

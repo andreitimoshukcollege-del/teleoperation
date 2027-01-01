@@ -28,7 +28,8 @@ namespace Teleop.RobotArm.Power
     }
 
     /// <summary>
-    /// The words for the arm's power (docs/adr/0023 decision 5). "ROBOT OFF" is said only when the robot reported that it is relaxed.
+    /// The words for the arm's power (docs/adr/0023 decision 5). "ROBOT OFF" is said only when the robot
+    /// reported that it is relaxed, or has no arm power to report.
     /// </summary>
     public static class ArmPowerWords
     {
@@ -42,7 +43,9 @@ namespace Teleop.RobotArm.Power
             OperatorArmState state = power.RobotState(now);
             if (state == OperatorArmState.Parking) return ArmPowerSaying.Parking;
             if (state == OperatorArmState.Relaxed) return ArmPowerSaying.Relaxed;
-            return power.Reason != ArmPowerReason.None ? ArmPowerSaying.NotOff : ArmPowerSaying.Off;
+            if (power.Reason != ArmPowerReason.None) return ArmPowerSaying.NotOff;
+            if (state == OperatorArmState.Unknown || power.UnansweredFor(AnswerSeconds, now)) return ArmPowerSaying.NoAnswer;
+            return power.RequestPending ? ArmPowerSaying.Asking : ArmPowerSaying.Holding;
         }
 
         /// <summary>The first line of the button, and the first word of the hand's line but for <see cref="ArmPowerSaying.Starting"/>.</summary>
@@ -54,6 +57,10 @@ namespace Teleop.RobotArm.Power
                 case ArmPowerSaying.Starting: return "STARTING";
                 case ArmPowerSaying.Paused: return "PAUSED";
                 case ArmPowerSaying.Parking: return "PARKING";
+                case ArmPowerSaying.NotOff: return "ROBOT NOT OFF";
+                case ArmPowerSaying.Asking:
+                case ArmPowerSaying.NoAnswer: return "ROBOT OFF?";
+                case ArmPowerSaying.Holding: return "ARM HOLDING";
                 default: return "ROBOT OFF";
             }
         }
@@ -70,7 +77,9 @@ namespace Teleop.RobotArm.Power
                 case ArmPowerSaying.Paused: return "press to start · torque held";
                 case ArmPowerSaying.Parking: return remainingDeg + "° to the rest pose";
                 case ArmPowerSaying.Relaxed: return (offReason.Length > 0 ? offReason : "relaxed") + " · press to start";
-                case ArmPowerSaying.NotOff: return "not parked: " + reason;
+                case ArmPowerSaying.NotOff: return reason;
+                case ArmPowerSaying.Asking: return "waiting for the answer";
+                case ArmPowerSaying.NoAnswer: return "no answer";
                 default: return "press to start";
             }
         }

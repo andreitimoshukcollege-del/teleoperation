@@ -1,3 +1,4 @@
+using Teleop.RobotArm.Power;
 using UnityEngine;
 
 // C# 9: block-scoped namespace only, like the rest of unity/.
@@ -88,6 +89,22 @@ namespace Teleop.Bridge
         public virtual JetRoverArmPower ArmPower => JetRoverArmPower.Unknown;
         public virtual float ArmPowerRemainingDeg => 0f;
         public virtual string ArmPowerReasonText => "";
+
+        /// <summary>What to say about the arm's power now, an <see cref="ArmPowerSaying"/> (the app's scripts don't know Teleop.RobotArm). This one is a robot without arm power.</summary>
+        public virtual int ArmSaying => (int)(MotionMode == JetRoverMotionMode.Paused ? ArmPowerSaying.Paused
+            : MotionMode != JetRoverMotionMode.On ? ArmPowerSaying.Off : WaitingForHold ? ArmPowerSaying.Starting : ArmPowerSaying.On);
+
+        /// <summary>How many values <see cref="ArmSaying"/> has.</summary>
+        public const int ArmSayings = (int)ArmPowerSaying.On + 1;
+
+        /// <summary>The power button's first line.</summary>
+        public static string ArmHead(int saying) => ArmPowerWords.Head((ArmPowerSaying)saying);
+
+        /// <summary>The power button's second line; may make a new string.</summary>
+        public string ArmLine(int saying) => ArmPowerWords.Line((ArmPowerSaying)saying, ArmPowerReasonText ?? "", MotionOffReason ?? "", Mathf.RoundToInt(ArmPowerRemainingDeg));
+
+        /// <summary>The same in the first words of the hand's line, where an arm that is starting is on.</summary>
+        public static string ArmHandWord(int saying) => ArmHead(saying == (int)ArmPowerSaying.Starting ? (int)ArmPowerSaying.On : saying);
 
         /// <summary>The joint link the console shows; null until <c>Awake</c>.</summary>
         public abstract IOperatorJointLink Link { get; }

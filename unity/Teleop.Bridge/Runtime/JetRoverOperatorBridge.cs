@@ -250,6 +250,7 @@ namespace Teleop.Bridge
         public override JetRoverArmPower ArmPower => _jointStateLink != null ? _jointStateLink.ArmPower : JetRoverArmPower.Unknown;
         public override float ArmPowerRemainingDeg => _jointStateLink != null ? _jointStateLink.ArmPowerRemainingDeg : 0f;
         public override string ArmPowerReasonText => _jointStateLink != null ? _jointStateLink.ArmPowerReasonText : "";
+        public override int ArmSaying => _jointStateLink != null ? (int)_jointStateLink.ArmSaying : base.ArmSaying;
 
         /// <summary>
         /// The network disturbance on the joint socket (docs/adr/0023 decision 3): whether one is on,

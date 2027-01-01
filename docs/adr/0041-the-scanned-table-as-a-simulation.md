@@ -200,10 +200,11 @@ slice inside a second thing.
   collision model and sag, the lowest wrist the app allows, and a push of 30 mm. It agrees with the plans of the chain test on
   305 of 306 things of 39 tables, but it was fitted on those same tables. On the PC a table takes at most 0.5 s; on the headset
   it is not measured.
-- **A thing taken up is not gone.** When the live scan sees a thing's place empty, the thing leaves the simulation at once:
+- **A thing taken up is not gone.** When the live scan says that a thing is `gone` (section 10), the thing leaves the simulation:
   nothing collides with it and no hand takes it. The headset goes on drawing it faintly (30 % of its pixels) where it last
   stood, with "taken up" over it, until it is in the simulation again or 10 s have passed. No message was added for this. If the
-  live scan finds it again under a new number, the headset cannot know that both are the same, and the faint one stays its 10 s.
+  live scan gives it up and finds it later under a new number, the headset cannot know that both are the same, and the faint one
+  stays its 10 s.
 - **In practice, things can also be moved by hand.** EDIT OBJECTS (`0x85`) does that for the bench's objects today. For
   a scanned thing the see-through copy in the hand is the part's own mesh. The thing is set down where it is put: on
   the table, or on top of what already stands there. The simulator alone decides the height, because it alone knows
@@ -275,7 +276,7 @@ The live scan only says what it measures. One report holds:
 - `other_poses` of a thing: all poses that fit equally well when nobody can see which end is which;
 - **new things**: an id, up to 500 points, a rough hull at once, later a finished scan file with one part. `could_be`
   names the missing known things it could be. A finished new thing moves to the end of the things, in one report, and
-  keeps its id;
+  keeps its id. One that is moved keeps its id too: `unsure` while it is looked for, then its new points and the move there;
 - whether a person or a hand is over the table, and where.
 
 It runs on the copy's machine, so its clock is the clock of the copy's host. It already follows the robot's clock, to
@@ -350,7 +351,7 @@ What else happens depends on the thing in the copy (all numbers are starting val
   the real grasp failed: the copy lets go and the thing goes where it is seen. Letting go is decided but not yet carried out.
   If the robot holds what the copy lost, nothing is put into the jaws (open question 3).
 - **`gone`** in three reports over at least 1 s: the thing is switched off (section 5), once nothing stands on it. It comes back
-  if it is seen.
+  if it is seen. The live scan says `gone` only after it has looked for the thing (below).
 - **`hidden` or `unsure`:** nothing.
 - **A person or a hand over the table:** nothing is corrected at all.
 - **New:** added at rest when for 3 s no report said it could be a known one that is missing, and half of the reports of that
@@ -363,6 +364,48 @@ What else happens depends on the thing in the copy (all numbers are starting val
 near it was set or moved. Exceptions: what the arm was in the way of is asked once more after the arm has moved, "busy" after a
 pause that grows from 0.5 s to 8 s, and a new thing whose file was not built yet when the file comes. (Before, one run asked 75
 times for each new thing.)
+
+**A moved thing stays in the copy until it is found** (2026-12-31). Before, the live scan said `gone` as soon as it saw through a
+thing's old place, and only then looked for the new one. So a thing that was knocked over, pushed or moved by hand was out of the
+copy until it was found, and the operator could drive through something that was really there. In six
+runs of one story (a driven arm and a person at a simulated table) 13 of 30 moved things were out of the copy for more than 0.5 s,
+for up to 14 s, and one of them for good. Now:
+
+- **A thing whose old place is empty is `unsure`,** and so stays where the copy has it, while something says that it may only stand
+  elsewhere: new surface that fewer than two searches have looked at since it stands still, or the simulation, if one feeds its places
+  back (`--starts`): it carries the thing, or has it where no camera can see now.
+- **It is `gone` at once** when nothing says so. Any new surface holds that back for 1.8 s, one with at least a quarter of the thing's
+  pixels until two searches have looked at it in vain, and nothing for more than 8 s after the thing went missing or the simulation
+  last carried it. The simulation can only keep a thing `unsure`, never make it `there` or `moved`.
+- After a search in vain the next one comes 0.4 s later if there is something it hasn't seen, not after 1 to 8 s.
+- **A new thing** (section 11) that is moved keeps its number. It is `unsure` until something of its shape has come to rest; then one
+  correction puts it there. It leaves the list 1.5 s after the last moment at which something could still be it, and after 12 s in any
+  case; while a person is at the table it waits. What is put down after that, or has another shape, is another thing.
+- **A missing thing is not found in a new one.** A place for it that lies in a new thing (more than 35 % of that one would be inside
+  it) is refused, if the new thing already stood there a second before the missing one was last seen in its place; the search then counts
+  as one in vain. Standing on a new thing or against it is no reason to refuse. A thing that only made a step isn't refused: the strip of
+  it that shows beside its old place may have been listed as new.
+- **One look takes nothing off the list.** While a known thing's place rests on one look only, what is measured where it is drawn says
+  nothing against a new thing at the same spot, also when it is seen through or hidden there: the new one stays in the list, as `unsure`
+  while most of what is seen of it is there, under its number, until a second look decides.
+- **The price:** a thing that was really taken away stays in the copy longer than before: by up to 1.8 s if anything new stands on the
+  table, by up to 8 s if that may be the thing and never comes to rest, or if the copy has the thing where the arm hides the place, and
+  as long as the copy carries it. A new thing leaves about 1.5 s later, and up to 12 s later while something of its size moves or is in
+  the gripper, or the arm hides a place nearby.
+- **Measured** in three runs of that story with this change (seeds 1 to 3): 1 of 14 moved things was out of the copy for more than
+  0.5 s (0.67 s), nothing stood there twice, and the thing that was taken away left the copy 3.7 to 5.3 s after it left the table (in
+  the six runs before: 2.4 to 3.4 s, once 13.5 s). On the recorded pictures of one of those six, `gone` came 5.0 s later than before.
+- **Why the two rules about new things:** three runs without them lost 1 of 15 moved things, for good. One look had found a missing
+  block in a new thing of about its size, and the new thing left the list. With that false find forced on the recorded pictures of two
+  runs, the new thing now stays in the list.
+- **Still open.** The first two were seen once each in the three runs, and the code before this change does the same on the same
+  pictures:
+  - A known thing that the search finds 6 to 10 mm beside its true place can stay `unsure` for a minute. Anything new could be that
+    thing, so in one run a new thing that was put down meanwhile was kept out of the copy to the end, for 61 s.
+  - A new thing that was pushed came back under another number, 320 mm tall instead of 78. The copy took the old one out and put the
+    other in 0.67 s later. That is the one lost thing above.
+  - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one
+    that was pushed can be listed at both places for up to 1.5 s, or up to 12 s while the arm hides one of them. No run showed that.
 
 How a correction is carried out:
 

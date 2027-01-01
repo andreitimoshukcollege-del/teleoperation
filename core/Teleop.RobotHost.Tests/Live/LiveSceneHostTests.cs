@@ -859,6 +859,84 @@ namespace Teleop.RobotHost.Tests.Live
             Assert.Single(rig.Log, l => l.Contains("has its finished shape", StringComparison.Ordinal));
         }
 
+        // The box of New(1) after a quarter turn about its foot (0.13, 0.02) and 5 cm along x and y: its foot is at (0.18, 0.07).
+        private static string Turned(bool pose = true)
+        {
+            string corners = string.Join(",", Enumerable.Range(0, 8).Select(i => FormattableString.Invariant(
+                $"[{0.2 - 0.04 * (i >> 1 & 1):0.###},{0.04 + 0.06 * (i & 1):0.###},{0.05 * (i >> 2):0.###}]")));
+            string move = $"[{Row(0, -1, 0, 0.2)},{Row(1, 0, 0, -0.06)},{Row(0, 0, 1, 0)},{Row(0, 0, 0, 1)}]";
+            return $"{{\"new_id\":1,\"points\":[{corners}],\"hull\":{{\"vertices\":[{corners}]}}" +
+                (pose ? $",\"pose\":{move},\"other_poses\":[],\"error_mm\":2.0,\"error_deg\":1.0,\"free_axis\":null}}" : "}");
+        }
+
+        private static double Degrees(ObjectPose p) => 2 * Math.Atan2(p.Qz, p.Qw) * 180 / Math.PI;
+
+        [Fact]
+        public void ANewThingThatIsPushed_StaysInTheSimulation_AndIsPlacedWithItsTurn()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            Rig rig = FromFile(Enumerable.Range(0, 40).Select(i => Report(i, 200 * i, there,
+                news: i < 5 ? New(1) : i < 25 ? New(1, ",\"state\":\"unsure\"") : Turned())).ToArray());
+            rig.Run(9000);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Equal(200, Assert.Single(rig.Sim.Added).Pose.Id);
+            Assert.DoesNotContain(rig.Sim.Corrected.SelectMany(c => c.Entries), e => e.Pose.Id == 200 && e.Cause == PlaceCause.TakeAway); // never taken away
+            Near(new Vector3(0.18f, 0.07f, 0.025f), rig.Sim.Things[^1]);
+            Assert.Equal(90, Degrees(rig.Sim.Things[^1]), 0);
+        }
+
+        [Fact]
+        public void ANewThingThatIsFirstHeardOfAfterItWasTurned_GetsTheShapeThatItsPoseTurns()
+        {
+            string there = Thing("crate", "there", Shift(0));
+            Rig rig = FromFile(Enumerable.Range(0, 5).Select(i => Report(i, 200 * i, there, news: Turned())).ToArray());
+            rig.Run(2500);
+            var added = Assert.Single(rig.Sim.Added);
+            Near(new Vector3(0.18f, 0.07f, 0.025f), added.Pose);
+            Assert.Equal(90, Degrees(added.Pose), 0);
+            Vector3[] hull = NewThingFile.Finished(File.ReadAllBytes(added.Path), Convert.ToHexString(added.Sha)).Hull;
+            Assert.Equal(0.06f, hull.Max(v => v.X) - hull.Min(v => v.X), 3); // long along x, as it was before the turn
+        }
+
+        [Theory]
+        [InlineData(20, 60)] // it was placed there before its file came
+        [InlineData(11, 60)] // its file came first, and the reports go on
+        public void AFinishedShapeOfAThingThatWasTurned_StandsAsItWasScanned(int finishedAt, int reports)
+        {
+            NewThingFile file = NewThingFile.Rough("new1_p0", Enumerable.Range(0, 8).Select(i => new Vector3(0.16f + 0.04f * (i & 1), 0.04f + 0.06f * (i >> 1 & 1), 0.08f * (i >> 2))).ToArray(), 1);
+            File.WriteAllBytes(Path.Combine(_dir, "new1_p0.tscan"), file.Bytes);
+            string finished = Built(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes)).ToLowerInvariant()), there = Thing("crate", "there", Shift(0));
+            Rig rig = FromFile(Enumerable.Range(0, reports).Select(i => i >= finishedAt ? Report(i, 200 * i, there + "," + finished)
+                : Report(i, 200 * i, there, news: i < 5 ? New(1) : i < 10 ? New(1, ",\"state\":\"unsure\"") : Turned())).ToArray());
+            rig.Run(14000);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Equal(new[] { (200, 1), (200, 2) }, rig.Sim.Added.Select(a => ((int)a.Pose.Id, (int)a.Revision)));
+            foreach (ObjectPose p in new[] { rig.Sim.Added[1].Pose, rig.Sim.Things[^1] })
+            {
+                Near(file.Middle, p);
+                Assert.Equal(0, Degrees(p), 0);
+            }
+
+            Assert.Single(rig.Sim.Corrected.SelectMany(c => c.Entries), e => e.Pose.Id == 200); // the turn before, and nothing jumps after
+        }
+
+        [Fact]
+        public void AThingThatIsTakenAwayRightAfterItGotItsFinishedShape_LeavesTheSimulation()
+        {
+            NewThingFile file = NewThingFile.Rough("new1_p0", Enumerable.Range(0, 8).Select(i => new Vector3(0.16f + 0.04f * (i & 1), 0.04f + 0.06f * (i >> 1 & 1), 0.08f * (i >> 2))).ToArray(), 1);
+            File.WriteAllBytes(Path.Combine(_dir, "new1_p0.tscan"), file.Bytes);
+            string finished = Built(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes)).ToLowerInvariant()), there = Thing("crate", "there", Shift(0));
+            string Unseen(string state) => Thing("new1_p0", state, null)[..^1] + finished[finished.IndexOf(",\"new_id\"", StringComparison.Ordinal)..];
+            // The arm hides it from the moment its file is named, so no report speaks of the finished shape's place; then it is gone.
+            Rig rig = FromFile(Enumerable.Range(0, 70).Select(i => i >= 20 ? Report(i, 200 * i, there + "," + (i == 20 ? finished : Unseen(i < 40 ? "hidden" : "gone")))
+                : Report(i, 200 * i, there, news: i < 5 ? New(1) : i < 10 ? New(1, ",\"state\":\"unsure\"") : Turned())).ToArray());
+            rig.Run(16000);
+            Assert.True(rig.Live.BadLines == 0, string.Join("\n", rig.Log));
+            Assert.Equal(new[] { 1, 2 }, rig.Sim.Added.Select(a => (int)a.Revision)); // it did get its finished shape
+            Assert.Contains(rig.Sim.Corrected.SelectMany(c => c.Entries), e => e.Pose.Id == 200 && e.Cause == PlaceCause.TakeAway);
+            Assert.False(Listed(rig)[^1].Parts[0].Present);
+        }
+
         [Fact]
         public void AFinishedShapeWhoseAnswerWasLost_IsNotShiftedTwice()
         {

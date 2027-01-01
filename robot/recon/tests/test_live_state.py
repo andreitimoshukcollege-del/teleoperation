@@ -46,7 +46,7 @@ class World:
         self.first = {c: self.clean(c) for c in EYES}
         self.rgb_ref = dict(self.rgb)
         self.states = state.States(table(), place)
-        self.off, self.eyes = 0.0, list(EYES)
+        self.off, self.eyes, self.added = 0.0, list(EYES), ()
 
     def clean(self, c):
         d, part_, _ = self.truth.render(EYES[c], K, W, H)
@@ -75,8 +75,11 @@ class World:
                 views.append(View(c, self.t, K, T, d.astype(np.float32), self.robot[c], self.first[c],
                                   np.full_like(self.first[c], 0.001), self.rgb[c], self.rgb_ref[c], K, T))
             self.t += 0.2
-            self.things = {x.part: x for x in self.states.step(views, starts)}
+            self.things = {x.part: x for x in self.tell(views, starts)}
         return {n: x.state for n, x in self.things.items()}
+
+    def tell(self, views, starts):
+        return self.states.step(views, starts, self.added)
 
     def over(self, name, grow=4):
         """The pixels round where a thing stood at first."""
@@ -455,3 +458,195 @@ def test_a_thing_pushed_straight_back_is_looked_for():
     w.states.place = lambda *a, **k: None
     w.step(miss=[lambda c, d: ~old(c, d)])
     assert w.states.unexplained["left"].sum() > 0.3 * old("left", None).sum()
+
+
+def finds_at_last(w, blind=1):
+    """An oracle that finds nothing the first times it is asked (blind: how often)."""
+    know = oracle(w).states.place
+    w.states.place = lambda i, *a, **k: know(i, *a, **k) if len(w.asked) >= blind else w.asked.append((w.truth.parts[i].name, None))
+    return w
+
+
+def arm_at(w, *places):
+    """The robot stands before these places of the box, a little wider than the box."""
+    import cv2
+    s = table()
+    for c, T in EYES.items():
+        w.robot[c] = np.zeros((H, W), bool)
+        for P in places:
+            d = s.render(T, K, W, H, only=(1,), poses={1: P})[0]
+            w.robot[c] |= cv2.dilate((d > 0).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+
+
+def test_a_moved_thing_is_not_gone_while_the_search_misses_it():
+    w, T = finds_at_last(World()), shift(-0.10, -0.15)
+    w.step()
+    w.put(BOX, T)
+    said = [w.step()[BOX] for _ in range(12)]
+    assert "gone" not in said and said[-1] == "moved" and np.allclose(w.things[BOX].place.T, T)
+    assert said.index("moved") <= 6                             # looked for again as soon as it stands still, not 1 and 2 s later
+
+
+def test_a_moved_thing_that_no_search_finds_is_gone_at_last():
+    w = finds_at_last(World(), 10 ** 9)
+    w.step()
+    w.put(BOX, shift(-0.10, -0.15))
+    said = [w.step()[BOX] for _ in range(60)]
+    n = said.index("gone")
+    assert set(said[1:n]) == {"unsure"} and 3 <= n <= 10 and set(said[n:]) == {"gone"}        # looked for once more when it stood still
+
+
+def test_a_thing_taken_away_beside_a_thing_that_was_new_before_is_gone_at_once():
+    w = oracle(World())
+    w.step()
+    w.truth.parts.append(part("new", synth.box((0.52, -0.1, synth.TABLE_Z), (0.08, 0.07, 0.06))))
+    w.step(n=8)
+    w.take(BOX)
+    assert w.step(n=2)[BOX] == "gone" and {w.step()[BOX] for _ in range(40)} == {"gone"}
+
+
+@pytest.mark.parametrize("size, still", [((0.08, 0.07, 0.06), True), ((0.08, 0.07, 0.06), False), ((0.03, 0.025, 0.03), False)])
+def test_a_thing_taken_away_while_another_comes_is_gone_within_two_seconds(size, still):
+    """still: it stands there from then on; else it moves on and on: one as large as the box may be the box, but not for good."""
+    w = oracle(World())
+    w.step()
+    w.take(BOX)
+    w.truth.parts.append(part("new", synth.box((0.52, -0.1, synth.TABLE_Z), size)))
+    said = []
+    for k in range(60):
+        if not still:
+            w.put("new", shift(-0.03 * (k % 4), 0.02 * (k % 3)))
+        said.append(w.step()[BOX])
+    n = max(k for k, x in enumerate(said) if x != "gone")       # with nothing else new it is gone with the second picture
+    assert n <= (45 if not still and size[0] > 0.05 else 10), said
+
+
+def test_the_simulations_place_behind_the_arm_keeps_a_thing_and_not_for_good():
+    w, T = oracle(World()), shift(-0.10, -0.15)
+    w.step(starts={BOX: np.eye(4)})
+    w.take(BOX)
+    arm_at(w, T)
+    said = [w.step(starts={BOX: T})[BOX] for _ in range(60)]
+    n = said.index("gone")
+    assert set(said[1:n]) == {"unsure"} and 35 <= n <= 45 and set(said[n:]) == {"gone"}
+
+
+def test_the_simulations_place_seen_empty_keeps_nothing():
+    w = oracle(World())
+    w.step(starts={BOX: np.eye(4)})
+    w.step(n=9, starts={BOX: shift(-0.10, -0.15)})              # it carries the thing no longer
+    w.take(BOX)
+    assert w.step(n=2, starts={BOX: shift(-0.10, -0.15)})[BOX] == "gone"
+    w = oracle(World())
+    w.step(starts={BOX: np.eye(4)})
+    w.take(BOX)
+    assert w.step(n=2, starts={BOX: np.eye(4)})[BOX] == "gone"  # it still has the thing where it was
+
+
+def test_a_thing_the_arm_carries_and_puts_back_is_never_gone():
+    """The gripper covers all of it, on its way and for a while after: only the simulation says where it is. It writes a line a second."""
+    w = oracle(World())
+    line = np.eye(4)
+    w.step(starts={BOX: line})
+    said = []
+    for k in range(75):                                         # 15 s: up, held, down again, 12 mm beside its old place
+        up = np.eye(4)
+        up[2, 3] = 0.08 * np.clip(min(k / 10, (50 - k) / 10), 0, 1)
+        end = shift(0.012, 0.0)
+        now = up if k < 50 else end
+        w.put(BOX, now)
+        arm_at(w, *([now, up] if k < 62 else []))
+        if k % 5 == 0:
+            line = now
+        said.append(w.step(starts={BOX: line})[BOX])
+    assert "gone" not in said and said[-1] == "moved" and "unsure" in said, said
+
+
+def test_what_the_scan_says_is_missing_is_known_to_the_search_for_new_things():
+    """One thing, never two: while a moved thing is looked for, it is no new one; and one that is new waits no longer than for a thing said gone."""
+    w = finds_at_last(World(), 10 ** 9)
+    w.step()
+    w.put(BOX, shift(-0.10, -0.15))
+    w.step(n=3)
+    known = w.states.known(list(w.things.values()))
+    assert w.things[BOX].state == "unsure" and [x.state for x in known] == ["gone", "there", "there"] and w.states.sought() == {1}
+    w.step(n=12)
+    assert w.things[BOX].state == "gone" and not w.states.sought()
+
+
+def test_a_thing_carried_faster_than_the_simulation_tells_is_not_gone():
+    """The gripper covers it. The place the simulation tells is up to a second old, and seen empty."""
+    w = oracle(World())
+    w.step(starts={BOX: np.eye(4)})
+    said = []
+    for k in range(12):
+        now = shift(0.0, -0.01 * min(k, 5) - 0.05 * max(k - 5, 0))              # slowly at first
+        w.put(BOX, now)
+        arm_at(w, now)
+        if k % 5 == 0:
+            line = now
+        said.append(w.step(starts={BOX: line})[BOX])
+    assert "gone" not in said and "unsure" in said, said
+
+
+def test_a_moved_thing_that_a_hand_still_covers_is_not_gone():
+    """So little of it shows that it may be anything: for a moment that is enough."""
+    w, T = oracle(World()), shift(-0.10, -0.15)
+    know, w.states.place = w.states.place, lambda *a, **k: None
+    w.step()
+    w.put(BOX, T)
+    s = table()
+    at = {c: s.render(E, K, W, H, only=(1,), poses={1: T})[0] > 0 for c, E in EYES.items()}
+    few = {c: m & (np.cumsum(m).reshape(m.shape) > 0.2 * m.sum()) for c, m in at.items()}
+    said = [w.step(miss=[lambda c, d: few[c]])[BOX] for _ in range(7)]
+    w.states.place = know
+    said += [w.step()[BOX] for _ in range(6)]
+    assert "gone" not in said and said[-1] == "moved", said
+
+
+ADDED = (0.52, -0.10, synth.TABLE_Z)
+ONTO = shift(ADDED[0] - 0.30, ADDED[1] - 0.08)                  # the box where the added thing stands
+
+
+def seen(at, size, since):
+    """An added thing as the search for new ones tells of it: its top and one side, a point every 2 mm."""
+    x, y, z = (np.arange(-s / 2, s / 2 + 1e-9, 0.002) for s in size)
+    top, side = np.stack(np.meshgrid(x, y, [size[2]]), -1).reshape(-1, 3), np.stack(np.meshgrid(x, [size[1] / 2], z + size[2] / 2), -1).reshape(-1, 3)
+    return np.concatenate([top, side]) + at, at[2], since
+
+
+@pytest.mark.parametrize("off", [(0, 0), (0.02, 0), (-0.014, 0.014)])
+def test_a_thing_taken_away_is_not_found_in_an_added_thing_that_stood_there_before(off):
+    size, said = (0.05, 0.05, 0.05), {}
+    for found in (None, Place(shift(*off) @ ONTO, 1.0, 0.5)):
+        w = looks(World(), found)
+        w.step()
+        w.truth.parts.append(part("new", synth.box(ADDED, size)))
+        w.added = [seen(ADDED, size, w.t)]
+        w.step(n=8)
+        w.take(BOX)
+        w.truth.parts.append(part("other", synth.box((0.20, -0.12, synth.TABLE_Z), (0.06, 0.06, 0.06))))      # so that it is searched at all
+        said[found is None] = [w.step()[BOX] for _ in range(40)]
+        assert w.asked
+    assert said[False] == said[True] and said[True][-1] == "gone", said
+    n = said[True].index("gone")
+    assert set(said[True][n:]) == {"gone"} and "moved" not in said[True]
+
+
+@pytest.mark.parametrize("at, size, late", [(ADDED, (0.10, 0.07, 0.06), True), (ADDED, (0.10, 0.07, 0.06), False),
+                                            ((ADDED[0], ADDED[1] + 0.068, ADDED[2]), (0.10, 0.07, 0.06), False)])
+def test_a_find_is_right_in_an_added_thing_that_came_later_on_top_of_one_and_against_one(at, size, late):
+    """late: it may be the box itself, which is said to be in its place for a picture or two after it left. On top and against it the find is 2 mm wrong, into the added thing."""
+    w, T = World(), ONTO.copy()
+    on = not late and at is ADDED
+    T[2, 3] = 0.058 if on else 0
+    w = looks(w, Place(T, 1.0, 0.5))
+    w.step()
+    if not late:
+        w.truth.parts.append(part("new", synth.box(at, size)))
+        w.added = [seen(at, size, w.t)]
+    w.step(n=8)
+    w.put(BOX, T)
+    if late:
+        w.added = [seen(at, size, w.states.lost[w.states.scene.objects.index(w.states.scene.index(BOX))].stood - 0.5)]
+    assert w.step(n=12)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, T)

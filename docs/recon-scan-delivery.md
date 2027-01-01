@@ -494,8 +494,8 @@ pictures clearly better. Nothing calls it by itself.
   `scan.state`. A run without one is built once more from its recordings first; `keep_state=true` at the scan saves that.
   A re-scan that took things over from the scan before it can't have a second pass: make a full scan.
 - **Which scan.** The last finished run on the GPU machine, or `run=<name>`.
-- **How long.** Some minutes: the network loads in about 13 s and takes about 6 s a body, two to four bodies for each doubted
-  thing, then the fit takes up to a minute. It waits up to `RECON_GPU_WAIT_S` for the GPU.
+- **How long.** Some minutes: 3.6 for two doubted things (measured once, 2026-12-31). The network loads in 13 s and takes 7 to
+  13 s a body, two to four bodies for each doubted thing; the fit comes after it. It waits up to `RECON_GPU_WAIT_S` for the GPU.
 - **What comes out.** The doubted things, and the gain for each replaced one (also `second.json` in the run's local folder).
   The new scan is delivered only if something was replaced (`deliver=false`: not at all). A scan has one second pass.
 - **A pass that was stopped** keeps its finished bodies in the run's `second/work/` on the GPU machine; the next call goes on there.

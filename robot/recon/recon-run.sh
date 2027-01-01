@@ -876,7 +876,7 @@ if [ "$kind" = second ]; then
         case $rc in 0) ;; 8|75) stays 75 "the graphics card is busy: the scan stays as it is" ;; *) build_failed $rc ;; esac
         rm -f "$LRUN/scan.tscan"
         gpu "cd $(q "$RUN/out") && [ -f scan.state ] && mv -f scan.tscan scan.state $(q "$G_RUN/out/")"; rc=$?
-        case $rc in 0) ;; 1) stays 2 "no second pass: the build kept no state (see the run log); a full scan is needed" ;; *) fail CopyFailed "the GPU machine is not reachable" ;; esac
+        case $rc in 0) ;; 1) stays 2 "the build kept no state: a full scan is needed" ;; *) fail CopyFailed "the GPU machine is not reachable" ;; esac
     fi
     stage second
     st building None "second pass over the scan: it can be used meanwhile" 240
@@ -887,7 +887,7 @@ if [ "$kind" = second ]; then
     [ ! -s "$LRUN/second.tar" ] || tar -C "$LRUN" -xf "$LRUN/second.tar" || fail CopyFailed "the second pass ended, but its result did not arrive: it is in $G_RUN/out on the GPU machine"
     rm -f "$LRUN/second.tar"
     case $rc in 0) ;; 75) stays 75 "the graphics card is busy: the scan stays as it is" ;;
-        2) stays 2 "no second pass on this scan (the line above says why): it stays as it is" ;;
+        2) stays 2 "no second pass on this scan: it stays as it is" ;;
         9) fail BuildFailed "no build environment on the GPU machine" ;; *) fail BuildFailed "the second pass failed: the scan stays as it is" ;; esac
     n=$(python3 -c 'import json, sys
 s = json.load(open(sys.argv[1]))

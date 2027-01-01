@@ -24,7 +24,7 @@ def with_arm_depth():
     def half():
         b.tsdf.tsdf += 1
         b.tsdf.w = b.tsdf.w * 2
-        b.arm_line = b.arm_kept = "half"
+        b.arm_line = b.arm_kept = b.arm_sure = "half"
         b.scores["arm_depth"] = dict(state="joined")
         raise b.error
     b.join_arm_depth, b.error = half, ValueError("odd")
@@ -34,7 +34,7 @@ def with_arm_depth():
 def test_the_arms_depth():
     b = with_arm_depth()
     b.add_arm_depth()
-    assert (b.tsdf.tsdf == 0).all() and (b.tsdf.w == 1).all() and b.arm_line is None and b.arm_kept is None
+    assert (b.tsdf.tsdf == 0).all() and (b.tsdf.w == 1).all() and b.arm_line is None and b.arm_kept is None and b.arm_sure is None
     assert b.scores["arm_depth"]["state"] == b.fuse_stats["arm"]["arm_depth"] == "left out"
     assert len(b.warnings) == len(b.calib_notes) == 1 and "ValueError: odd" in b.warnings[0]
     b.error = RuntimeError("CUDA error: an illegal memory access was encountered")

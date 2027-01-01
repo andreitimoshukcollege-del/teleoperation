@@ -74,7 +74,7 @@ def table(tmp_path_factory):
     build = types.SimpleNamespace(
         scan_id="made-up", built=datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc), seeds=seeds, plane=PLANE,
         median_depth={v.group: (v, look[v.name][1]) for v in fixed}, held_depth={}, view_list=views, results={}, stacks=[],
-        arm_kept=(K, [(v.T, look[v.name][1]) for v in wrist]), V=GROUND[0], F=GROUND[1], fit_inputs=lambda s: (masks[s.id], [], np.eye(4)))
+        arm_kept=(K, [(v.T, look[v.name][1]) for v in wrist]), arm_sure=[True] * len(wrist), V=GROUND[0], F=GROUND[1], fit_inputs=lambda s: (masks[s.id], [], np.eye(4)))
     state.save(folder / "a.state", build)
     parts, meta, objects = [], {}, []
     for name, i, (V, F) in SCAN:

@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from test_second_cut import network
 from test_second_put import GROUND, H, TRUE, W, box, table  # noqa: F401  (table is a fixture)
+from test_second_state import without_the_mark
 
 from teleop_recon import scan_file
 from teleop_recon.second import bodies, fit, helpers, put, run
@@ -280,6 +281,17 @@ def test_what_is_missing_is_said_first(desk, monkeypatch, more, why):
     monkeypatch.setattr(run, "_segment", lambda: pytest.fail("asked"))
     code, s = desk.go("good", *more)
     assert code == s["exit"] == 1 and why in s["why"] and untouched(desk)
+
+
+def test_a_state_of_an_older_version_is_refused_in_one_line(desk, monkeypatch, capsys):
+    monkeypatch.setattr(run, "_segment", lambda: pytest.fail("asked"))
+    without_the_mark(desk.state)
+    code, s = desk.go()
+    assert code == s["exit"] == 1 and untouched(desk)
+    assert s["why"] == (f"the build state {desk.state} doesn't say which of the arm's depth pictures had their place checked, an older version "
+                        "wrote it: build the scan again with its state kept")
+    said = capsys.readouterr()
+    assert len(said.out.splitlines()) == 2 and s["why"] in said.out and "Traceback" not in said.out + said.err
 
 
 def test_a_kept_folder_holds_only_this_pass(desk, quick, tmp_path):

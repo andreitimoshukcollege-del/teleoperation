@@ -26,10 +26,21 @@ def made_up(arm=True):
     build = types.SimpleNamespace(
         seeds=seeds, plane=(np.array([0, 0, 1.0]), 0.0), median_depth={"left": (pin, depth)}, held_depth={}, view_list=[view, other],
         results={0: dict(accepted=True, describe="box", res="a large thing"), 1: dict(keep="hull", why="so")}, stacks=[("whole", ["masks"], {0, 1})],
-        arm_kept=(K, [(np.eye(4) * (k + 1), depth + k) for k in range(5)]) if arm else None, V=rng.random((300, 3)), F=np.arange(300).reshape(-1, 3),
+        arm_kept=(K, [(np.eye(4) * (k + 1), depth + k) for k in range(5)]) if arm else None, arm_sure=[True] * 5 if arm else None, V=rng.random((300, 3)), F=np.arange(300).reshape(-1, 3),
         scan_id="2026-12-20-2141", built=datetime.datetime.fromtimestamp(1797363095.123, datetime.timezone.utc),
         fit_inputs=lambda s: ([(pin, mask, ~mask)], ["depth"], np.eye(4) * s.id))
     return build, mask, depth
+
+
+def without_the_mark(path):
+    """Makes the state at path one of an older version, which didn't say which of the arm's frames were checked."""
+    s = state.State(path)
+    entries = {n[2:]: s.get(n[2:]) for n in s._names if n.startswith("t/")}
+    del entries["arm"]["sure"]
+    w = state._Writer(path)
+    with w.zip:
+        for n, x in entries.items():
+            w.put(n, x)
 
 
 def test_what_goes_in_comes_out(tmp_path):
@@ -68,6 +79,16 @@ def test_an_array_is_in_the_file_once(tmp_path):
     s = state.State(tmp_path / "a.state")
     a, b = s.get("seed/0"), s.get("seed/1")
     assert a["sil"][0][1] is b["sil"][0][1]
+
+
+def test_every_second_arm_frame_of_each_kind_is_kept_with_its_mark(tmp_path):
+    build, _, depth = made_up()
+    build.arm_kept = K, [(np.eye(4) * (k + 1), depth + k) for k in range(9)]
+    build.arm_sure = np.isin(np.arange(9), (1, 2, 4, 7, 8))             # of these 1, 4, 8 stay; of 0, 3, 5, 6 the frames 0 and 5
+    state.save(tmp_path / "a.state", build)
+    a = state.State(tmp_path / "a.state").get("arm")
+    assert [int(T[0, 0]) - 1 for T, _ in a["frames"]] == [0, 1, 4, 5, 8] and list(a["sure"]) == [False, True, True, False, True]
+    assert all(np.abs(d / state.DEPTH_UNITS - np.minimum(depth + k, 6.5535)).max() < 1e-4 for (_, d), k in zip(a["frames"], (0, 1, 4, 5, 8)))
 
 
 def test_without_arm_frames_there_is_no_arm(tmp_path):

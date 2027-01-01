@@ -68,7 +68,7 @@ namespace Teleop.RobotArm.Tests.Power
         [Fact]
         public void ARefusedOff_IsSaidUntilSomethingElseHappens()
         {
-            string why = ArmPowerCodec.Describe(ArmPowerReason.PathCollides);
+            string why = ArmPowerCodec.Describe(ArmPowerReason.PathCollides) + " · press to start";
             var rig = new Rig();
             rig.Run(10).Status(ArmPowerState.Holding).Mode(OperatorMotionMode.Off).Run(10).Status(ArmPowerState.Holding, ArmPowerReason.PathCollides);
             for (int i = 0; i < 30; i++)
@@ -86,24 +86,49 @@ namespace Teleop.RobotArm.Tests.Power
             Assert.Equal(ArmPowerReason.None, rig.Power.Reason);
         }
 
+        // After 3 s without a status nobody knows whether the arm is still on, whatever was said before.
+        [Fact]
+        public void ARobotSilentAfterARefusal_TheStateIsNotKnown()
+        {
+            var rig = new Rig();
+            rig.Run(10).Status(ArmPowerState.Holding).Mode(OperatorMotionMode.Off).Run(10).Status(ArmPowerState.Holding, ArmPowerReason.PathCollides);
+            rig.Run(2900);
+            Assert.Equal(ArmPowerSaying.NotOff, ArmPowerWords.Of(rig.Power, rig.Now));
+            rig.Run(200).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer · press to start");
+            Assert.Equal(ArmPowerReason.PathCollides, rig.Power.Reason);
+            rig.Status(ArmPowerState.Holding);
+            Assert.Equal(ArmPowerSaying.NotOff, ArmPowerWords.Of(rig.Power, rig.Now));
+        }
+
+        // In mode Off a press of the button always means ON.
+        [Theory]
+        [InlineData(ArmPowerSaying.Off)]
+        [InlineData(ArmPowerSaying.Relaxed)]
+        [InlineData(ArmPowerSaying.NotOff)]
+        [InlineData(ArmPowerSaying.Asking)]
+        [InlineData(ArmPowerSaying.NoAnswer)]
+        [InlineData(ArmPowerSaying.Holding)]
+        public void OffTheButtonSaysThatAPressStarts(ArmPowerSaying saying) =>
+            Assert.EndsWith("press to start", ArmPowerWords.Line(saying, "the way is blocked", "", 0));
+
         [Fact]
         public void ARequestWithoutAnAnswer_TheStateIsNotKnown()
         {
             var rig = new Rig();
             rig.Run(10).Status(ArmPowerState.Holding).Mode(OperatorMotionMode.Off);
-            rig.Run(500).Says(ArmPowerSaying.Asking, "ROBOT OFF?", "waiting for the answer");
-            rig.Run(600).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer");
-            rig.Run(5000).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer");
+            rig.Run(500).Says(ArmPowerSaying.Asking, "ROBOT OFF?", "waiting for the answer · press to start");
+            rig.Run(600).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer · press to start");
+            rig.Run(5000).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer · press to start");
         }
 
         [Fact]
         public void NoStatus_TheStateIsNotKnown()
         {
             var rig = new Rig();
-            rig.Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer");
-            rig.Run(5000).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer");
+            rig.Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer · press to start");
+            rig.Run(5000).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer · press to start");
             rig.Status(ArmPowerState.Relaxed).Run(2900).Says(ArmPowerSaying.Relaxed, "ROBOT OFF", "relaxed · press to start");
-            rig.Run(200).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer");
+            rig.Run(200).Says(ArmPowerSaying.NoAnswer, "ROBOT OFF?", "no answer · press to start");
         }
 
         [Fact]

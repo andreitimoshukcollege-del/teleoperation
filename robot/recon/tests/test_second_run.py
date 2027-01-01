@@ -17,8 +17,8 @@ import pytest
 from test_second_cut import network
 from test_second_put import GROUND, H, TRUE, W, box, table  # noqa: F401  (table is a fixture)
 
-from teleop_recon import scan_file
-from teleop_recon.second import bodies, fit, helpers, put, run
+from teleop_recon import armplace, scan_file
+from teleop_recon.second import bodies, fit, gate, helpers, put, run
 from teleop_recon.second import case as cases
 
 REAL_SLEEP, REAL_MONOTONIC = time.sleep, time.monotonic       # the fixture takes the command's own sleep away
@@ -167,7 +167,7 @@ def untouched(d):
 
 def test_from_the_scan_to_the_new_scan(desk, capsys):
     code, s = desk.go()
-    assert code == 0 and s["exit"] == 0 and s["written"] and s["out"] == str(desk.scan) and s["first"] == str(desk.folder / "a.first.tscan")
+    assert code == 0 and s["exit"] == 0 and s["declined"] is None and s["written"] and s["out"] == str(desk.scan) and s["first"] == str(desk.folder / "a.first.tscan")
     assert desk.names() == ["a.first.tscan", "a.state", "a.tscan"] and (desk.folder / "a.first.tscan").read_bytes() == desk.first
     assert [x["name"] for x in s["doubted"]] == ["red_box"] and s["doubted"][0]["score"] > .685
     r, = s["replaced"]
@@ -207,6 +207,44 @@ def test_nothing_to_do_is_no_failure(desk, monkeypatch, out, why):
     assert desk.names() == ["a.state", "a.tscan"] + ["b.tscan"] * out
     assert not out or (desk.folder / "b.tscan").read_bytes() == desk.first
     assert (s["doubted"] == [] and s["network"] is None) if why == "nothing doubted" else s["network"] == "stand-in 1"
+
+
+FEW = "too few of the arm camera's pictures share points with a fixed camera's (left {}, right {}), so nothing says for sure where the arm stood"
+NO_SWEEP = "the scan was made without a sweep of the arm camera"
+
+
+def tied(left, right):
+    return dict(tied_to=dict(left=left, right=right))
+
+
+@pytest.mark.parametrize("scores, why", [
+    (dict(arm_depth=tied(0, 0)), FEW.format(0, 0)), (dict(arm_depth=tied(armplace.LEAST - 1, 0)), FEW.format(3, 0)),
+    (dict(arm_depth=tied(154, 0)), None), (dict(arm_depth=tied(0, armplace.LEAST)), None),
+    (dict(arm_camera=dict(by_pictures=tied(160, 129))), None), (dict(arm_camera=dict(by_pictures=tied(0, 2))), FEW.format(0, 2)),
+    (dict(arm_depth=dict(state="left out"), arm_camera=dict(by_pictures=tied(9, 0))), None),
+    (dict(arm_depth=tied(0, 0), arm_camera=dict(by_pictures=tied(9, 9))), FEW.format(0, 0)),        # the depth's own count comes first
+    (dict(arm_camera=dict(why="too few match")), "nothing shows that"), ({}, NO_SWEEP)])
+def test_where_the_arm_stood_must_be_known(scores, why):
+    said = gate.declined(dict(scores=scores))
+    assert said is None if why is None else said.startswith(why)
+
+
+@pytest.mark.parametrize("out", [False, True])
+@pytest.mark.parametrize("arm, why", [(tied(0, 0), FEW.format(0, 0)), (None, NO_SWEEP)])
+def test_a_declined_scan_stays_and_nothing_starts(desk, monkeypatch, capsys, arm, why, out):
+    scan = put.physics.to_scan(scan_file.load(str(desk.scan)))
+    del scan.manifest["scores"]["arm_depth"]
+    if arm:
+        scan.manifest["scores"]["arm_depth"] = arm
+    scan_file.save(str(desk.scan), scan)
+    desk.first = desk.scan.read_bytes()
+    for of, name in ((run, "State"), (run, "_segment"), (bodies, "Card"), (bodies, "run")):
+        monkeypatch.setattr(of, name, lambda *a, **k: pytest.fail("started"))
+    code, s = desk.go("good", *(["--out", str(desk.folder / "b.tscan")] if out else []))
+    assert code == s["exit"] == 0 and s["declined"] == why and s["doubted"] == s["replaced"] == [] and s["first"] is None and s["written"] == out
+    assert desk.scan.read_bytes() == desk.first and desk.names() == ["a.state", "a.tscan"] + ["b.tscan"] * out
+    assert not out or (desk.folder / "b.tscan").read_bytes() == desk.first
+    assert not (desk.net / "calls").exists() and why in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("mode, there", [("one fails", ["2", "2_s7"]), ("half", ["1_s7", "2_s7"])])

@@ -84,7 +84,7 @@ def table(tmp_path_factory):
         meta[name] = {"kind": "support"} if i is None else dict(id=f"object_{i}", kind="object", shape="visual hull", stands_on="blue_box" if i == 2 else "support")
         if i is not None:
             objects.append(dict(meta[name], name=name))
-    man = dict(part_meta=meta, scores=dict(support=dict(normal=[0, 0, 1.0], d=0.0), objects=objects))
+    man = dict(part_meta=meta, scores=dict(support=dict(normal=[0, 0, 1.0], d=0.0), objects=objects, arm_depth=dict(tied_to=dict(left=6, right=6))))
     scan_file.save(str(folder / "a.tscan"), scan_file.Scan("made-up", now, now, [], parts, "test", manifest=man))
     return str(folder / "a.tscan"), cases.Case(folder / "a.tscan", state.State(folder / "a.state"))
 

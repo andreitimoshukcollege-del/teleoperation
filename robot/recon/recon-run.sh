@@ -815,12 +815,18 @@ rm -rf "$R/second/code"
 if [ -f "$R/out/scan.state" ]; then s=yes; else s=no; rm -rf "$R/second"; fi
 echo "$s $R"'
 # The arguments of that run's build, from its scan's own manifest, each ended by a NUL. Exit 2: building again would not help.
-AGAIN_SH='cd "$R/second/code/robot/recon" && python3 -c "
+# 3: the pass would decline this scan (gate.py), so it isn't built again for it.
+AGAIN_SH='if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate; else exit 9; fi
+cd "$R/second/code/robot/recon" && python -c "
 import os, sys
 from teleop_recon import scan_file
+from teleop_recon.second import gate
 run = sys.argv[1]
 s = scan_file.load(run + \"/out/scan.tscan\")
 m = s.manifest
+why = gate.declined(m)
+if why:
+    sys.exit(print(\"  \" + why, file=sys.stderr) or 3)
 kept = (m.get(\"scores\") or {}).get(\"kept\") or {}
 n = sum(len(kept.get(k) or ()) for k in (\"there\", \"moved\", \"unseen\"))
 if n:
@@ -854,6 +860,7 @@ if [ $rc = 0 ]; then rm -rf "$R/second/work"; for f in scan.tscan scan.first.tsc
 exit $rc'
 stays() { # exit code, text: it ended without a new scan, the first one stays the offered one
     echo "recon second: $2"; st idle None "$2" 0; report; exit "$1"; }
+DECLINED="no second pass: the arm camera's place isn't known for sure"     # gate.py's reason in the headset's 62 characters
 if [ "$kind" = second ]; then
     stage look
     look=$(gpu "RUNS=$(q "$GPU_RUNS") WANT=$(q "$WANT") NET=$(q "$NET") bash -c $(q "$LOOK_SH")"); rc=$?
@@ -865,8 +872,9 @@ if [ "$kind" = second ]; then
     if [ "${look%% *}" = no ]; then
         stage build
         wait_prep || fail CopyFailed "the GPU machine is not reachable"
-        gpu "R=$(q "$G_RUN") bash -c $(q "$AGAIN_SH")" > "$LRUN/build.args"; rc=$?
-        case $rc in 0) ;; 2) exit 2 ;; *) fail Other "the scan's own record could not be read (see the run log)" ;; esac
+        gpu "R=$(q "$G_RUN") GENV=$(q "$GENV") bash -c $(q "$AGAIN_SH")" > "$LRUN/build.args"; rc=$?
+        case $rc in 0) ;; 2) exit 2 ;; 3) stays 0 "$DECLINED" ;; 9) fail BuildFailed "no build environment on the GPU machine" ;;
+            *) fail Other "the scan's own record could not be read (see the run log)" ;; esac
         mapfile -d '' -t again < "$LRUN/build.args"
         echo "  this run kept no state (keep_state=true keeps it): its scan is built once more from the same recordings"
         st building None "second pass: building the scan once more" 300
@@ -891,10 +899,14 @@ if [ "$kind" = second ]; then
         9) fail BuildFailed "no build environment on the GPU machine" ;; *) fail BuildFailed "the second pass failed: the scan stays as it is" ;; esac
     n=$(python3 -c 'import json, sys
 s = json.load(open(sys.argv[1]))
+if s.get("declined"):
+    print("  " + s["declined"], file=sys.stderr)
+    sys.exit(print("declined"))
 print("  doubted: " + (", ".join("%s (%.2f)" % (d["name"], d["score"]) for d in s["doubted"]) or "nothing"), file=sys.stderr)
 for r in s["replaced"]:
     print("  replaced: %s, gain %.3f (%.3f -> %.3f)" % (r["name"], r["gain"], r["before"], r["after"]), file=sys.stderr)
 print(len(s["replaced"]))' "$LRUN/second.json") || fail Other "the second pass left no readable summary"
+    [ "$n" != declined ] || { rm -f "$LRUN/scan.tscan"; stays 0 "$DECLINED"; }
     [ "$n" != 0 ] || { rm -f "$LRUN/scan.tscan"; stays 0 "second pass: nothing replaced, the scan stays as it is"; }
     for f in scan.tscan scan.first.tscan; do
         [ "$(head -c 4 "$LRUN/$f" 2>/dev/null)" = TSCN ] || fail CopyFailed "the second pass ended, but its result did not arrive: it is in $G_RUN/out on the GPU machine"

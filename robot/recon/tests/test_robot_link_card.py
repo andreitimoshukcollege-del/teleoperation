@@ -7,7 +7,6 @@ ssh. Standard library only.
 
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import unittest
@@ -128,12 +127,12 @@ class CardMemory(unittest.TestCase):
             self.assertIn(done, r.out)
 
     def test_the_preparation_asks_the_same_way(self):
-        ask = re.search(r'^echo "gpu_free_mib=.*$', TEXT, re.M).group(0)
-        for smi, want in (("echo 20000", "20000"), (BROKEN, "30000")):
-            r = Card('gpu "bash -c $(q "set -e\ncd /\n$CARD_SH"' + shlex.quote(ask) + ')"', smi, "return (30000 << 20, 0)")
-            self.assertEqual(r.out.splitlines(), ["gpu_free_mib=" + want])
-        r = Card('gpu "bash -c $(q "set -e\n$CARD_SH"' + shlex.quote(ask + "\necho after") + ')"', BROKEN)
-        self.assertEqual(r.out.splitlines(), ["gpu_free_mib=", "after"])  # a card without an answer doesn't stop it
+        what = piece("PREP_SH=", "gpu_prep_bg()") + 'tar -cz -C "$T/run" code | gpu "R=new C= KEEP=6 PRUNE_SH=: bash -c $(q "$PREP_SH")"'
+        for smi, cuda, want in (("echo 20000", "return (0, 0)", "20000"), (BROKEN, "return (30000 << 20, 0)", "30000"),
+                                (BROKEN, "raise RuntimeError('no')", "")):  # without an answer it goes on
+            r = Card(what, smi, cuda)
+            self.assertEqual(r.rc, 0, r.out)
+            self.assertEqual(r.out.splitlines()[-1], "gpu_free_mib=" + want)
 
 
 if __name__ == "__main__":

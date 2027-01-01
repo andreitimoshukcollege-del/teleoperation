@@ -510,6 +510,7 @@ class Build:
     pair_path = None    # the file in pair_dir with what is known of the two fixed cameras (pair)
     arm_pictures = None # its slow colour pictures (armplace.Pictures), for that and for the wires
     arm_kept = None     # ... its lined-up frames, for the objects' heights (armdepth.keep)
+    arm_sure = None     # ... and which of those were checked sideways too, for the second pass
     state_path = None
     arm_line = None     # ... where it then stood: (armplace.line_up's result, recordings, times, their index, which were used)
 
@@ -1129,7 +1130,7 @@ class Build:
 
         def undo():
             self.tsdf.tsdf, self.tsdf.w = was
-            self.arm_line = self.arm_kept = None
+            self.arm_line = self.arm_kept = self.arm_sure = None
             self.scores["arm_depth"] = dict(state="left out", why="the step failed")
             self.calib_notes.append(f"{ARM_UNUSED}: the step failed")
             self.fuse_stats.update({cf.name: dict(frames=len(cf.depth_t), arm_depth="left out") for cf in self.arm_later})
@@ -1175,7 +1176,7 @@ class Build:
             s["state"] = "joined"
             s.update(ad.join(self.tsdf, *ad.fuse(self.tsdf, ref, D[checked], K, T[checked], line["lens"]), views, ad.tied(line)))
             self.arm_line = (line, cfs, t, rec, checked)
-            self.arm_kept = ad.keep(D[good], K, T[good], line["lens"])
+            self.arm_kept, self.arm_sure = ad.keep(D[good], K, T[good], line["lens"]), checked[good]
             if self.debug:
                 np.savez(os.path.join(self.debug, "arm_depth.npz"), t=t, rec=rec, raw=fr.place(Q), T_base_cam=T, good=good,
                          checked=checked, lens=line["lens"])

@@ -8,7 +8,8 @@ import pytest
 
 from teleop_recon import scan_file
 from teleop_recon.prim import PinView
-from teleop_recon.second import case as cases, explain, fit, state
+from teleop_recon.second import case as cases, explain, fit, state, whole
+from test_second_state import without_the_mark
 
 K, W, H = np.array([[320.0, 0, 160], [0, 320.0, 120], [0, 0, 1]]), 320, 240
 PLANE = np.array([0, 0, 1.0]), 0.0
@@ -47,8 +48,8 @@ GROUND = np.array([[-1, -1, 0], [2, -1, 0], [2, 1, 0], [-1, 1, 0.0]]), np.array(
 
 
 @pytest.fixture(scope="module")
-def table(tmp_path_factory):
-    """(Case, masks as the network's step gives them)."""
+def made(tmp_path_factory):
+    """(again, the arm's depth frames, masks as the network's step gives them); again(frames, sure): the Case of a build with these."""
     folder = tmp_path_factory.mktemp("table")
     fixed = [camera("left plate", "left", (0.0, 0.55, 0.45)), camera("right plate", "right", (0.0, -0.55, 0.45))]
     wrist = [camera(f"wrist k{i}", "wrist", (0.3 + .3 * np.cos(a), .06 + .3 * np.sin(a), .3)) for i, a in enumerate(np.arange(6) * np.pi / 3)]
@@ -66,16 +67,28 @@ def table(tmp_path_factory):
     build = types.SimpleNamespace(
         scan_id="made-up", built=datetime.datetime.fromtimestamp(now / 1000, datetime.timezone.utc), seeds=seeds, plane=PLANE,
         median_depth={v.group: (v, look[v.name][1]) for v in fixed}, held_depth={}, view_list=views, results={}, stacks=[],
-        arm_kept=(K, [(v.T, look[v.name][1]) for v in wrist for _ in range(2)]), V=GROUND[0], F=GROUND[1],
+        V=GROUND[0], F=GROUND[1],
         fit_inputs=lambda s: ([(look[n][0], m, g) for n, m, g in masks[s.id]], [], np.eye(4)))
-    state.save(folder / "a.state", build)
     parts, meta = [], {}
     for name, (i, (V, F)) in SCAN.items():
         parts.append(scan_file.Part(name, name, "measured", V.astype("<f4"), np.tile([0, 0, 1], (len(V), 1)).astype("<f4"),
                                     np.zeros((len(V), 2), "<f4"), F.astype("<u4").ravel()))
         meta[name] = dict(id=f"object_{i}", kind="object")
     scan_file.save(str(folder / "a.tscan"), scan_file.Scan("made-up", now, now, [], parts, "test", manifest=dict(part_meta=meta)))
-    return cases.Case(folder / "a.tscan", state.State(folder / "a.state")), masks
+
+    def again(frames, sure):
+        build.arm_kept, build.arm_sure = (K, frames) if frames else None, sure
+        state.save(folder / "a.state", build)
+        return cases.Case(folder / "a.tscan", state.State(folder / "a.state"))
+    again.folder = folder
+    return again, [(v.T, look[v.name][1]) for v in wrist for _ in range(2)], masks
+
+
+@pytest.fixture(scope="module")
+def table(made):
+    """(Case, masks)."""
+    again, frames, masks = made
+    return again(frames, [True] * len(frames)), masks
 
 
 def bodies():
@@ -103,6 +116,49 @@ def test_a_case_knows_its_parts_and_what_is_wrong(table):
     assert case.name == {0: "red_box", 1: "blue_box"} and case.lost == [] and len(case.armd) == 6 and [v.group for v, _ in case.fixed] == ["left", "right"]
     assert case.scores[1] < 0.2 < explain.DOUBTFUL < case.scores[0]
     assert case.doubted == ["red_box"]
+
+
+def gain(case):
+    """What the true box gains in the red one's place, as the choice sees it."""
+    old = explain.bodies_of(case)
+    t = fit.Table(case, case.inputs, old)
+    return t.judged(t.region(fit.places(case, {}, old)[0]), *TRUE[0])
+
+
+def test_an_arm_frame_with_an_unchecked_place_says_nothing(made):
+    again, frames, _ = made
+    aside = np.eye(4)
+    aside[0, 3] = .008
+    more, sure = [*frames, (frames[0][0] @ aside, frames[0][1])], [True] * len(frames)      # the last stands 8 mm beside its place
+    without, unchecked, checked = again(frames, sure), again(more, [*sure, False]), again(more, [*sure, True])
+    assert len(unchecked.arm["frames"]) == 7 and [len(c.armd) for c in (without, unchecked, checked)] == [6, 6, 7]
+    assert unchecked.scores == without.scores and gain(unchecked) == gain(without)
+    assert checked.scores[0] != without.scores[0] and checked.scores[1] > 3 * without.scores[1]         # it speaks against the right blue box
+    assert gain(checked)[0] < gain(without)[0] - .03 and gain(checked)[2] > gain(without)[2] + .03       # ... and against the true red one
+
+
+def test_without_a_checked_arm_frame_the_fixed_cameras_judge_alone(made):
+    again, frames, _ = made
+    none, no_arm = again(frames, [False] * len(frames)), again(None, None)
+    assert none.arm and none.armd == [] and no_arm.arm is None
+    assert none.scores == no_arm.scores and gain(none) == gain(no_arm)
+
+
+def test_a_pictures_own_depth_is_never_an_unchecked_frame(made):
+    again, frames, _ = made
+    rest, near = frames[2:], (frames[0][0], frames[0][1] + .05)         # near: from the picture's very place, and 5 cm off
+    without, unchecked, checked = [again(f, [True] * len(rest) + s) for f, s in ((rest, []), ([*rest, near], [False]), ([*rest, near], [True]))]
+    view = without.views["wrist k0"]
+    assert np.array_equal(whole.own_depth(unchecked, view), whole.own_depth(without, view))
+    assert not np.array_equal(whole.own_depth(checked, view), whole.own_depth(without, view))
+
+
+def test_a_state_that_does_not_say_what_was_checked_is_refused(made):
+    again, frames, _ = made
+    again(frames, [True] * len(frames))
+    without_the_mark(again.folder / "a.state")
+    with pytest.raises(state.StateError, match="an older version wrote it: build the scan again with its state kept$"):
+        cases.Case(again.folder / "a.tscan", state.State(again.folder / "a.state"))
 
 
 def test_the_right_body_takes_the_part_and_lies_on_the_thing(chosen):

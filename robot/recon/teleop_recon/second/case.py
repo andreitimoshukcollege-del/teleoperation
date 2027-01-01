@@ -10,6 +10,7 @@ from functools import cached_property
 import numpy as np
 
 from .. import scan_file
+from .state import DEPTH_UNITS, StateError
 
 
 class V:
@@ -56,7 +57,8 @@ class Case:
     views    {picture's name: its entry of the state: name, group, K, T, w, h, plate, jpg, depth_png, ...}
     plane    (n, d) of the table
     fixed    [(view, depth)] of the fixed cameras; frames the fit was not made from, where such were kept. view.group: which camera
-    armd     [(view, depth)] of the arm's camera, one for each kept frame
+    armd     [(view, depth)] of the arm's camera, one for each kept frame whose place was checked sideways too: an unchecked one is right
+             in height and may stand some mm beside the thing, so it would speak against what is right. Empty where none was checked
     arm      the state's entry "arm", None without one
     name     {seed id: name of the part made of it}
     lost     parts no cut-out belongs to
@@ -81,13 +83,15 @@ class Case:
         self.plane, held = table["plane"], table["held_depth"] or {}
         self.fixed = [(v, held[c][1] if c in held else d) for c, (v, d) in table["median_depth"].items()]
         self.arm = state.get("arm") if state.has("arm") else None
+        if self.arm and "sure" not in self.arm:
+            raise StateError(f"the build state {state.path} doesn't say which of the arm's depth pictures had their place checked, an older "
+                             "version wrote it: build the scan again with its state kept")
         self.armd = self._arm() if self.arm else []
 
     def _arm(self):
         from ..prim import PinView
-        from .state import DEPTH_UNITS
         return [(PinView(f"arm{i}", "wrist", self.arm["K"], T, d.shape[1], d.shape[0]), d.astype(np.float32) / DEPTH_UNITS)
-                for i, (T, d) in enumerate(self.arm["frames"])]
+                for i, (T, d) in enumerate(self.arm["frames"]) if self.arm["sure"][i]]
 
     @cached_property
     def scores(self):

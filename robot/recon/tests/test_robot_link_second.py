@@ -8,6 +8,7 @@ calibration and the second pass are a stand-in for its python. Standard library 
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,7 @@ shift; export HOME=$T/gpu; cd "$HOME"; exec bash -c "$*"
 
 # The GPU machine's python: each call is one line of $T/calls. A build writes built.tscan, the pass better.tscan; $KEEPS=no: no state.
 PYTHON = '''#!/bin/bash
+[ "$1" != -c ] || exec python3 "$@"
 shift 2; verb=$1; shift; echo "$verb $*" >> "$T/calls"
 while [ $# -gt 0 ]; do case $1 in --out) out=$2 ;; --keep-state) keep=$2 ;; --scan) scan=$2 ;; --json) json=$2 ;; --work) work=$2 ;; esac; shift; done
 case $verb in
@@ -42,12 +44,14 @@ case $verb in
             replaced) cp "$scan" "${scan%.tscan}.first.tscan"; cp "$T/better.tscan" "$scan"
                 replaced='{"name": "cup", "gain": 0.25, "before": 0.5, "after": 0.75}' ;;
             nothing) ;;
+            declined) echo '{"declined": "nobody knows where the arm stood", "doubted": [], "replaced": []}' > "$json"; exit 0 ;;
             *) echo '{"doubted": [], "replaced": []}' > "$json"; exit "$SECOND" ;;
         esac
         echo '{"doubted": [{"name": "cup", "score": 0.4}], "replaced": ['"$replaced"']}' > "$json" ;;
 esac
 '''
 
+DECLINED = "no second pass: the arm camera's place isn't known for sure"
 LAST = "20260102T000000Z-scan"
 OLD = "20260101T000000Z-rescan"
 
@@ -55,15 +59,18 @@ OLD = "20260101T000000Z-rescan"
 class Machine:
     """A PC, a robot's folder with a delivered scan, and a GPU machine with two finished runs and a later one without a scan."""
 
-    def __init__(self, state=True, recordings=True, kept=()):
+    def __init__(self, state=True, recordings=True, kept=(), tied=9):
         self.t = t = tempfile.mkdtemp(prefix="second-")
         for d in ("bin", "pc", "robot", "gpu/net/env/bin", "gpu/py", "repo/core/RobotProfiles", "repo/robot/jetrover/urdf",
-                  "repo/robot/recon/shape_net", "repo/robot/recon/teleop_recon", "still", "sweep",
+                  "repo/robot/recon/shape_net", "repo/robot/recon/teleop_recon/second", "still", "sweep",
                   "gpu/analysis/recon-runs/20260103T000000Z-scan/out"):
             os.makedirs(os.path.join(t, d))
         for n in ("recon-run.sh", "shape_net/run_sam3d.py", "teleop_recon/__init__.py", "teleop_recon/__main__.py",
-                  "teleop_recon/recon_wire.py", "teleop_recon/robot_link.py", "teleop_recon/scan_file.py"):
+                  "teleop_recon/recon_wire.py", "teleop_recon/robot_link.py", "teleop_recon/scan_file.py",
+                  "teleop_recon/second/__init__.py", "teleop_recon/second/gate.py"):
             shutil.copy(os.path.join(RECON, n), os.path.join(t, "repo/robot/recon", n))
+        with open(os.path.join(RECON, "teleop_recon/armplace.py")) as f:     # its number alone: the rest needs torch
+            self.write("repo/robot/recon/teleop_recon/armplace.py", re.search(r"^LEAST = .*\n", f.read(), re.M).group())
         self.write("repo/core/RobotProfiles/jetrover.json", "{}")
         self.write("gpu/py/env.sh", "PATH=$T/gpu/py:$PATH\n")
         for n, text in (("bin/ssh", SSH), ("gpu/py/python", PYTHON), ("bin/just", "#!/bin/bash\nexit 1\n"),
@@ -79,7 +86,8 @@ class Machine:
             self.write(f"{run}/out/calib.json", "{}")
             s = scan_file.golden_scan()
             s.environment = "bench"
-            s.manifest = dict(recordings=recs, scores=dict(kept=dict(there=list(kept), moved=[], unseen=[])), calibration=dict(
+            s.manifest = dict(recordings=recs, scores=dict(
+                kept=dict(there=list(kept), moved=[], unseen=[]), arm_depth=dict(tied_to=dict(left=tied, right=0))), calibration=dict(
                 path=f"{run}/out/calib.json", allowed_failed=True, build_notes=["calibrate exit 2: two's apart", "the build's own note"]))
             scan_file.save(f"{run}/out/scan.tscan", s)
             if state:
@@ -178,7 +186,8 @@ class Second(unittest.TestCase):
             self.assertEqual(m.read(m.local("scan.tscan")), m.read("better.tscan"))
 
     def test_whatever_else_comes_of_it_the_first_scan_stays(self):
-        for second, rc, state, text in (("nothing", 0, "idle", "nothing replaced"), ("75", 75, "idle", "busy"),
+        for second, rc, state, text in (("nothing", 0, "idle", "nothing replaced"), ("declined", 0, "idle", DECLINED),
+                                        ("75", 75, "idle", "busy"),
                                         ("2", 2, "idle", "no second pass"), ("1", 1, "failed", "stays as it is")):
             with self.subTest(second), Machine() as m:
                 self.assertEqual(m.run("second", second=second), rc, m.out)
@@ -208,6 +217,21 @@ class Second(unittest.TestCase):
             self.assertEqual(m.out.count("kept no state"), 1)
             self.assertEqual(m.read(m.run_path("out/scan.first.tscan")), m.read("built.tscan"))
             self.assertEqual(m.offered(), m.read("better.tscan"))
+
+    def test_a_declined_scan_is_not_built_once_more(self):
+        with Machine(state=False, tied=0) as m:
+            self.assertEqual(m.run("second"), 0, m.out)
+            self.assertEqual((m.calls(), m.status(), m.offered()), ([], ("idle", DECLINED), b"TSCN on offer"))
+            self.assertIn("(left 0, right 0), so nothing says for sure where the arm stood", m.out)
+            self.assertNotIn("built once more", m.out)
+            self.assertEqual(m.read(m.run_path("out/scan.tscan")), m.first)
+            self.assertFalse(os.path.exists(m.run_path("out/scan.first.tscan")))
+
+    def test_the_reason_of_a_declined_pass_is_said(self):
+        with Machine() as m:
+            self.assertEqual(m.run("second", second="declined"), 0, m.out)
+            self.assertIn("  nobody knows where the arm stood\n", m.out)
+            self.assertEqual((m.calls(), m.status()[1]), ([second_call()], DECLINED))
 
     def test_a_run_that_cannot_have_a_second_pass(self):
         for how, text in ((dict(recordings=False), "gone from the GPU machine"), (dict(kept=["cup"]), "needs a full scan")):

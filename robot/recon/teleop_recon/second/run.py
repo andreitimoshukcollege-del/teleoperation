@@ -2,9 +2,10 @@
 
 The things the scan's own pictures speak against are built once more by the shape network (--net); a body of its takes a part's place
 only where it explains the pictures clearly better. The new scan takes the scan's place and the first one stays beside it as
-X.first.tscan, or the new one goes to --out. It needs the scan's own environment and the machine with the graphics card.
+X.first.tscan, or the new one goes to --out. It needs the scan's own environment and the machine with the graphics card. A scan whose
+arm camera shares no pictures with a fixed camera is declined before any of that: nothing says for sure where its arm stood (gate.py).
 
-Exit 0: done, also when nothing was doubted or nothing was better. 1: something failed. 2: scan and state don't belong together, or
+Exit 0: done, also when the scan was declined, nothing was doubted or nothing was better. 1: something failed. 2: scan and state don't belong together, or
 the scan has had its second pass. 75: the graphics card stayed busy. After anything but 0 every file is as it was.
 """
 import argparse
@@ -25,7 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import scan_file
-from . import ask, bodies, cut, fit, put
+from . import ask, bodies, cut, fit, gate, put
 from .case import Case
 from .state import State, StateError
 
@@ -61,7 +62,7 @@ def _args(argv):
 def main(argv=None):
     a = _args(argv)
     start = time.monotonic()
-    said = dict(scan=str(a.scan), out=None, first=None, written=False, network=None, doubted=[], replaced=[],
+    said = dict(scan=str(a.scan), out=None, first=None, written=False, network=None, declined=None, doubted=[], replaced=[],
                 seconds=dict.fromkeys(("read", "doubt", "pictures", "wait", "network", "fit", "put", "write", "all"), 0.0),
                 card_gb=dict(network=None, own=None), exit=FAILED, why="")
     try:
@@ -113,6 +114,9 @@ def _pass(a, said):
         first = a.scan.read_bytes()
         scan = scan_file.read_scan(first)
         _not_twice(scan)
+        said["declined"] = gate.declined(scan.manifest)
+        if said["declined"]:
+            return _nothing(a, first, said, said["declined"])
         state = State(a.state)
         case = Case(a.scan, state)
         _together(scan, case, state)
@@ -281,7 +285,7 @@ def _nothing(a, first, said, why):
         _whole(a.out, first)
         said.update(out=str(a.out), written=True)
         return f"{why}: {a.out} is the first scan"
-    return f"{why}: it stays as it is"
+    return f"{why}: the scan stays as it is"
 
 
 def _write(a, first, scan, choices, said):

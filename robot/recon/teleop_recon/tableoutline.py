@@ -91,6 +91,7 @@ class _Plane:
         near = np.zeros(self.shape, bool)
         ij, ok = self.index(rest)
         near[tuple(ij[ok].T)] = True
+        self.border = near
         self.rest = ndimage.binary_dilation(near, np.ones((3, 3)), iterations=NEAR)
 
     def index(self, uv):
@@ -156,6 +157,30 @@ def _join(g, sides):
             sides[i].t[e] += last if e else -last
     for s in sides:
         s.known = list(s.t)
+
+
+def _run_on(g, sides, edges):
+    """A side's end without a corner runs straight on to the box's edge, where a cut of ours ends the table: a table's side is one line.
+    Only where the table itself goes on beside it all the way, and nothing says that the line ends before: no place a camera looked
+    through, no table past the line (the other arm of an L), no border measured further in (a round corner), no other side."""
+    d = np.arange(g.cell / 2, GAP_M, g.cell)
+    for i, s in enumerate(sides):
+        for e, w in ((0, -s.w), (1, s.w)):
+            P = s.at(np.array(s.t[e]))
+            way = [(l.c - P @ l.m) / (w @ l.m) for l in edges if w @ l.m > 0.2]
+            if s.corner[e] or not way or min(way) <= g.cell:
+                continue
+            t, _, free, ahead = _way(g, s, e, min(way))
+            X = (P + np.multiply.outer(t, w))[:, None] - np.multiply.outer(d, s.m)
+            on, border = g.get(g.S | g.T, X), g.get(g.border, X[:, d > BAND_M[0]]).any(1)
+            lacks = ~on.any(1)
+            met = [q for j, q in enumerate(sides) if j != i and q.m @ w > 0.2 and -q.st(P)[0] / (q.m @ w) < min(way)
+                   and q.t[0] <= q.st(P - q.st(P)[0] / (q.m @ w) * w)[1] <= q.t[1]]
+            if (met or g.get(g.hole, X).any() or border.sum() * STEP_M >= SHORT_M
+                    or any((b - a) * STEP_M > GAP_M for a, b in _runs(lacks)) or lacks[-2:].all()
+                    or any((b - a) * STEP_M >= THROUGH_M for k in (free, ahead) for a, b in _runs(k))):
+                continue
+            s.t[e] += min(way) if e else -min(way)
 
 
 def _split(g, lines, lo, hi):
@@ -388,6 +413,7 @@ def _make(tab, strips=()):
         m = np.array([sp.u[axis], sp.v[axis]])
         k = np.linalg.norm(m)
         edges += [Line(-m / k, (sp.o[axis] - lo) / k), Line(m / k, (hi - sp.o[axis]) / k)]
+    _run_on(g, found, edges)
     past = lambda X: np.stack([X @ m - c for m, c in edges], -1) if edges else np.full((len(X), 1), -1.0)
     for z in strips:
         for i, e in z.sides:
@@ -398,9 +424,8 @@ def _make(tab, strips=()):
     for s in found:
         for e in (0, 1):
             X = s.at(np.array(s.t[e]))
-            if not s.corner[e]:
+            if not s.corner[e] and not any(abs(X @ l.m - l.c) <= ON_LINE_M for l in edges + [z.lines[0] for z in strips]):
                 cuts += [Line(np.array([m[1], -m[0]]), float(X @ [m[1], -m[0]])) for m, c in edges if X @ m - c > ON_LINE_M and m @ s.m > 0.2]
-    cuts = [l for l in cuts if not any(_same(l, q) for q in edges + [z.lines[0] for z in strips])]
     straight = edges + cuts
     why, only = {}, {}                                                   # of a strip's line, by its number: what the file says of it, and the strip
     for z in strips:

@@ -420,7 +420,7 @@ comes first, then other pieces of table and holes. Older scans don't have it.
 | key | value |
 |---|---|
 | `kind` | `found`: a straight side the fixed cameras saw, the drawn edge lies on its line. `measured`: the table was seen to end about there, on no straight line. `not_seen`: no camera saw an end there; the drawn table stops at the workspace box, or where its measured surface stops, and **the real one may go on** |
-| `why` | some `not_seen` pieces only, why the drawn table ends there and not at the box: `carried on under <thing>`: something stands past the box (or within 2 cm of its edge), so the table goes on 2 cm past the foot of the farthest such thing, straight over the whole side |
+| `why` | some `not_seen` pieces only, why the drawn table ends there: `carried on under <thing>`: something stands past the box (or within 2 cm of its edge), so the table goes on 2 cm past the foot of the farthest such thing, straight over the whole side. `straight on from the found side`: the stretch of a found side's line that no camera saw, up to where the table is cut |
 | `from`, `to` | [3] each |
 | `seen_m` | how much of the piece was seen; the rest of a `found` one runs along the same line, up to the corner |
 | `by` | `found` only: camera id to `depth` or `colour`, which of its pictures the line is from (`{}` for the others) |

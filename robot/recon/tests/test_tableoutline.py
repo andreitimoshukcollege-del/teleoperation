@@ -328,3 +328,39 @@ def test_a_found_side_that_ends_past_the_box_leaves_no_tooth_beside_it():
     assert past[:, 0].max() == pytest.approx(0.80, abs=1e-5) and past[:, 1].min() == pytest.approx(-0.40, abs=3e-3)
     assert "measured" not in kinds(o)
     clean(o, sp)
+
+
+STRAIGHT_ON = "straight on from the found side"
+
+
+def test_a_found_side_runs_straight_on_to_where_the_table_is_cut():
+    """The cells lack 5 cm along the side's unseen end: that stretch lies on the side's line too, and the file says that nobody saw it."""
+    short = np.array([(0.0, -0.90), (0.549, -0.90), (0.549, -0.15), (0.60, -0.15), (0.60, 0.40), (0.0, 0.40)])
+    sides = [side(WIDE, 1, 0.65, 0.9), side(WIDE, 2), side(WIDE, 3)]
+    for things, end in (({}, -0.504), ({"cup": standing(0.3, -0.60)}, -0.65)):
+        sp = support(short, ragged=0.004)
+        C = sp.cell_centres()
+        sp.completed &= ~((C[..., 0] > 0.555) & (C[..., 1] < -0.15))                          # nor did the build fill them in
+        o, _ = make(None, sides, sp=sp, things=things)
+        assert np.linalg.norm(o.V[:, :2] - [0.60, end], axis=1).min() < 1e-5
+        p = told_of(o, STRAIGHT_ON)
+        assert len(p) == 1 and p[0]["kind"] == "not_seen" and p[0]["seen_m"] == 0
+        assert np.allclose([p[0]["from"][0], p[0]["to"][0]], 0.60, atol=1e-5) and min(p[0]["from"][1], p[0]["to"][1]) == pytest.approx(end, abs=1e-5)
+        assert clean(o, sp) == pytest.approx(0.60 * (0.40 - end), abs=1e-4)
+
+
+def test_a_found_side_does_not_run_on_into_an_arm_or_over_a_hole_or_past_a_round_corner_or_where_the_cells_end():
+    tee = np.array([(0.0, -0.90), (0.68, -0.90), (0.68, -0.30), (0.60, -0.30), (0.60, 0.40), (0.0, 0.40)])      # it goes on past the line there
+    o, sp = make(None, [side(WIDE, 1, 0.75, 0.9), side(WIDE, 3)], sp=support(tee), on=GRID[within(tee, GRID)])
+    assert not told_of(o, STRAIGHT_ON) and within(rect(0.62, -0.49, 0.66, -0.33), o.V[o.F].mean(1)[:, :2]).any()
+    gap = GRID[within(rect(0.55, -0.45, 0.65, -0.35), GRID)]
+    o, sp = make(WIDE, [side(WIDE, 1, 0.75, 0.9), side(WIDE, 3)], through=gap, sp=support(np.array(
+        [(0.0, -0.90), (0.60, -0.90), (0.60, -0.45), (0.55, -0.45), (0.55, -0.35), (0.60, -0.35), (0.60, 0.40), (0.0, 0.40)]), ragged=0.004, through=gap))
+    assert not told_of(o, STRAIGHT_ON) and not within(rect(0.57, -0.43, 0.60, -0.37), o.V[o.F].mean(1)[:, :2]).any()
+    a = np.linspace(0, np.pi / 2, 40)
+    bow = np.c_[0.40 + 0.20 * np.cos(a), -0.35 - 0.20 * np.sin(a)]                            # its corner is round, and that was measured
+    table = np.r_[[(0.0, 0.40), (0.0, -0.55)], bow[::-1], [(0.60, 0.40)]]
+    o, sp = make(table, [side(WIDE, 1, 0.75, 0.9), side(WIDE, 3)], rest=bow, on=GRID[within(table, GRID)])
+    assert not told_of(o, STRAIGHT_ON) and "measured" in kinds(o)
+    small = rect(0.0, -0.44, 0.60, 0.40)                                                       # no camera saw why the cells end there
+    assert not told_of(make(small, [side(WIDE, 1, 0.75, 0.9)])[0], STRAIGHT_ON)

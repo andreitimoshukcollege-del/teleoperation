@@ -46,6 +46,7 @@ from scipy.spatial import cKDTree
 from .device import DEV, optional, parallel
 from . import raster
 from . import outside
+from . import tableoutline
 from . import tripod as tp
 from .prim import PinView
 from .texture import push_pull, matte_support
@@ -523,7 +524,8 @@ class Surroundings:
         frames that agree with the median (None: every pixel steady); segmenter(img uint8, box, points) -> (mask (h, w)
         bool, score): the tripods' and bodies' masks (None: SAM 2.1, loaded only when a view sees a body or a tripod);
         wires: the scan's wirestep.Tubes: depth on one is that wire, and a pixel one covers paints nothing behind it;
-        table: ((V, F) of the support's cells, (V, F, cls) of the drawn table past the box or None), where the drawn table
+        table: ((V, F) of the support's cells, (V, F, cls) of the drawn table past the box or None, and, when a thing out here may
+        still ask for more of it, the tableoutline.Table), where the drawn table
         ends at its found sides (tableoutline): what is table and what stands on it is still told from the cells, and
         support_extension is that mesh."""
         self.sp, self.plates, self.depth_views = support, plates, depth_views
@@ -993,6 +995,17 @@ class Surroundings:
         self._ext_cells = (cells, lo)
         return (V, F), dict(cells=int(ext.sum()), area_m2=round(area, 3), overlap_cells_under_support=int(ring.sum()))
 
+    def _under_outside(self, things):
+        """Where nobody saw the table's end, it goes on under the things outside the box too: the table past the box and what the
+        file says of its edge change, the scan's own part stays as it is."""
+        tab = self.table[2] if len(self.table) > 2 else None
+        was = tab and tab.now
+        new = was and tab.under({self._outside_name(k): t["geo"][0] for k, t in enumerate(things)})
+        if new is not was:
+            past = tableoutline.parts(new)[1]
+            self.table = (self.table[0], past, tab)
+            next(p for p in self.drawn if p["name"] == "support")["meta"]["outline"] = new.outline
+
     def _told_extension(self, info):
         """The drawn table past the box (V, F, cls), lowered as the cells' own is, with its area in info; None without one."""
         past = self.table[1]
@@ -1058,6 +1071,10 @@ class Surroundings:
             self.log(f"  outside the box, {e['camera']} at {e['centre_m']}, {e['depth_px']} px, {1000 * e['height_m']:.0f} mm high: {e['why']}")
         return out
 
+    def _outside_name(self, k):
+        """The name of the k-th thing outside the box: its numbers go on after the scan's."""
+        return f"object_{1 + k + max([int(p['name'][7:]) for p in self.scan if p['name'].startswith('object_') and p['name'][7:].isdigit()], default=-1)}"
+
     def _outside_part(self, t, zbs):
         """The part of one thing outside the box (outside.surface), painted from its own camera's picture inside SAM's
         outline: those texels and vertices are measured, the rest (its back, what a cable hides) assumed."""
@@ -1071,11 +1088,10 @@ class Surroundings:
         seen, col = seen.reshape(X.shape[:2]), col.reshape(X.shape)
         tex, cls_tex = outside.paint(rows, seen, col)
         met = look(V, N, pm)[0]
-        n = 1 + max([int(p["name"][7:]) for p in self.scan if p["name"].startswith("object_") and p["name"][7:].isdigit()], default=-1)
-        n += self._n_outside
+        name = self._outside_name(self._n_outside)
         self._n_outside += 1
         word = "cylinder" if s["kind"] == "round" else "box"
-        return dict(name=f"object_{n}", label=f"object {n} ({word}, fitted, outside the workspace box, seen by the {cid} camera)",
+        return dict(name=name, label=f"{name.replace('_', ' ')} ({word}, fitted, outside the workspace box, seen by the {cid} camera)",
                     V=V, N=N, UV=UV, F=F, cls=np.where(met, 0, 1).astype(np.uint8), tex=tex, cls_tex=cls_tex, optional=False,
                     unlit=True, texel_completed_share=1.0 - float(seen.mean()),
                     meta=dict(kind="object", stands_on="support", accepted=True, outside_workspace=True, camera=cid, shape=word,
@@ -1219,6 +1235,8 @@ class Surroundings:
         rig_meshes = {cid: self._rig_mesh(cid, cams, rigs, tp.SEG_MESH) for cid in cams}
         meshes, self.info["floating"] = self._drop_floating(meshes, rig_meshes, ext)
         if self.table is not None:
+            if things:
+                optional("the table under what stands outside", lambda: self._under_outside(things), lambda: None, self.warn)
             ext = self._told_extension(ext_info)
         # every mesh that may stand in front of a texel
         cam_meshes = {}

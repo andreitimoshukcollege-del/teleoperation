@@ -403,7 +403,7 @@ flattening it.
   (occluded, robot, person, and texels at a depth step, whose pixel mixes both sides' colour) is completed (255),
   coloured from the seen texels beside it.
 - **`support_extension`.** It is a separate part, not a larger `support`, and reaches one cell (1 cm) under it. It is
-  there only where a found side or a measured edge ends the table past the box; elsewhere the table ends at the box. It lies 1 mm under the support's plane so the two never fight where they overlap.
+  there only where a found side or a measured edge ends the table past the box, or a thing stands on it there; elsewhere the table ends at the box. It lies 1 mm under the support's plane so the two never fight where they overlap.
   Its colour is winner-takes-all from the plates and made matte as the support's is. Texels no plate sees are
   completed.
 
@@ -420,6 +420,7 @@ comes first, then other pieces of table and holes. Older scans don't have it.
 | key | value |
 |---|---|
 | `kind` | `found`: a straight side the fixed cameras saw, the drawn edge lies on its line. `measured`: the table was seen to end about there, on no straight line. `not_seen`: no camera saw an end there; the drawn table stops at the workspace box, or where its measured surface stops, and **the real one may go on** |
+| `why` | some `not_seen` pieces only, why the drawn table ends there and not at the box: `carried on under <thing>`: something stands past the box (or within 2 cm of its edge), so the table goes on 2 cm past the foot of the farthest such thing, straight over the whole side |
 | `from`, `to` | [3] each |
 | `seen_m` | how much of the piece was seen; the rest of a `found` one runs along the same line, up to the corner |
 | `by` | `found` only: camera id to `depth` or `colour`, which of its pictures the line is from (`{}` for the others) |

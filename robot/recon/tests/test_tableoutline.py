@@ -71,10 +71,10 @@ def side(table, k, lo=0.1, hi=0.9, sd=0.001):
     return s
 
 
-def make(table, sides=(), rest=None, on=None, through=None, sp=None):
+def make(table, sides=(), rest=None, on=None, through=None, sp=None, things=None):
     sp = sp or support(table, through=() if through is None else through)
     eyes = [Eye(sp, on if on is not None else np.zeros((0, 2)), through if through is not None else np.zeros((0, 2)))]
-    return to.make(sp, eyes, sides, base(rest) if rest is not None else None, BOX), sp
+    return to.make(sp, eyes, sides, base(rest) if rest is not None else None, BOX, things), sp
 
 
 def clean(o, sp):
@@ -258,3 +258,73 @@ def test_the_simulations_table_without_the_note_and_with_one():
     assert len(P) == 1
     top = np.array([p for p in P[0]["hull"] if abs(p[2] - TOP) < 1e-6])
     assert len(top) == 4 and max(np.linalg.norm(TURNED - q[:2], axis=1).min() for q in top) < 1e-4
+
+
+def standing(x, y, half=0.03, lift=0.0):
+    """A thing's corners, its foot on the table."""
+    P = rect(x - half, y - half, x + half, y + half)
+    return np.concatenate([base(P) + [0, 0, lift], base(P) + [0, 0, lift + 0.1]])
+
+
+def told_of(o, why):
+    return [p for p in o.outline if why in p.get("why", "")]
+
+
+NEAR_SIDE_OPEN = [side(WIDE, k) for k in (1, 2, 3)]                                            # nobody saw where it ends past y = -0.504
+
+
+@pytest.mark.parametrize("things, end, name", [
+    ({"cup": (0.3, -0.60)}, -0.65, "cup"),                                                     # past the cut: its whole foot and the rim
+    ({"cup": (0.3, -0.464)}, -0.514, "cup"),                                                   # in the box, its foot 10 mm from the cut
+    ({"cup": (0.3, -0.60), "box": (0.1, -0.70)}, -0.75, "box"),                                # the farther one counts
+])
+def test_where_nobody_saw_the_end_the_table_goes_on_under_what_stands_there(things, end, name):
+    o, sp = make(WIDE, NEAR_SIDE_OPEN, things={k: standing(*xy) for k, xy in things.items()})
+    assert o.V[:, 1].min() == pytest.approx(end, abs=1e-5)
+    far = [p for p in o.outline if p["kind"] == "not_seen"]                                    # one straight cut over the whole side
+    assert len(far) == 1 and far[0]["why"] == f"carried on under {name}" and far[0]["seen_m"] == 0
+    assert np.allclose([far[0]["from"][1], far[0]["to"][1]], end, atol=1e-5)
+    assert abs(far[0]["to"][0] - far[0]["from"][0]) == pytest.approx(0.60, abs=1e-4)
+    clean(o, sp)
+    assert min(q[1] for p in physics.table_pieces(o.outline, N, D) for q in p["hull"]) == pytest.approx(end, abs=1e-4)
+    json.dumps(o.outline)
+
+
+def test_what_does_not_stand_on_the_table_at_the_cut_changes_nothing():
+    was, _ = make(WIDE, NEAR_SIDE_OPEN)
+    for V in (standing(0.3, 0.0), standing(0.3, -0.60, lift=0.03), standing(0.75, -0.60)):     # far inside, in the air, past a found side
+        o, _ = make(WIDE, NEAR_SIDE_OPEN, things={"cup": V})
+        assert o.outline == was.outline and np.array_equal(o.V, was.V) and np.array_equal(o.F, was.F)
+    small = rect(0.0, -0.40, 0.60, 0.40)                                                       # its cells end in the box: no cut of ours
+    was, _ = make(small, [side(small, 1)])
+    assert make(small, [side(small, 1)], things={"cup": standing(0.3, -0.60)})[0].outline == was.outline
+
+
+def test_a_thing_never_carries_the_table_past_a_found_side():
+    o, sp = make(WIDE, [side(WIDE, k) for k in range(4)], things={"cup": standing(0.3, -0.95)})
+    assert kinds(o) == ["found"] * 4 and clean(o, sp) == pytest.approx(0.78, abs=1e-4)
+    o, sp = make(WIDE, NEAR_SIDE_OPEN, things={"cup": standing(0.58, -0.60)})                  # half of it past the side beside the cut
+    assert o.V[:, 0].max() == pytest.approx(0.60, abs=1e-5) and o.V[:, 1].min() == pytest.approx(-0.65, abs=1e-5)
+    clean(o, sp)
+
+
+def test_a_thing_never_carries_the_table_over_a_place_a_camera_looked_through():
+    gap = rect(0.15, -0.60, 0.25, -0.55)
+    o, sp = make(WIDE, NEAR_SIDE_OPEN, through=GRID[within(gap, GRID)], things={"cup": standing(0.45, -0.65)})
+    X = o.V[o.F].mean(1)[:, :2]
+    assert not within(rect(0.16, -0.59, 0.24, -0.56), X).any() and not ((X[:, 0] < 0.24) & (X[:, 1] < -0.56)).any()
+    assert X[within(rect(0.42, -0.68, 0.48, -0.62), X)].size
+    o, _ = make(WIDE, NEAR_SIDE_OPEN, through=GRID[within(rect(0.0, -0.60, 0.60, -0.55), GRID)], things={"cup": standing(0.45, -0.65)})
+    assert o.V[:, 1].min() == pytest.approx(-0.504, abs=1e-5)                                  # between the table and the thing
+
+
+def test_a_found_side_that_ends_past_the_box_leaves_no_tooth_beside_it():
+    """A few border points past the end of a side make no strip of their own."""
+    wide = rect(0.0, -0.90, 0.80, 0.40)
+    edge = np.r_[np.c_[np.full(300, 0.80), np.linspace(-0.40, 0.39, 300)], np.c_[np.full(20, 0.76), np.linspace(-0.43, -0.40, 20)]]
+    seen = GRID[within(rect(0.60, -0.40, 0.80, 0.40), GRID) | within(rect(0.60, -0.43, 0.76, -0.40), GRID)]   # a little further in, past the side's end
+    o, sp = make(wide, [side(wide, 1, 0.5 / 1.3, 0.95), side(wide, 2)], rest=edge, on=seen)
+    past = o.V[o.V[:, 0] > 0.704 + 1e-6]
+    assert past[:, 0].max() == pytest.approx(0.80, abs=1e-5) and past[:, 1].min() == pytest.approx(-0.40, abs=3e-3)
+    assert "measured" not in kinds(o)
+    clean(o, sp)

@@ -122,6 +122,10 @@ def name_parts(parts, n, d, log=print):
         for dip in m.get("dips", []) or []:
             if isinstance(dip, dict) and dip.get("object") in ren:
                 dip["object"] = ren[dip["object"]]
+        for piece in m.get("outline") or []:                       # "carried on under <thing>" (tableoutline)
+            what, _, of = piece.get("why", "").rpartition(" ")
+            if of in ren:
+                piece["why"] = f"{what} {ren[of]}"
     if ren:
         log(f"  names: {ren}")
     return ren

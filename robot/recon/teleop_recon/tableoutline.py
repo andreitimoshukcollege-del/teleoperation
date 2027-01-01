@@ -1,6 +1,6 @@
 """Where the drawn table ends: its cells (surfaces.Support), cut and filled along the straight sides that were found (tablesides), and
-with one straight cut at the workspace box where nobody saw a side. Only the drawn table and what is told about it come from here:
-what stands on the table, and what is table, is still decided on the support's own cells.
+with one straight cut at the workspace box where nobody saw a side, or past it where a thing stands there. Only the drawn table and what
+is told about it come from here: what stands on the table, and what is table, is still decided on the support's own cells.
 
 Everything happens on the plane, in the support's own axes (m). The plane is a grid of cells; the lines of the sides and of the box
 split every cell they cross, so the pieces fit together without a gap, and each piece is table or is not."""
@@ -29,11 +29,16 @@ WIDE_M = 0.15                   # ... or by a border that was measured over at l
 NEAR = 2                        # cells: a border point, or a place looked through, this near an edge measured it
 SHORT_M = 0.05                  # stretches of an edge shorter than this take their neighbours' label
 PIECE_SHARE = 0.02              # of the largest piece: smaller ones go (as in Support.finish)
+RIM_M = 0.020                   # the table goes on this far past the foot of a thing that stands at a cut of ours or past it
+FOOT_M = 0.010                  # a thing's foot: what of it is this near its lowest place
+STANDS_M = 0.015                # ... which is no higher over the plane than this
 ON_LINE_M = 2e-5                # a corner this near a line lies on it
 CHAIN_M = 0.0015                # how far the told outline may lie off the drawn edge where it isn't straight
 
 Line = namedtuple("Line", "m c")                # the places p with p @ m = c; m points to the outside
 Outline = namedtuple("Outline", "V F cls inside outline")
+Strip = namedtuple("Strip", "edge lines sides name")
+# the table past one edge of the box, under a thing: lines around it (the far one first), the found sides among them (side, end)
 # V, F, cls: the whole table as Support.mesh gives it. inside: per face, in the workspace box. outline: see ``told``.
 
 
@@ -49,6 +54,7 @@ class _Side:
             self.m = -self.m
         self.t = [min([0.0] + [a for a, _ in s.seen]), max([self.length] + [b for _, b in s.seen])]
         self.corner = [False, False]
+        self.known = list(self.t)               # as far as it was seen, or nearly: past it, it only runs straight on
 
     def st(self, X):
         return (X - self.p) @ self.m, (X - self.p) @ self.w
@@ -63,9 +69,9 @@ class _Side:
 class _Plane:
     """The cells: S the support's, T what a fixed camera measured on the plane, free what one looked through, rest border points."""
 
-    def __init__(self, sp, eyes, sides, rest):
+    def __init__(self, sp, eyes, sides, rest, far):
         self.sp, self.cell = sp, sp.cell
-        X = [np.array([sp.ij0, sp.ij0 + sp.shape]) * sp.cell] + [s.at(np.array(s.t)) for s in sides] + ([rest] if len(rest) else [])
+        X = [np.array([sp.ij0, sp.ij0 + sp.shape]) * sp.cell] + [s.at(np.array(s.t)) for s in sides] + ([far] if len(far) else [])
         lo, hi = np.concatenate(X).min(0) - FILL_M, np.concatenate(X).max(0) + FILL_M
         self.ij0 = np.floor(lo / self.cell).astype(int)
         self.shape = tuple(np.ceil(hi / self.cell).astype(int) - self.ij0)
@@ -148,6 +154,8 @@ def _join(g, sides):
                     break
                 last = d if on else last
             sides[i].t[e] += last if e else -last
+    for s in sides:
+        s.known = list(s.t)
 
 
 def _split(g, lines, lo, hi):
@@ -218,7 +226,7 @@ def _closed(g, X, m, sides):
     return np.isfinite(best) & ((g.get(g.hole, X[:, None] + r[None, :, None] * m) & (r < best[:, None])).sum(1) < 3)
 
 
-def _measured_past(g, edges, past, table, X):
+def _measured_past(g, edges, past, table, X, sides):
     """Which of the cells X past one edge of the box are table up to a border that was measured (no straight side, so none was found):
     whole strips out from the box's edge, side by side over at least WIDE_M, so that the table still ends there on straight cuts."""
     out, h, r = np.zeros(len(X), bool), past(X), np.arange(g.cell / 2, RAY_M, g.cell)
@@ -240,6 +248,10 @@ def _measured_past(g, edges, past, table, X):
             x = np.arange(a, b)
             x = np.interp(x, x[border[a:b]], deep[a:b][border[a:b]])
             deep[a:b] = ndimage.uniform_filter1d(ndimage.median_filter(x, 9, mode="nearest"), 5, mode="nearest") * g.cell
+        closed = np.all([_closed(g, Y + q * g.cell * w, m, sides) for q in (-0.49, 0.49)], 0)
+        for a, b in _runs(wide & ~closed):                               # what a found side leaves of it is a strip too, or a tooth
+            if (b - a) * g.cell < SHORT_M:
+                wide[a:b] = False
         out[at] = wide[strip - lo] & (h[at, k] < deep[strip - lo])
     return out
 
@@ -267,15 +279,109 @@ def _rim(F, n):
     return E[at[c == 1]]
 
 
-def make(sp, eyes=(), sides=(), rest=None, box=None):
+def _strips(g, V, E, label, found, edges, feet):
+    """Where the table goes on past a cut of ours because a thing stands there: [Strip]. feet: {name: places (n, 2) of its foot}. Straight
+    over the whole cut, as far as the farthest thing asks; not where a camera looked through the plane, and then only beside that."""
+    out = []
+    for k, (m, c) in enumerate(edges):
+        w, on = np.array([-m[1], m[0]]), label == CUT - k
+        ends = np.sort((V[E[on]] @ w), 1)
+        ends = ends[np.argsort(ends[:, 0])]
+        for part in np.split(ends, np.flatnonzero(ends[1:, 0] > np.maximum.accumulate(ends[:, 1])[:-1] + 1e-4) + 1) if len(ends) else ():
+            span = (part[0, 0], part[:, 1].max())
+            if span[1] - span[0] < SHORT_M:
+                continue
+            bound = [_bound(c * m + x * w, sign * w, m, found, edges) for x, sign in zip(span, (-1, 1))]
+            within = lambda X: np.all([X @ l.m - l.c < ON_LINE_M for l, _ in bound], 0)
+            asks = []
+            for name, X in feet.items():
+                X = X[within(X)]
+                far = (X @ m - c).max() if len(X) else -np.inf
+                if far > -RIM_M:
+                    asks.append((far, name, (X @ w).min(), (X @ w).max()))
+            if not asks:
+                continue
+            r = np.arange(STEP_M / 2, max(asks)[0] + RIM_M, STEP_M)
+            x = np.arange(span[0] - len(r) * STEP_M, span[1] + len(r) * STEP_M, STEP_M) + STEP_M / 2
+            X = np.multiply.outer(x, w)[:, None] + np.multiply.outer(c + r, m)
+            inside = within(X)
+            through = g.get(g.hole, X) & inside
+            first = np.where(through.any(1), r[np.argmax(through, 1)] - STEP_M / 2, np.inf)
+            taken = np.zeros(len(x), bool)
+            for far, name, a, b in sorted(asks, key=lambda q: -q[0]):
+                under = (x > a - STEP_M) & (x < b + STEP_M)
+                deep = min(far + RIM_M, first[under].min())
+                if deep < max(far, ON_LINE_M) or taken[under].any():
+                    continue
+                free = (first >= deep - 1e-9) & inside[:, r < deep].any(1) & ~taken
+                i, j = next(q for q in _runs(free) if under[q[0]:q[1]].any())
+                lines, sides = [Line(m, c + deep)], []
+                whole = np.flatnonzero(inside[:, r < deep].any(1))
+                for (l, side), sign, q, last in zip(bound, (-1, 1), (x[i] - STEP_M / 2, x[j - 1] + STEP_M / 2), (i == whole[0], j - 1 == whole[-1])):
+                    lines.append(l if last else Line(sign * w, sign * q))
+                    sides += [side] if last and side else []
+                taken[i:j] = True
+                out.append(Strip(k, lines, sides, name))
+    return out
+
+
+def _bound(P, w, m, found, edges):
+    """The line that ends a cut of ours at P, w along the cut to the outside, m out of the box: (Line, (found side, its end) or None)."""
+    for i, s in enumerate(found):
+        if abs(s.st(P)[0]) < 1e-4 and s.m @ w > 0.2 and abs(s.w @ m) > 0.2:
+            return s.line(), (i, int(s.w @ m > 0))
+    for l in edges:
+        if abs(P @ l.m - l.c) < 1e-4 and l.m @ w > 0.9:
+            return l, None
+    return Line(w, float(P @ w)), None
+
+
+class Table:
+    """What ``make`` gets, kept, so that a thing that is known only later can still ask for the table under it."""
+
+    def __init__(self, sp, eyes=(), sides=(), rest=None, box=None):
+        self.sp, self.eyes, self.box = sp, eyes, box
+        self.to_uv = lambda X: np.stack([(np.asarray(X, float) - sp.o) @ sp.u, (np.asarray(X, float) - sp.o) @ sp.v], -1)
+        self.rest = self.to_uv(np.asarray(rest if rest is not None else np.zeros((0, 3)), float).reshape(-1, 3))
+        self.sides = [s for s in sides if s.sd <= MAX_SD_M]
+        self.g = self.plane(self.rest)
+        self.feet, self.strips = {}, []
+        self.now, self.cut = _make(self) if self.g.S.any() else (None, None)
+
+    def plane(self, far):
+        """The cells, as far as the sides and these places go."""
+        return _Plane(self.sp, self.eyes, [_Side(s, self.to_uv) for s in self.sides], self.rest, far)
+
+    def under(self, things):
+        """The Outline with these things, {name: its vertices}, on the table beside those it was told of before. The same object
+        as before (``now``) when none of them stands at a cut of ours or past it."""
+        if self.now is None:
+            return None
+        sp, feet = self.sp, dict(self.feet)
+        for name, V in things.items():
+            h = np.asarray(V, float).reshape(-1, 3) @ sp.n + sp.d
+            if len(h) and h.min() < STANDS_M:
+                feet[name] = self.to_uv(np.asarray(V, float).reshape(-1, 3)[h < h.min() + FOOT_M])
+        strips = _strips(self.g, *self.cut, feet)
+        if strips and not self.g.index(np.concatenate(list(feet.values())))[1].all():
+            self.g = self.plane(np.concatenate([self.rest, *feet.values()]))     # a thing further out than the cells go
+            strips = _strips(self.g, *self.cut, feet)
+        same = [(s.edge, s.name, s.lines[0].c) for s in strips] == [(s.edge, s.name, s.lines[0].c) for s in self.strips]
+        if not same:
+            self.now = _make(self, strips)[0]
+        self.feet, self.strips = feet, strips
+        return self.now
+
+
+def make(sp, eyes=(), sides=(), rest=None, box=None, things=None):
     """The table's Outline. sp: the finished Support. eyes: tablesides.Eye of the fixed cameras. sides, rest: from tablesides.find.
-    box: ((x from, to), (y from, to)) of the workspace in the base frame."""
-    to_uv = lambda X: np.stack([(np.asarray(X, float) - sp.o) @ sp.u, (np.asarray(X, float) - sp.o) @ sp.v], -1)
-    rest = to_uv(np.asarray(rest if rest is not None else np.zeros((0, 3)), float).reshape(-1, 3))
-    found = [_Side(s, to_uv) for s in sides if s.sd <= MAX_SD_M]
-    g = _Plane(sp, eyes, found, rest)
-    if not g.S.any():
-        return None
+    box: ((x from, to), (y from, to)) of the workspace in the base frame. things: {name: vertices} of what stands on the table."""
+    return Table(sp, eyes, sides, rest, box).under(things or {})
+
+
+def _make(tab, strips=()):
+    """(the Outline, what _strips asks about it: its rim's places, edges and labels, the found sides, the box's edges)"""
+    sp, g, box, found = tab.sp, tab.g, tab.box, [_Side(s, tab.to_uv) for s in tab.sides]
     _join(g, found)
     edges = []
     for axis, (lo, hi) in enumerate(box or ()):                           # base x (or y) is o + uv @ m
@@ -283,6 +389,10 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
         k = np.linalg.norm(m)
         edges += [Line(-m / k, (sp.o[axis] - lo) / k), Line(m / k, (hi - sp.o[axis]) / k)]
     past = lambda X: np.stack([X @ m - c for m, c in edges], -1) if edges else np.full((len(X), 1), -1.0)
+    for z in strips:
+        for i, e in z.sides:
+            s, far = found[i], z.lines[0]
+            s.t[e] = float((far.c - s.p @ far.m) / (s.w @ far.m))
     # a side that ends past the box without a corner: the table ends there on one straight cut, square to the box
     cuts = []
     for s in found:
@@ -290,7 +400,17 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
             X = s.at(np.array(s.t[e]))
             if not s.corner[e]:
                 cuts += [Line(np.array([m[1], -m[0]]), float(X @ [m[1], -m[0]])) for m, c in edges if X @ m - c > ON_LINE_M and m @ s.m > 0.2]
-    lines = [s.line() for s in found] + edges + cuts
+    cuts = [l for l in cuts if not any(_same(l, q) for q in edges + [z.lines[0] for z in strips])]
+    straight = edges + cuts
+    why, only = {}, {}                                                   # of a strip's line, by its number: what the file says of it, and the strip
+    for z in strips:
+        for l in z.lines:
+            why[len(straight)], only[len(straight)] = f"carried on under {z.name}", z
+            straight = straight + [l]
+    at_strip = lambda X, z: (X @ edges[z.edge].m > edges[z.edge].c - ON_LINE_M) & np.all([X @ l.m < l.c + ON_LINE_M for l in z.lines], 0)
+    lines = []
+    for l in [s.line() for s in found] + straight:
+        lines += [] if any(_same(l, q) for q in lines) else [l]
 
     I, J = np.meshgrid(*(np.arange(k) for k in g.shape), indexing="ij")
     out = past((np.stack([I.ravel(), J.ravel()], 1) + g.ij0 + 0.5) * g.cell).max(1).reshape(g.shape) > 0        # cells past the box
@@ -302,12 +422,12 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
     if g.rest.any() and out.any():
         at = np.argwhere(out & table)
         X = (at + g.ij0 + 0.5) * g.cell
-        M[tuple(at[_measured_past(g, edges, past, table, X)].T)] = True
+        M[tuple(at[_measured_past(g, edges, past, table, X, found)].T)] = True
         M |= ndimage.binary_dilation(M) & S
 
     S |= out & ndimage.binary_dilation(S)                                # cells the box's edge goes through
     reach = np.argwhere(S | M)
-    ends = np.array([g.index(s.at(np.array(t)))[0] for s in found for t in s.t]).reshape(-1, 2)
+    ends = np.array([g.index(s.at(np.array(t)))[0] for s in found for t in s.t] + [g.index(X)[0] for z in strips for X in _corners(z, edges)]).reshape(-1, 2)
     lo = np.maximum(np.minimum(reach.min(0), ends.min(0) if len(ends) else reach.min(0)) - 2, 0)
     hi = np.minimum(np.maximum(reach.max(0), ends.max(0) if len(ends) else reach.max(0)) + 3, g.shape)
     V, by = _split(g, lines, lo, hi)
@@ -327,6 +447,13 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
         b = h[P, k] > 0
         ok[b] &= _closed(g, C[P[b]], m, found)
     keep[P] |= ok & bool(found)
+    for z in strips:                                                     # a side that faces the same way ends it
+        under = (h[:, z.edge] > 0) & np.all([C @ l.m < l.c for l in z.lines], 0) & ~g.hole[ij]
+        for s in found:
+            if s.m @ edges[z.edge].m > 0.2:
+                a, b = s.st(C)
+                under &= ~((a > 0) & (b > s.t[0]) & (b < s.t[1]))
+        keep |= under
     gone, joins = np.zeros(len(C), bool), ndimage.binary_dilation(M)
     for s in found:
         t = np.arange(s.t[0] + STEP_M / 2, s.t[1], STEP_M)
@@ -377,37 +504,51 @@ def make(sp, eyes=(), sides=(), rest=None, box=None):
 
     E = _rim(F, len(V))
     loops = _loops(E)
-    label = _settled(V, E, _labels(g, V, E, found, edges + cuts), loops)
+    label = _settled(V, E, _labels(g, V, E, found, straight, {k: at_strip((V[E[:, 0]] + V[E[:, 1]]) / 2, z) for k, z in only.items()}), loops)
     fixed = np.zeros(len(V), bool)
     fixed[E[label != MEASURED]] = True
-    for l in edges + cuts + [s.line() for s in found]:
+    for l in [s.line() for s in found] + edges + cuts:
         fixed |= np.abs(V @ l.m - l.c) <= ON_LINE_M
+    for z in strips:
+        fixed |= at_strip(V, z) & np.any([np.abs(V @ l.m - l.c) <= ON_LINE_M for l in z.lines], 0)
     loose = np.zeros(len(V), bool)
     loose[E] = True
     V2 = _smooth(V, F, E, loose & ~fixed, past)
-    table = told(V2, E, label, loops, found, sp)
+    table = told(V2, E, label, loops, found, sp, why)
     W = sp.o + V2[:, :1] * sp.u + V2[:, 1:] * sp.v
     if np.cross(sp.u, sp.v) @ sp.n < 0:
         F = F[:, [0, 2, 1]]
-    return Outline(W, F, np.where(seen, 0, 1).astype(np.uint8), inside[of], table)
+    return Outline(W, F, np.where(seen, 0, 1).astype(np.uint8), inside[of], table), (V2, E, label, found, edges)
+
+
+def _same(a, b):
+    return abs(a.m @ b.m) > 1 - 1e-9 and abs(a.c - b.c * np.sign(a.m @ b.m)) < ON_LINE_M
+
+
+def _corners(z, edges):
+    return [np.linalg.solve(np.array([a.m, b.m]), [a.c, b.c]) for a in (z.lines[0], edges[z.edge]) for b in z.lines[1:]]
 
 
 MEASURED, NOT_SEEN, CUT = -1, -2, -3        # an edge's label; from 0 on: the found side it lies on. CUT - k: not seen, on the k-th straight cut
+ON = -1000                                  # ON - k: not seen, where the k-th found side only runs straight on
 
 
-def _labels(g, V, E, found, straight):
-    """What each edge of the rim is."""
+def _labels(g, V, E, found, straight, only):
+    """What each edge of the rim is. only: {straight line: the edges it counts for}, of a line that is not one everywhere."""
     A, B = V[E[:, 0]], V[E[:, 1]]
     X, w = (A + B) / 2, B - A
     out = np.stack([w[:, 1], -w[:, 0]], 1) / np.maximum(np.linalg.norm(w, axis=1), 1e-12)[:, None]
     label = np.full(len(E), NOT_SEEN)
     label[g.get(g.rest, X) | np.any([g.get(g.free, X + r * g.cell * out) for r in (0.5, 1, NEAR)], 0)] = MEASURED
     for k, l in enumerate(straight):
-        label[(np.abs(A @ l.m - l.c) <= 2 * ON_LINE_M) & (np.abs(B @ l.m - l.c) <= 2 * ON_LINE_M)] = CUT - k
+        on = (np.abs(A @ l.m - l.c) <= 2 * ON_LINE_M) & (np.abs(B @ l.m - l.c) <= 2 * ON_LINE_M)
+        label[on & only.get(k, True)] = CUT - k
     for i, s in enumerate(found):
         a, b = s.st(A), s.st(B)
         on = (np.abs(a[0]) <= 2 * ON_LINE_M) & (np.abs(b[0]) <= 2 * ON_LINE_M) & (out @ s.m > 0.5)
         label[on & (np.minimum(a[1], b[1]) >= s.t[0] - g.cell) & (np.maximum(a[1], b[1]) <= s.t[1] + g.cell)] = i
+        t = s.st(X)[1]
+        label[(label == i) & ((t < s.known[0] - g.cell) & (s.t[0] < s.known[0]) | (t > s.known[1] + g.cell) & (s.t[1] > s.known[1]))] = ON - i
     return label
 
 
@@ -493,7 +634,7 @@ def _chain(P, tol):
     return sorted(keep)
 
 
-def told(V, E, label, loops, found, sp):
+def told(V, E, label, loops, found, sp, why):
     """The outline for the scan file: straight pieces in order, the table to their left seen from above, the largest loop first; a piece
     that does not begin where the one before it ends begins the next loop (another piece of table, or a hole)."""
     out = []
@@ -522,6 +663,9 @@ def told(V, E, label, loops, found, sp):
             for p, q in zip(keep[:-1], keep[1:]):
                 n = float(np.linalg.norm(P[q] - P[p]))
                 out.append({"kind": kind, "from": at(P[p]), "to": at(P[q]), "seen_m": round(n, 3) if kind == "measured" else 0.0, "by": {}, "sd_mm": None})
+                reason = "straight on from the found side" if L[a] <= ON else why.get(CUT - L[a])
+                if reason:
+                    out[-1]["why"] = reason
     return out
 
 

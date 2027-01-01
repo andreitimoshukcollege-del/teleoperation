@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
-from teleop_recon import build, depthcheck, heldout, hollow, raster, turned
+from teleop_recon import ball as balls, build, depthcheck, heldout, hollow, raster, turned
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView, flying_free, plane_frame
 from test_hollow import EYES, PLANE, block, bowl, find, lathe, look, one_thing, points, rounded  # noqa: F401 (a fixture)
@@ -61,6 +61,11 @@ def arm_views(meshes, moved=6, n=6):
     return out
 
 
+def only_free_bodies(monkeypatch):
+    """What is a ball here stands for any round thing: ball.py, which knows a ball without the rule under test, is left out."""
+    monkeypatch.setattr(balls, "found", lambda *a: None)
+
+
 def sizes(V):
     return (V.max(0) - V.min(0)) * 1000
 
@@ -114,6 +119,7 @@ def test_one_outline_needs_two_cameras_depth():
 
 @pytest.mark.parametrize("fitted, outlines, turns", [(ball(0.062), 2, True), (ball(), 2, False), (ball(0.066), 1, False)])
 def test_a_fitted_shape_that_is_borne_out_stays(fitted, outlines, turns, monkeypatch):
+    only_free_bodies(monkeypatch)
     P, *x = inputs([ball()])
     x[0] = x[0][:outlines]
     monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: fitted)
@@ -172,6 +178,7 @@ def test_a_body_takes_the_place_of_a_kept_shape_only_where_it_is_better(fat, tur
 @pytest.mark.parametrize("n, turns", [(6, True), (3, False)])
 def test_a_wrong_back_that_no_fixed_camera_sees_gives_way_where_the_arm_saw_it(n, turns, monkeypatch):
     """The back is pulled away along the one fixed camera's own rays: its outline and its depth stay perfect."""
+    only_free_bodies(monkeypatch)
     P, sil, dep, Tbp = inputs([ball()])
     (V, F), C = ball(), EYES[0]
     far = np.linalg.norm(V - C, axis=1)
@@ -227,6 +234,7 @@ def egg():
 @pytest.mark.parametrize("wrong, turns", [(egg, True), (lambda: block(.082, .070, .064), False)])
 def test_a_fitted_shape_with_round_ends_gives_way_to_the_better_body_and_one_with_edges_does_not(wrong, turns, monkeypatch):
     """Neither is a round body by its own shares (one camera's depth is off here): only the two held against each other tell."""
+    only_free_bodies(monkeypatch)
     P, sil, dep, Tbp = inputs([ball()])
     monkeypatch.setattr(heldout, "shape_mesh", lambda *a, **k: wrong())
     monkeypatch.setattr(turned, "is_round", lambda *a, **k: False)

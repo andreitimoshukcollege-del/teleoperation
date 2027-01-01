@@ -38,7 +38,7 @@ from scipy.spatial import cKDTree, Delaunay
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
 from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
-from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
+from . import armdepth as ad, armplace, ball, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
 from .inputs import load_frames
@@ -2522,6 +2522,11 @@ class Build:
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape
         which the outlines and the depth bear out as much."""
         if (s.P @ np.linalg.inv(Tbp)[2, :3] + np.linalg.inv(Tbp)[2, 3] > 0.004).sum() < turned.MIN_POINTS:
+            return
+        if got := ball.found(s.P, sil, dep, Tbp):       # in the place of a fitted shape too: no box is as good a ball
+            r.update(accepted=False, keep="hull", union=True, hull=got[0], describe=f"turned body, {got[3]}", heldout=[], sdf_med_m=None,
+                     why="a ball fits its outlines and depth as a free body does", fixed_iou=dict(turned=heldout.fixed_ious(*got[0], sil)))
+            self.log(f"[object_{s.id}] {r['describe']}")
             return
         kept, sure = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull"), False
         if r.get("accepted"):           # what the fixed cameras bear out they don't overrule, one outline not what two

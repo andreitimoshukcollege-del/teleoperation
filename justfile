@@ -554,11 +554,13 @@ install-galaxy app="robot":
     just _adb devices -l
     just _adb install -r "$(wslpath -m "$apk")"
 
-# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. motion=false sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. `discover=false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. `app=sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. `app=sim` refuses it. The host may have a port base too, for a second simulated table that plays the robot (`just isaac-scan-host ... beside=twin`): `just push-galaxy-config <GPU machine>:6100 true false robot copy=<GPU machine>`.
+# Point the Galaxy XR app at the robot without a rebuild: pushes a full jetrover_connection.json override (the Bridge default with RemoteHost replaced) to the app's files directory. Finds the robot itself (`just robot-ip`); pass an address to override. The arguments go by their place, without names (only the copy has one): address, motion, discover, app, copy. Motion `false` (`just push-galaxy-config auto false`) sends nothing to the arm (ConfirmHardwareMotion off): only the virtual arm moves, for a first try of the controls. Discover `false` turns off the app's own search for the robot (docs/adr/0022), so it talks to this address only: use it for the Isaac JetRover (`just push-galaxy-config <GPU machine> true false`), so a real robot nearby is never found instead. App `sim` pushes to the Isaac app (just build-galaxy-sim) instead of the robot's, and refuses an automatic host or discovery: `just push-galaxy-config <GPU machine> true false sim`. `copy=<address>` or `copy=<address>:<port base>` (docs/adr/0041 section 8; 6000 without one) names the RobotHost of a simulated copy that runs beside the robot, as in `just push-galaxy-config auto true true robot copy=<address>`: the app sends it every command after the robot and draws it. Without `copy` there is none; a push without it also takes an earlier one away. App `sim` refuses it. The host may have a port base too, for a second simulated table that plays the robot (`just isaac-scan-host ... beside=twin`): `just push-galaxy-config <GPU machine>:6100 true false robot copy=<GPU machine>`.
 [group('headset (Galaxy XR)')]
 push-galaxy-config host=default_jetrover_host motion="true" discover="true" app="robot" copy="":
     #!/usr/bin/env bash
     set -euo pipefail
+    # The arguments go by their place: `motion=false` in the first one would be the address, and hardware motion would stay on.
+    case '{{host}}{{motion}}{{discover}}{{app}}' in *=*) echo "error: arguments go by their place, without names: just push-galaxy-config <address|auto> <motion: true|false> <discover: true|false> <app: robot|sim> copy=<address>; for example, with hardware motion off: just push-galaxy-config auto false. Nothing was pushed" >&2; exit 1 ;; esac
     case "{{motion}}" in true|false) ;; *) echo "error: motion must be true or false, got '{{motion}}'" >&2; exit 1 ;; esac
     case "{{discover}}" in true|false) ;; *) echo "error: discover must be true or false, got '{{discover}}'" >&2; exit 1 ;; esac
     just _galaxy-app-id "{{app}}" > /dev/null
@@ -567,12 +569,12 @@ push-galaxy-config host=default_jetrover_host motion="true" discover="true" app=
     # The sim app must never be pointed at the real robot: it needs the GPU machine's address, and never discovers.
     if [ "{{app}}" = sim ]; then
         case "{{host}}" in auto|"") echo "error: app=sim needs the Isaac host's address (the GPU machine): just push-galaxy-config <address> true false sim" >&2; exit 1 ;; esac
-        [ "{{discover}}" = false ] || { echo "error: app=sim never discovers (it would find the real robot): pass discover=false" >&2; exit 1; }
+        [ "{{discover}}" = false ] || { echo "error: app=sim never discovers (it would find the real robot): just push-galaxy-config <address> true false sim" >&2; exit 1; }
     fi
     given="{{host}}"; base=""
     case "$given" in *:*)
         base="${given##*:}"; base="${base:-none}"; given="${given%:*}"
-        [ "{{app}}" = robot ] && [ "{{discover}}" = false ] || { echo "error: <address>:<port base> is for a simulated table that plays the robot: app=robot with discover=false, so the real robot is never found instead" >&2; exit 1; } ;;
+        [ "{{app}}" = robot ] && [ "{{discover}}" = false ] || { echo "error: <address>:<port base> is for a simulated table that plays the robot: just push-galaxy-config <address>:<port base> true false robot, so the real robot is never found instead" >&2; exit 1; } ;;
     esac
     host=$(just _robot-host "$given")
     # The headset has no Tailscale. When this PC can only reach the robot through it (it is on

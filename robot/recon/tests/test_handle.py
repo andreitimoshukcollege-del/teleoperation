@@ -1,4 +1,5 @@
 """Handles (handle.py): a mug gets its bar at the right side and size, a cup none, and the bar's hole stays open in the blocks."""
+import pickle
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,14 +22,15 @@ def mug(way=WAY):
     return np.r_[V, Vh], np.r_[F, Fh + len(V)]
 
 
-def got(mesh, now):
-    """What the step does with a thing of this mesh that is `now` after the steps before it."""
+def got(mesh, now, ahead=False):
+    """What the step does with a thing of this mesh that is `now` after the steps before it. ahead: a fit worker looked for it."""
     P, sil, dep, Tbp = inputs([mesh])
     sil += arm_views([mesh], moved=3)
     s, r = SimpleNamespace(P=P, plane=PLANE, height=0.09), dict(describe="turned body")
     views = [(v, d) for v, d, *_ in dep]
     score = lambda m: {k: dict(err_mm=abs(np.ptp(V[:, 0]) - np.ptp(mesh[0][:, 0])) * 1000) for k, (V, _) in m.items()}
-    return handle.put_on(s, r, now, (sil, dep, Tbp), [], views, score), r
+    found = pickle.loads(pickle.dumps(handle.look_for(P, (sil, dep, Tbp), views))) if ahead else None
+    return handle.put_on(s, r, now, (sil, dep, Tbp), [], views, score, found=found), r
 
 
 @pytest.mark.parametrize("way", [WAY, WAY + 2.2])
@@ -44,7 +46,14 @@ def test_a_mug_gets_its_handle_at_the_right_side_and_size(way):
     assert abs(np.ptp(V[:, 2]) - 0.09) < 0.003, said
 
 
-def test_a_cup_gets_none():
+def test_a_fit_worker_finds_the_same():
+    wide = lathe([(rounded(.05, .05), 0), (rounded(.05, .05), .085)])
+    (_, a), (_, b) = got(mug(), wide), got(mug(), wide, ahead=True)
+    assert np.array_equal(a["hull"][0], b["hull"][0]) and np.array_equal(a["hull"][1], b["hull"][1])
+
+
+def test_a_cup_gets_none_and_no_bar_is_tried(monkeypatch):
+    monkeypatch.setattr(handle.Bar, "solve", lambda self: pytest.fail("nothing is beside the cup"))
     cup = lathe([(rounded(.0385, .0385), 0), (rounded(.0385, .0385), .09)])
     said, r = got(cup, lathe([(rounded(.05, .05), 0), (rounded(.05, .05), .085)]))
     assert r == dict(describe="turned body"), said

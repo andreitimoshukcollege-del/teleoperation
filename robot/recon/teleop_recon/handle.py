@@ -298,23 +298,23 @@ def agree(says):
     return [a for a, w in zip(seen, yes) if w], [a for a, w in zip(seen, yes) if not w and a[1] != "depth"]
 
 
-def put_on(s, r, kept, inputs, looks, depths, scores, arm=None):
-    """Gives the result r of the standing thing s a round body with its handle, where the cameras show one; the text for the
-    log, None where nothing was found. kept: its mesh now; inputs: Build.fit_inputs; depths: [(PinView, a fixed camera's
-    depth)]; the rest as hollow.finish."""
+def look_for(P, inputs, depths):
+    """What put_on needs of the cameras alone, so that a fit worker can have it ready: ((body, its bar) or None, the text for the
+    log). P: the thing's surface; inputs: Build.fit_inputs; depths: [(PinView, a fixed camera's depth)]."""
     sil, dep, Tbp = inputs
-    Tpb, t = np.linalg.inv(Tbp), time.perf_counter()
+    Tpb = np.linalg.inv(Tbp)
     outlines = [Look(v, m, i, 0, Tbp, 100) for v, m, i in sil if v.group != "wrist"] + [
         Look(v, m, i, far, Tbp, 50) for v, m, i, far in turned.arm_outlines(sil)]
     outlines, points = [l for l in outlines if l.o is not None], []
     for C, X in turned.on_it(dep):
         D = (C - X) / np.linalg.norm(C - X, axis=1, keepdims=True)
         points.append((torch.as_tensor(X @ Tpb[:3, :3].T + Tpb[:3, 3]), torch.as_tensor(D @ Tpb[:3, :3].T), 0))
-    if not outlines or (got := body(s.P, outlines, points, Tpb)) is None:
-        return None
+    if not outlines or (got := body(P, outlines, points, Tpb)) is None:
+        return None, "nothing round"
     bar = Bar(outlines, *got)
-    if not bar.looks:
-        return None
+    wide = f"a body {bar.R * 2000:.0f} mm wide and {bar.h * 1000:.0f} high"
+    if not bar.looks or bar.nothing().max() < SHOWN * LEAST_MM2:       # no outline can show one then (agree)
+        return None, f"nothing beside {wide}"
     q, _, _ = bar.solve()
     says = bar.says(q, [(v, d, Tbp) for v, d in depths])
     good, bad = agree(says)
@@ -322,14 +322,27 @@ def put_on(s, r, kept, inputs, looks, depths, scores, arm=None):
     way = [(C - mid) / np.linalg.norm(C - mid) for C, *_ in good]
     apart = max((np.degrees(np.arccos(np.clip(a @ b, -1, 1))) for a in way for b in way), default=0.0)
     on = float(np.median([l.on for l in bar.looks]))
-    text = (f"bar {q[3] * 1000:.0f} mm off a body {bar.R * 2000:.0f} mm wide and {bar.h * 1000:.0f} high, {q[4] * 1000:.0f} thick, "
+    text = (f"bar {q[3] * 1000:.0f} mm off {wide}, {q[4] * 1000:.0f} thick, "
             f"{np.degrees(q[0]) % 360:.0f} deg; shown by {len(good)} looks {apart:.0f} deg apart, not by {len(bad)}; body on {on:.2f} ["
             + " ".join(f"{k[0]}{A:.0f}:{a:.2f}{c:+.0f}" for _, k, A, a, c in says) + "]")
     kinds = {g[1] == "depth" for g in good}
     ok = (len(good) >= 2 and (apart >= APART_DEG or len(kinds) == 2) and False in kinds and len(bad) <= len(good) / 2
           and sum(g[4] for g in says) < 0 and on >= BODY_ON)
-    if not ok:
+    return (*(a.numpy() for a in got), q) if ok else None, text
+
+
+def put_on(s, r, kept, inputs, looks, depths, scores, arm=None, found=None):
+    """Gives the result r of the standing thing s a round body with its handle, where the cameras show one; the text for the
+    log. kept: its mesh now; inputs, depths: as look_for, whose answer found is where a fit worker has it; the rest as
+    hollow.finish."""
+    sil, _, Tbp = inputs
+    t = time.perf_counter()
+    found, text = found or look_for(s.P, inputs, depths)
+    if found is None:
         return f"no handle ({time.perf_counter() - t:.1f} s): {text}"
+    *got, q = found
+    got = [torch.as_tensor(a) for a in got]
+    bar = Bar([], *got)
     ring = ring_of(bar, s.plane, Tbp)
     above = hollow.arm_looks(arm, ring) if arm else []
     Vh, Fh = tube(q, bar.r_at)

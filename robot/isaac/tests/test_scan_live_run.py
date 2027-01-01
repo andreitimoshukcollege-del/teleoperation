@@ -1,5 +1,6 @@
 """scan_host.sh with the live scan (scan_live_run.py), with small stand-ins for the three programs: who ends with whom, and what is said. No Isaac, no GPU."""
 import ast
+import json
 import os
 import shutil
 import signal
@@ -246,3 +247,27 @@ def test_the_recipe_sends_the_command(table):
     assert text.startswith("DATA=rec ")
     assert "needs set=" in command("live=robot", "beside=twin") and "goes with live=robot" in command("beside=twin") and "say beside=twin" in command("live=robot", "seed=2")
     assert "needs from= and after=" in command("live=recording") and "got 'live'" in command("live")
+
+
+@pytest.mark.skipif(not shutil.which("just"), reason="just")
+@pytest.mark.parametrize("args, pushed", [
+    (["motion=false"], None), (["copy=192.0.2.9"], None), (["192.0.2.5", "true", "discover=false"], None), (["192.0.2.5", "true", "true", "app=sim"], None),
+    (["192.0.2.5", "false"], ("192.0.2.5", False, "")), (["192.0.2.5", "true", "true", "robot", "copy=192.0.2.9"], ("192.0.2.5", True, "192.0.2.9"))])
+def test_push_galaxy_config_refuses_a_named_argument(tmp_path, args, pushed):
+    """`motion=false` in the address's place once left the hardware motion on. An adb that keeps what it is given; no headset, no robot."""
+    just = [shutil.which("just"), "-f", os.path.join(REPO, "justfile"), "-d", REPO]
+    reads = subprocess.run([*just, "--summary"], capture_output=True, text=True)
+    if reads.returncode:
+        pytest.skip("the just of this machine cannot read the repo's justfile: " + reads.stderr.strip()[:200])
+    (tmp_path / "bin").mkdir()
+    executable(tmp_path / "bin/adb", f'[ "$1" != push ] || cp "$2" "{tmp_path}/pushed.json"\n')
+    executable(tmp_path / "bin/wslpath", 'printf "%s\\n" "${@: -1}"\n')
+    executable(tmp_path / "bin/ssh", "exit 1\n")
+    env = dict(os.environ, PATH=f"{tmp_path}/bin:{os.environ['PATH']}", ADB=str(tmp_path / "bin/adb"))
+    r = subprocess.run([*just, "push-galaxy-config", *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    if pushed is None:
+        assert r.returncode and "arguments go by their place" in r.stderr and not (tmp_path / "pushed.json").exists(), r.stderr
+    else:
+        assert r.returncode == 0, r.stderr
+        c = json.loads((tmp_path / "pushed.json").read_text())
+        assert (c["RemoteHost"], c["ConfirmHardwareMotion"], c["CopyHost"]) == pushed

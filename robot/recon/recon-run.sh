@@ -880,6 +880,7 @@ else
     cp recordings/scan/preview.svg "$LRUN/preview.svg"
     echo "The plan is drawn in $LRUN/preview.svg. THE ARM WILL MOVE: someone watching, the space around it clear, the DaBai's cable slack."
     [ "$PARK" = true ] && echo "First it parks at its rest pose (ROBOT OFF) for the Femto still, out of their view; then it sweeps the plan."
+    echo "To stop the sweep: press Enter in this terminal; the arm then holds where it is. No check knows the building column on the arm's right or the left Femto's tripod: look at both."
     printf 'Approve this plan and start the scan? Type yes: '; read -r ok
     [ "$ok" = yes ] || { echo "not approved: nothing moved"; report; exit 1; }
     # 2. D1: the headset app must be closed while the arm sweeps.

@@ -110,7 +110,7 @@ namespace Teleop.Eval.ArmPower
                 {
                     Console.WriteLine(state switch
                     {
-                        ArmPowerState.Parking => $"  parking: {(remaining >= 0 ? remaining.ToString(CultureInfo.InvariantCulture) + " deg" : "?")} to the rest pose",
+                        ArmPowerState.Parking => $"  parking: {(remaining >= 0 ? remaining.ToString(CultureInfo.InvariantCulture) + " deg" : "?")} to the rest pose (Ctrl+C does not stop it; `just robot-on` in another terminal does)",
                         ArmPowerState.Relaxed => "  relaxed: at the rest pose, torque off",
                         _ => reason == ArmPowerReason.None ? "  holding: torque on" : $"  holding: {ArmPowerCodec.Describe(reason)}",
                     });
@@ -129,6 +129,7 @@ namespace Teleop.Eval.ArmPower
                         Console.Error.WriteLine("arm-power: something else asked RobotHost to hold (a headset that is on?): turn it off there and run this again");
                     else
                         Console.Error.WriteLine($"arm-power: RobotHost refused: {ArmPowerCodec.Describe(reason)}");
+                    Console.Error.WriteLine("arm-power: the arm is NOT off. A sweep or joint-drive that is running goes on: press Enter in its terminal to stop it");
                     return 1;
                 }
 

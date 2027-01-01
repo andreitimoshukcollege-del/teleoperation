@@ -235,7 +235,8 @@ three to be useful.
   - **The clutch and the pointer share the right hand's pinch.** With the robot off, a pinch the pointer owns (its ray on a
     button, an object or a display) never engages the clutch (`HandClutchDriver.handPointer`, `Fr3HandPointer.Owns`; since 2027-01-01 such a pinch
     stays the pointer's until the hand was seen open, the robot switched on with it or not), and
-    the pointer, not the clutch, moves the displays. With the robot on the pointer is off, so nothing changes for driving.
+    the pointer, not the clutch, moves the displays. With the robot on the pointer is off, so nothing changes for driving;
+    a pinch still held when it wakes up (at PAUSE) does nothing there until that hand was seen open.
   - `just unity-check-xr` checks the twin's ids against the file, the buttons, the pointer and its three displays, the
     clutch's pointer reference and the feeds' ports.
 - **Not measured yet:** any of J6 in the headset, against `just isaac-jetrover-host`. J3 (sim against real) is still open,

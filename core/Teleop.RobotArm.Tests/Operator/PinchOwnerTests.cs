@@ -1,4 +1,5 @@
 using System;
+using Teleop.Core.Tests.TestSupport;
 using Teleop.RobotArm.Operator;
 
 namespace Teleop.RobotArm.Tests.Operator
@@ -153,16 +154,14 @@ namespace Teleop.RobotArm.Tests.Operator
         public void AFrameAllocatesNothing()
         {
             var p = new PinchOwner();
-            See(p, 0.1);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; i++)
+            int i = 0;
+            AllocationAssert.Zero(() =>
             {
                 p.PointerTook();
                 See(p, i % 2 == 0 ? 0.01 : 0.1);
                 Point(p, i % 2 == 0 ? 0.01 : 0.1, active: i % 7 != 0);
-            }
-
-            Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
+                i++;
+            });
         }
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using Teleop.Core.Tests.TestSupport;
 using Teleop.RobotArm.Power;
 using Teleop.RobotArm.Wire;
 
@@ -174,10 +175,8 @@ namespace Teleop.RobotArm.Tests.Power
         {
             var rig = new Rig();
             rig.Run(10).Status(ArmPowerState.Holding);
-            ArmPowerWords.Head(ArmPowerWords.Of(rig.Power, rig.Now));
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; i++) ArmPowerWords.Head(ArmPowerWords.Of(rig.Power, rig.Now + i));
-            Assert.Equal(before, GC.GetAllocatedBytesForCurrentThread());
+            int i = 0;
+            AllocationAssert.Zero(() => ArmPowerWords.Head(ArmPowerWords.Of(rig.Power, rig.Now + i++ % 1000)));
         }
     }
 }

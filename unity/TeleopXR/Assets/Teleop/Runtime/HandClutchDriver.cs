@@ -53,6 +53,7 @@ namespace Teleop.XR
         private XRHandSubsystem _hands;
         private bool _logged;
         private int _shownState = -1;
+        private readonly string[] _lines = new string[(OperatorBridgeBase.ArmSayings + 1) * 2];
 
         public bool IsClutched => bridge != null && bridge.Clutch != null && bridge.Clutch.IsEngaged;
 
@@ -93,16 +94,19 @@ namespace Teleop.XR
             // The display is only offered while the robot cannot move, so a pinch meant for it can
             // never become a clutch on a live arm, and the reverse.
             bool displayOffered = mover != null && !(bridge.MotionEnabled && bridge.HardwareMotionAllowed);
-            bool pointerOwns = handPointer != null && handPointer.Owns(clutchHand == Handedness.Right ? 1 : 0);
+            int handIndex = clutchHand == Handedness.Right ? 1 : 0;
+            bool pointerOwns = handPointer != null && handPointer.Owns(handIndex);
             bool pointing = false;
             Ray ray = default;
             float hitDistance = 0f;
             if (TryPinch(driving, space, out Vector3 point, out Quaternion rotation, out _, out float distance))
             {
+                // A pinch the pointer took never becomes the clutch, the one that pressed ROBOT ON included, until the hand was seen open.
+                bool pointerTook = handPointer != null && handPointer.HasPinch(handIndex, distance, releaseAboveMeters);
                 ray = HandRay(point);
                 pointing = displayOffered && !clutch.IsEngaged && mover.TryHit(ray, out hitDistance);
 
-                if (!clutch.IsEngaged && !moving && distance < engageBelowMeters && !pointerOwns)
+                if (!clutch.IsEngaged && !moving && distance < engageBelowMeters && !pointerOwns && !pointerTook)
                 {
                     // Where the pinch starts decides what it holds: the display under the ray, or the arm.
                     if (pointing)
@@ -115,7 +119,7 @@ namespace Teleop.XR
                         clutch.Engage(point, rotation);
                     }
                 }
-                else if ((clutch.IsEngaged || moving) && distance > releaseAboveMeters)
+                else if ((clutch.IsEngaged || moving) && (distance > releaseAboveMeters || pointerTook))
                 {
                     clutch.Release();
                     if (mover != null) mover.End();
@@ -245,24 +249,19 @@ namespace Teleop.XR
 
             int percent = Mathf.RoundToInt(bridge.GripperFraction * 100f);
             int degrees = Mathf.RoundToInt(bridge.WristRollRadians * Mathf.Rad2Deg);
-            int motion = !bridge.HardwareMotionAllowed ? 2 : bridge.MotionEnabled ? 1 : 0;
-            int state = ((motion * 2 + (clutch.IsEngaged ? 1 : 0)) * 1000 + percent) * 1000 + degrees + 500;
+            int saying = bridge.HardwareMotionAllowed ? bridge.ArmSaying : OperatorBridgeBase.ArmSayings;
+            int line = saying * 2 + (clutch.IsEngaged ? 1 : 0);
+            int state = (line * 1000 + percent) * 1000 + degrees + 500;
             if (state == _shownState)
             {
                 return;
             }
 
             _shownState = state;
-            // Allocation-free SetText needs a fixed format string per case.
-            switch (motion * 2 + (clutch.IsEngaged ? 1 : 0))
-            {
-                case 0: statusLabel.SetText("ROBOT OFF  ·  pinch to drive  ·  grip {0:0}%  roll {1:0}°", (float)percent, (float)degrees); break;
-                case 1: statusLabel.SetText("ROBOT OFF  ·  CLUTCH ON  ·  grip {0:0}%  roll {1:0}°", (float)percent, (float)degrees); break;
-                case 2: statusLabel.SetText("ROBOT ON  ·  pinch to drive  ·  grip {0:0}%  roll {1:0}°", (float)percent, (float)degrees); break;
-                case 3: statusLabel.SetText("ROBOT ON  ·  CLUTCH ON  ·  grip {0:0}%  roll {1:0}°", (float)percent, (float)degrees); break;
-                case 4: statusLabel.SetText("ROBOT LOCKED (config)  ·  pinch to drive  ·  grip {0:0}%  roll {1:0}°", (float)percent, (float)degrees); break;
-                default: statusLabel.SetText("ROBOT LOCKED (config)  ·  CLUTCH ON  ·  grip {0:0}%  roll {1:0}°", (float)percent, (float)degrees); break;
-            }
+            // Allocation-free SetText needs a fixed format string per case; each is made once.
+            _lines[line] ??= (saying == OperatorBridgeBase.ArmSayings ? "ROBOT LOCKED (config)" : OperatorBridgeBase.ArmHandWord(saying))
+                + (clutch.IsEngaged ? "  ·  CLUTCH ON" : "  ·  pinch to drive") + "  ·  grip {0:0}%  roll {1:0}°";
+            statusLabel.SetText(_lines[line], (float)percent, (float)degrees);
         }
 
         private static XRHandSubsystem FindHands()

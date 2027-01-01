@@ -192,7 +192,7 @@ class Loop:
         things = self.states.step(views, starts, self.new.standing())
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
         found, self.person = self.new.step(cams, self.states.unexplained, self.states.known(things), self.last, self.states.sought(),
-                                            self.states.placed_once())
+                                            self.states.placed_once(), self.states.seen_standing)
         if self.finish is not None:
             self._finish(shots, cams)
         return things, found, {s.cam: s.t for s in shots}

@@ -173,6 +173,41 @@ namespace Teleop.RobotArm.Tests.Wire
             Assert.False(state.IsFresh(300 + 3 * 10 + 1, 10));
         }
 
+        // A robot not heard in the middle of its sweep may still be moving: no command for 30 s more than the 3 s a status is fresh.
+        [Fact]
+        public void ASweepIsBelievedFor30SecondsAfterTheLastFreshStatus()
+        {
+            const long second = 10;
+            var state = new ReconScanState();
+            var b = new byte[ReconScanCodec.StatusBytes];
+            void Status(bool sweeps, long at)
+            {
+                ReconStatus s = Sample();
+                s.Flags = sweeps ? s.Flags | ReconFlags.ArmMoves : s.Flags & ~ReconFlags.ArmMoves;
+                ReconScanCodec.TryEncodeStatus(s, at, b, out _);
+                Assert.True(state.Apply(b, at));
+            }
+
+            Assert.False(state.ArmMaySweep(0, second)); // never heard
+            Status(true, 1000);
+            int ended = 0;
+            bool was = true;
+            for (long now = 1000; now <= 1000 + 60 * second; now++)
+            {
+                bool may = state.ArmMaySweep(now, second);
+                Assert.Equal(now <= 1000 + 33 * second, may);
+                if (was && !may) ended++;
+                was = may;
+            }
+
+            Assert.Equal(1, ended);
+            Status(true, 2000);
+            Assert.True(state.ArmMaySweep(2000, second));
+            Status(false, 2010); // heard again, and it holds still: at once
+            Assert.False(state.ArmMaySweep(2010, second));
+            Assert.False(state.ArmMaySweep(2000 + 20 * second, second));
+        }
+
         [Fact]
         public void TheNewTags_AreRefusedByEveryOtherJointPortDecoder()
         {

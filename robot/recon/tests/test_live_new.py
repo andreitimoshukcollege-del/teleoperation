@@ -30,7 +30,8 @@ class Bench(World):
 
     def look(self):
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
-        return self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought(), self.states.placed_once())
+        return self.finder.step(cams, self.states.unexplained, list(self.things.values()), self.states.t, self.states.sought(), self.states.placed_once(),
+                                self.states.seen_standing)
 
     def see(self, n=1, **k):
         """The new things of n more reports, one list each."""
@@ -592,3 +593,179 @@ def test_a_line_with_a_new_things_state_or_pose_that_the_format_does_not_have_is
     report.check(dict(line, new=[report.unsure(x)]))
     with pytest.raises(report.ReportError):
         report.check(dict(line, new=[dict(report.new_thing(1, V), **wrong)]))
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+@pytest.mark.parametrize("at, size, could_be", [(MUG, SIZE, []), ((0.363, 0.08, synth.TABLE_Z), (0.024, 0.07, 0.06), [BOX])])
+def test_an_unsure_thing_that_is_seen_in_its_place_holds_back_only_what_is_right_beside_it(bench, at, size, could_be):
+    """What is beside it may be a strip of it, when it made a small step."""
+    w = bench(lambda *a, **k: None).ready()
+    w.states._look = (lambda look: lambda cams, k: "unsure" if k == 0 else look(cams, k))(w.states._look)
+    w.add("new", synth.box(at, size))
+    x, = w.see(25)[-1]
+    assert w.things[BOX].state == "unsure" and x["could_be"] == could_be
+
+
+def test_an_unsure_thing_that_is_not_seen_in_its_place_may_be_the_new_one():
+    w = Bench(lambda *a, **k: None).ready()
+    w.states._look = (lambda look: lambda cams, k: "unsure" if k == 0 else look(cams, k))(w.states._look)
+    w.add("new", synth.box(MUG, SIZE))
+    w.take(BOX)
+    x, = w.see(25)[-1]
+    assert w.things[BOX].state == "unsure" and x["could_be"] == [BOX]
+
+
+def height(x):
+    return np.ptp(np.array(x["hull"]["vertices"])[:, 2])
+
+
+def crumb(w, at, size=0.016):
+    """Something small over the thing at ``at``."""
+    w.add("crumb", synth.box((at[0], at[1], at[2]), (size, size, size)))
+    n = len(w.truth.parts) - 1
+    return {c: w.truth.render(T, K, W, H)[1] == n for c, T in EYES.items()}
+
+
+def test_one_stray_pixel_over_a_pushed_thing_leaves_its_number_and_its_height():
+    w, U = Bench().ready(), shift(0.0, 0.05)
+    w.add("mug", synth.box(MUG, SIZE))
+    assert ids(w.see(8))[-1] == [1]
+    w.put("mug", U)
+    m = crumb(w, (MUG[0], MUG[1] + 0.05, MUG[2] + 0.28))
+    y, x = (int(np.median(i)) for i in np.nonzero(m["left"]))
+    m["left"][y, x] = False                                     # all of it that is measured
+    r = told(w, w.see(14, miss=[lambda c, d: m[c]]))
+    assert ids(r) == [[1]] * 14 and "pose" in r[-1][0] and height(r[-1][0]) < 0.10
+
+
+def test_a_tall_thing_whose_middle_is_hidden_keeps_its_top():
+    w = Bench().ready()
+    w.add("tall", synth.box(MUG, (0.06, 0.05, 0.20)))
+    band = {}
+    for c, T in EYES.items():
+        d, p, _ = w.truth.render(T, K, W, H)
+        v, u = np.indices((H, W))
+        X = (np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones((H, W))], -1) * d[..., None] - T[:3, 3]) @ T[:3, :3]
+        z = X[..., 2] - synth.TABLE_Z
+        band[c] = (p == len(w.truth.parts) - 1) & (z > 0.05) & (z < 0.11)
+    w.robot["left"] = band["left"]                              # the arm for the one camera, no reading for the other
+    x, = w.see(12, miss=[lambda c, d: band[c]])[-1]
+    assert height(x) > 0.18
+
+
+def test_an_outline_that_was_much_too_large_is_replaced():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    crumb(w, (MUG[0], MUG[1], MUG[2] + 0.17), 0.02)
+    x, = w.see(8)[-1]
+    assert x["new_id"] == 1 and height(x) > 0.15
+    w.take("crumb")
+    x, = w.see(4)[-1]
+    assert x["new_id"] == 1 and height(x) < 0.10
+
+
+def slow(every):
+    """A bench whose pictures come so far apart."""
+    w = Bench()
+    w.every = every
+    w.step(n=2)
+    return w, lambda n: [x for _ in range(n) for x in w.see()]
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_a_new_thing_comes_once_however_slowly_the_pictures_come(every):
+    w, see = slow(every)
+    assert not any(see(4))
+    w.add("mug", synth.box(MUG, SIZE))
+    r = see(20)
+    first = next(i for i, x in enumerate(r) if x)
+    assert first <= 5 and ids(r[first:]) == [[1]] * (20 - first)
+    assert not any("state" in x for v in r for x in v) and abs(height(r[-1][0]) - SIZE[2]) < 0.008
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_one_picture_without_it_doesnt_start_a_new_thing_again(every):
+    w, see = slow(every)
+    w.add("mug", synth.box(MUG, SIZE))
+    hide = lambda c, d: np.ones_like(d, bool)
+    see(3)
+    w.see(miss=[hide])
+    seen_before = [k.since for k in w.finder.tracks]
+    assert seen_before and ids(see(6))[-1] == [1] and w.finder.tracks[0].since == seen_before[0]
+
+
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_a_new_thing_that_is_pushed_is_there_once_with_slow_pictures(every):
+    w, see = slow(every)
+    w.add("mug", synth.box(MUG, SIZE))
+    assert ids(see(8))[-1] == [1]
+    w.put("mug", shift(0.0, -0.06))
+    see(2)
+    w.see(miss=[lambda c, d: np.ones_like(d, bool)])            # one picture shows nothing of it
+    r = see(8)
+    assert len(r[-1]) == 1 and "state" not in r[-1][0]          # under its number or, lost for too long, under the next one
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5, 3.0])
+def test_what_holds_still_for_less_than_two_pictures_is_nothing_that_stands(every):
+    """A hand or the gripper, here as large as the missing box: neither that nor anything new."""
+    w, see = slow(every)
+    w.add("hand", synth.box(MUG, (0.10, 0.07, 0.06)))
+    w.take(BOX)
+    for k in range(12):
+        w.put("hand", shift(-0.03 * (k % 4), -0.02 * (k % 3)))
+        assert see(1) == [[]] and w.things[BOX].state != "moved" and not w.finder.tracks
+    assert not w.states.placed_once()
+
+
+SCREEN, LONG = "screen", 0.014
+
+
+def uncovered(every, longer, behind=None):
+    """A bench whose scan had a screen in front of the box, which really is so much longer on that side than the scan has it, and maybe something
+    behind it that the scan doesn't have at all. The screen is taken away after a few reports."""
+    w = Bench()
+    w.every = every
+    z, screen = synth.TABLE_Z, synth.box((0.44, -0.05, synth.TABLE_Z), (0.18, 0.05, 0.24))
+    w.truth.parts[w.truth.index(BOX)] = part(BOX, synth.box((0.30 + longer / 2, 0.07, z), (0.10 + longer, 0.16, 0.10)))
+    w.add(SCREEN, screen)
+    if behind:
+        w.add("mug", synth.box(*behind))
+    for c in EYES:
+        w.first[c] = w.clean(c)
+    known = {BOX: part(BOX, synth.box((0.30, 0.07, z), (0.10, 0.16, 0.10)))}
+    w.states = type(w.states)(Scene([known.get(p.name, p) for p in w.states.scene.parts] + [part(SCREEN, screen)]))
+    w.finder.scene = w.states.scene
+    w.ready()
+    w.take(SCREEN)
+    return w
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5, 2.5])
+def test_a_side_of_a_known_thing_that_the_scan_never_saw_is_no_new_thing_when_what_covered_it_leaves(every):
+    w = uncovered(every, LONG)
+    n = 12 if every > 1 else 40
+    assert ids(w.see(n)) == [[]] * n and w.things[SCREEN].state == "gone" and w.things[BOX].state == "there"
+
+
+def test_one_picture_that_reads_deeper_there_is_no_proof_that_the_place_was_empty():
+    w = uncovered(0.2, LONG)
+    w.see(2)
+    w.off = 0.05
+    w.see()
+    w.off = 0.0
+    assert ids(w.see(40)) == [[]] * 40 and w.things[BOX].state == "there"
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5])
+def test_what_stood_behind_it_and_is_no_side_of_anything_is_new(every):
+    w = uncovered(every, 0, ((0.42, 0.01, synth.TABLE_Z), (0.05, 0.04, 0.06)))
+    assert ids(w.see(25))[-1] == [1]
+
+
+@pytest.mark.parametrize("every", [0.2, 1.5])
+def test_as_thin_a_thing_put_right_beside_it_once_the_place_was_seen_empty_is_new(every):
+    w = uncovered(every, 0)
+    assert not any(w.see(4))
+    w.add("slab", synth.box((0.35 + LONG / 2 + 0.001, 0.07, synth.TABLE_Z), (LONG, 0.16, 0.10)))
+    assert ids(w.see(25))[-1] == [1]

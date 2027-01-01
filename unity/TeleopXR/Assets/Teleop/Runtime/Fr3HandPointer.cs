@@ -46,7 +46,6 @@ namespace Teleop.XR
 
         private readonly LineRenderer[] _rays = new LineRenderer[2];
         private readonly Transform[] _dots = new Transform[2];
-        private readonly bool[] _pinched = new bool[2];
         private readonly bool[] _onCap = new bool[2];
         private readonly DisplayMover[] _moving = new DisplayMover[2];
         private readonly SpeedSlider[] _sliding = new SpeedSlider[2];
@@ -59,6 +58,25 @@ namespace Teleop.XR
         /// pinch alone (docs/adr/0034 J6). As of the last frame: the two scripts' order is not fixed.
         /// </summary>
         public bool Owns(int hand) => hand >= 0 && hand < 2 && (_aiming[hand] || _holding[hand]);
+
+        private readonly PointerPinch[] _pinches = { new PointerPinch(), new PointerPinch() };
+
+        /// <summary>
+        /// Whether a closed hand's pinch was taken here and the hand was not seen open since, the robot switched on with it included.
+        /// The caller says each frame how far apart a tracked hand's fingertips are: this script looks at no hand with the robot on.
+        /// </summary>
+        public bool HasPinch(int hand, float distance, float clutchRelease)
+        {
+            _pinches[hand].See(true, distance, releaseMeters, clutchRelease);
+            return _pinches[hand].PointerHasIt;
+        }
+
+        private void Take(int hand)
+        {
+            _holding[hand] = true;
+            _pinches[hand].PointerTook();
+        }
+
         private XRHandSubsystem _hands;
         private MaterialPropertyBlock _block;
 
@@ -103,9 +121,9 @@ namespace Teleop.XR
                 float pinch = float.PositiveInfinity;
                 bool tracked = active && _hands != null && space != null && TryRay(hand, h, space, out from, out dir, out pinch);
 
-                bool was = _pinched[h];
-                _pinched[h] = tracked && (was ? pinch < releaseMeters : pinch < pinchMeters);
-                bool rising = _pinched[h] && !was;
+                // A hand that was closed when the pointer woke up (it drove the robot until PAUSE) does nothing here until it was seen open.
+                _pinches[h].Point(active, tracked, pinch, pinchMeters, releaseMeters);
+                bool pinched = _pinches[h].Pinched, rising = _pinches[h].Rising;
 
                 Renderer cap = null;
                 DisplayMover display = null;
@@ -123,14 +141,14 @@ namespace Teleop.XR
                 // A slider being dragged keeps the pinch until it is let go, like a display.
                 if (_sliding[h] != null)
                 {
-                    if (tracked && _pinched[h] && _sliding[h].isActiveAndEnabled)
+                    if (tracked && pinched && _sliding[h].isActiveAndEnabled)
                     {
                         float at = _sliding[h].PointerDrag(ray);
                         _hovered[h] = null;
                         side.UpdatePointer(h, tracked, false, from, dir);
                         Show(h, true, from, dir, at, activeColor);
                         _aiming[h] = false;
-                        _holding[h] = true;
+                        Take(h);
                         continue;
                     }
 
@@ -140,14 +158,14 @@ namespace Teleop.XR
                 // A display being moved keeps the pinch until it is let go.
                 if (_moving[h] != null)
                 {
-                    if (tracked && _pinched[h])
+                    if (tracked && pinched)
                     {
                         _hovered[h] = _moving[h];
                         _moving[h].Drag(ray);
                         side.UpdatePointer(h, tracked, false, from, dir);
                         Show(h, true, from, dir, Vector3.Distance(from, _moving[h].GrabPoint(ray)), activeColor);
                         _aiming[h] = false;
-                        _holding[h] = true;
+                        Take(h);
                         continue;
                     }
 
@@ -170,7 +188,7 @@ namespace Teleop.XR
                     side.UpdatePointer(h, tracked, false, from, dir);
                     Show(h, true, from, dir, at >= 0f ? at : sliderAt, activeColor);
                     _aiming[h] = false;
-                    _holding[h] = true;
+                    Take(h);
                     continue;
                 }
 
@@ -181,26 +199,26 @@ namespace Teleop.XR
                     side.UpdatePointer(h, tracked, false, from, dir);
                     Show(h, true, from, dir, displayAt, activeColor);
                     _aiming[h] = false;
-                    _holding[h] = true;
+                    Take(h);
                     continue;
                 }
 
                 // A pinch that starts on a button clicks it, and is not also a drag for as long as it is held.
                 if (rising) _onCap[h] = cap != null && !objectFirst && !displayFirst && !sliderFirst && !near;
-                if (!_pinched[h]) _onCap[h] = false;
-                if (rising && _onCap[h])
+                if (!pinched) _onCap[h] = false;
+                if (rising && _onCap[h] && _pinches[h].MayClick)
                 {
                     FingertipPress.PointerClick(cap);
                     Debug.Log($"[pointer] {(h == 0 ? "left" : "right")} hand clicked {cap.transform.parent?.name ?? cap.name}");
                 }
 
                 bool wasDragging = side != null && side.PointerDragging;
-                if (side != null) side.UpdatePointer(h, tracked && !near, _pinched[h] && !_onCap[h] && !displayFirst && !sliderFirst, from, dir);
+                if (side != null) side.UpdatePointer(h, tracked && !near, pinched && !_onCap[h] && !displayFirst && !sliderFirst, from, dir);
                 _aiming[h] = tracked && !near && hitAt >= 0f;
-                if (rising) _holding[h] = _aiming[h];
-                if (!_pinched[h]) _holding[h] = false;
-                if (!wasDragging && side != null && side.PointerDragging) _holding[h] = true;
-                Show(h, tracked && !near, from, dir, hitAt, _pinched[h] || (dragging && side.PointerDragging) ? activeColor : hitAt >= 0f ? hoverColor : idleColor);
+                if (_pinches[h].Closing && _aiming[h]) Take(h); // one that does nothing here too: the clutch lets go of it
+                if (!pinched) _holding[h] = false;
+                if (!wasDragging && side != null && side.PointerDragging) Take(h);
+                Show(h, tracked && !near, from, dir, hitAt, pinched || (dragging && side.PointerDragging) ? activeColor : hitAt >= 0f ? hoverColor : idleColor);
             }
         }
 

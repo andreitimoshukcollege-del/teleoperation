@@ -53,8 +53,11 @@ namespace Teleop.Bridge
         /// <summary>What to say in place of SIMULATION (<see cref="BesideRobot.Text"/>); null: nothing.</summary>
         public string BesideText { get; set; }
 
-        /// <summary>Whether <see cref="BesideText"/> says that the simulation was lost: red, as SIMULATION STOPPED is.</summary>
+        /// <summary>Whether <see cref="BesideText"/> is red, as SIMULATION STOPPED is: the simulation was lost, or the real arm stands elsewhere.</summary>
         public bool BesideLost { get; set; }
+
+        /// <summary>The simulation is the copy beside the robot, and both are commanded.</summary>
+        public bool BesideTogether { get; set; }
 
         /// <summary>The copy isn't drawn beside the robot now: the scan's things stay as they were last drawn, and nothing is moved by hand.</summary>
         public bool ThingsStill { get; set; }

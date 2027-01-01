@@ -218,6 +218,9 @@ headset always parks and relaxes, and a new PAUSE does what motion-off did befor
   the servos.
 - **Off:** no commands, and a *relax* request, repeated until the status says parking or relaxed, or
   refused (the reason is shown). Setting Off again retries.
+  Since 2027-01-01 the reason stays, as `ROBOT NOT OFF`, until the robot reports parking or relaxed or a mode is set, and
+  `ROBOT OFF` is said only of a robot that reports relaxed (`ArmPowerWords`: `ROBOT OFF?` without an answer, `ARM HOLDING`
+  with nothing asked).
 - **At launch** the mode is Off with nothing requested (the arm may already be resting); only the
   heartbeat goes. `MotionEnabled` stays and maps to On (true) and Paused (false), so the motion button
   and `XrSceneCheck` work unchanged until the XR buttons are rewired. The decisions are
@@ -239,7 +242,8 @@ headset always parks and relaxes, and a new PAUSE does what motion-off did befor
   `--park-timeout-seconds` (20), or 2 s without any reading, it ends in **holding**, refused, where the
   arm is.
 - **Relaxed → holding:** on a hold, torque on through the relay, then holding. A relax while relaxed
-  is answered relaxed; a hold while parking stops the park.
+  is answered relaxed; a hold while parking stops the park. A hold that its sender sent before its last relax (by number and
+  by time) and that arrives within 2 s after it is late, not new, and does nothing; a relax always counts (2027-01-01).
 - **After a restart** RobotHost cannot know whether the arm is relaxed, so the first operator command
   it passes switches the torque on first.
 - **The relay** (wire v5, a kind byte and a torque message) publishes `std_msgs/Int32` 1 or 0 on

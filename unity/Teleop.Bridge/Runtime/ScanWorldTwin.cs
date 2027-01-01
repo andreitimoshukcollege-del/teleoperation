@@ -59,7 +59,7 @@ namespace Teleop.Bridge
         private int _swap;
         private string _refusal = "";
         private string _besideText;
-        private bool _besideLost, _still;
+        private bool _besideLost, _besideTogether, _still;
         private ScanRealPlaces _real; // made with the first outline
 
         /// <summary>Whether <see cref="LabelText"/> is what is to be said about the simulated copy beside the robot: longer words than the others.</summary>
@@ -79,7 +79,7 @@ namespace Teleop.Bridge
 
         /// <summary>What the app must show all the time, a refused move or RESET for a few seconds included; empty while the scan is no simulation.</summary>
         public string LabelText => SaysBeside ? _besideText :
-            Mode == ScanWorldMode.Running && _refusal.Length == 0 && _reach.Text.Length > 0 ? _reach.Text : ScanWorldPoses.LabelText(Mode, _refusal);
+            Mode == ScanWorldMode.Running && _refusal.Length == 0 && _reach.Text.Length > 0 ? _reach.Text : ScanWorldPoses.LabelText(Mode, _refusal, _besideTogether);
 
         /// <summary>The marks over the things in reach while any is shown, else null.</summary>
         public GameObject ReachMarks => _reach.Shown;
@@ -106,7 +106,7 @@ namespace Teleop.Bridge
 
         public Vector3 MaybeNewAt(int i) => _maybeNewAt[i];
 
-        public bool Stopped => Mode == ScanWorldMode.Stopped || (_besideLost && _besideText != null);
+        public bool Stopped => Mode == ScanWorldMode.Stopped || (_besideLost && SaysBeside);
 
         /// <summary>How old the last look at the real table is, or that the live scan stopped; empty without a live scan and while the scan is no simulation.</summary>
         public string LastLookText { get; private set; } = "";
@@ -146,7 +146,7 @@ namespace Teleop.Bridge
         public void Step(OperatorSideControls side)
         {
             FaintCount = MaybeNewCount = 0;
-            (_besideText, _besideLost) = side != null ? (side.BesideText, side.BesideLost) : (null, false);
+            (_besideText, _besideLost, _besideTogether) = side != null ? (side.BesideText, side.BesideLost, side.BesideTogether) : (null, false, false);
             if (side == null || _scan == null || _scan.Scan == null) return;
             IReadOnlyList<ReconBuiltPart> parts = _scan.BuiltParts;
             if (_scan.SwapCount != _swap)

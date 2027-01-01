@@ -101,9 +101,11 @@ namespace Teleop.RobotArm.World
         // |vector part| of a unit quaternion = sin(half the angle).
         private static readonly double MovedHalfSine = Math.Sin(MovedDegrees * Math.PI / 360.0);
 
-        /// <summary>What the app's label says: that the simulation has stopped before anything else, then why it refused something (<see cref="EditRefusalNotice"/>).</summary>
-        public static string LabelText(ScanWorldMode mode, string refusal) =>
-            mode == ScanWorldMode.Stopped ? "SIMULATION STOPPED" : mode != ScanWorldMode.Running ? "" : refusal.Length > 0 ? refusal : "SIMULATION";
+        /// <summary>What the app's label says: that the simulation has stopped before anything else, then why it refused something (<see cref="EditRefusalNotice"/>).
+        /// <paramref name="besideRobot"/>: the same commands move the real robot too.</summary>
+        public static string LabelText(ScanWorldMode mode, string refusal, bool besideRobot = false) =>
+            mode == ScanWorldMode.Stopped ? "SIMULATION STOPPED" : mode != ScanWorldMode.Running ? "" : refusal.Length > 0 ? refusal
+            : besideRobot ? "REAL ROBOT + SIMULATION" : "SIMULATION";
 
         /// <summary>The scan file's names of its table: inside the workspace box, and past it (docs/recon-scan-format.md). Never a thing.</summary>
         private const string Support = "support", SupportExtension = "support_extension";

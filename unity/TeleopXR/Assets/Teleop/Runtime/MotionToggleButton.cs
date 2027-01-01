@@ -18,11 +18,11 @@ namespace Teleop.XR
     /// </list>
     /// The scene starts off, so nothing reaches the robot until someone presses power. The virtual arm
     /// follows the controls either way. The labels show what RobotHost reports: parking, relaxed, a
-    /// refused park and why, or waiting for torque.
+    /// refused park and why, waiting for torque, or that its state is not known (ArmPowerWords).
     ///
-    /// <para>They read the fingertips from XR Hands (<see cref="FingertipPress"/>) rather than being XRI
-    /// interactables, so no ray or pinch can press them from a distance; a clutch pinch elsewhere in the
-    /// room cannot start the robot.</para>
+    /// <para>They read the fingertips from XR Hands (<see cref="FingertipPress"/>). While the robot is not on, a pinch with
+    /// the hand's ray on a button presses it from a distance too (<see cref="Fr3HandPointer"/>); that pinch never becomes the
+    /// clutch.</para>
     /// </summary>
     public sealed class MotionToggleButton : MonoBehaviour
     {
@@ -77,14 +77,14 @@ namespace Teleop.XR
 
         private void Show()
         {
-            JetRoverArmPower power = bridge.ArmPower;
             JetRoverMotionMode mode = bridge.MotionMode;
+            int saying = bridge.ArmSaying;
             int remaining = Mathf.RoundToInt(bridge.ArmPowerRemainingDeg);
             string reason = bridge.ArmPowerReasonText ?? "";
-            string offReason = bridge.MotionOffReason;
+            string offReason = bridge.MotionOffReason ?? "";
             int key = !bridge.HardwareMotionAllowed ? -2
-                : (((int)mode * 10 + (int)power) * 2 + (bridge.WaitingForHold ? 1 : 0)) * 1000 + Mathf.Clamp(remaining, 0, 999)
-                  + (reason.Length > 0 ? 1_000_000 + reason.Length : 0) + (offReason.Length > 0 ? 10_000_000 : 0);
+                : saying * 1000 + Mathf.Clamp(remaining, 0, 999)
+                  + (reason.Length > 0 ? 1_000_000 + reason.Length * 100_000 : 0) + (offReason.Length > 0 ? 100_000_000 : 0);
             if (key == _shown)
             {
                 return;
@@ -105,24 +105,10 @@ namespace Teleop.XR
                 text = paused ? "PAUSED\n<size=60%>holding · press to resume</size>"
                     : mode == JetRoverMotionMode.On ? "PAUSE\n<size=60%>hold in place</size>" : "PAUSE";
             }
-            else if (mode == JetRoverMotionMode.On)
-            {
-                color = onColor;
-                text = bridge.WaitingForHold ? "STARTING\n<size=60%>torque on…</size>" : "ROBOT ON\n<size=60%>press to park and relax</size>";
-            }
-            else if (mode == JetRoverMotionMode.Paused)
-            {
-                color = pausedColor;
-                text = "PAUSED\n<size=60%>press to start · torque held</size>";
-            }
             else
             {
-                color = offColor;
-                text = power == JetRoverArmPower.Parking ? $"PARKING\n<size=60%>{remaining}° to the rest pose</size>"
-                    : offReason.Length > 0 && power == JetRoverArmPower.Relaxed ? $"ROBOT OFF\n<size=60%>{offReason} · press to start</size>"
-                    : power == JetRoverArmPower.Relaxed ? "ROBOT OFF\n<size=60%>relaxed · press to start</size>"
-                    : reason.Length > 0 ? $"ROBOT OFF\n<size=60%>not parked: {reason}</size>"
-                    : "ROBOT OFF\n<size=60%>press to start</size>";
+                color = mode == JetRoverMotionMode.On ? onColor : mode == JetRoverMotionMode.Paused ? pausedColor : offColor;
+                text = $"{OperatorBridgeBase.ArmHead(saying)}\n<size=60%>{bridge.ArmLine(saying)}</size>";
             }
 
             _block ??= new MaterialPropertyBlock();

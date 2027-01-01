@@ -358,7 +358,7 @@ namespace Teleop.Bridge
             var host = new BesideHost
             {
                 Synced = IsSynced, SecondsSinceLastFrame = SecondsSinceLastFrame, MayCommand = MayCommand(now), BoardSilent = BoardSilent,
-                ArmPower = _power.RobotState(now), ArmPowerReasonText = ArmPowerReasonText,
+                ArmPower = _power.RobotState(now), ArmPowerReasonText = ArmPowerReasonText, RoundTripSeconds = RoundTripMilliseconds / 1000f,
             };
             if (TryGetMeasured(out JetRoverJointPose p))
             {
@@ -374,6 +374,9 @@ namespace Teleop.Bridge
         /// collision-free", "the park timed out ...", ...); "" when there is nothing to say.
         /// </summary>
         public string ArmPowerReasonText => ArmPowerCodec.Describe(_power.Reason);
+
+        /// <summary>What to say about the arm's power now.</summary>
+        public ArmPowerSaying ArmSaying => ArmPowerWords.Of(_power, _clock.NowTicks);
 
         /// <summary>The largest arm joint's distance from the rest pose, degrees, by the latest status; NaN when unknown.</summary>
         public float ArmPowerRemainingDeg => _power.RemainingDeg;

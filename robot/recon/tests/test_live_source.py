@@ -529,7 +529,7 @@ def test_the_same_answer_again_says_nothing_of_the_clocks(world):
     w.on["left"] = w.on["right"] = False
     time.sleep(1.5)
     w.on["left"] = w.on["right"] = True
-    w.until(lambda: w.live.dropped["not newer"] > 3 or w.live.error)
+    w.until(lambda: w.live.dropped["not newer"] + w.live.dropped["old"] > 3 or w.live.error)   # "old" once the message is source.OLD_S old
     f.repeat = None
     w.more()
     assert not w.live.error and abs(w.live.clock.best()[0] - before) < 5e6

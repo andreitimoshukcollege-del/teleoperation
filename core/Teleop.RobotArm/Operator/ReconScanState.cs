@@ -30,9 +30,22 @@ namespace Teleop.RobotArm.Operator
         /// <summary>Moves when a status differs from the one before.</summary>
         public int Revision { get; private set; }
 
-        /// <summary>A status within <paramref name="maxAgeSeconds"/> (3 s by default: it comes once a second).</summary>
-        public bool IsFresh(long now, long ticksPerSecond, double maxAgeSeconds = 3.0) =>
+        /// <summary>A status comes once a second.</summary>
+        public const double FreshSeconds = 3.0;
+
+        /// <summary>A status within <paramref name="maxAgeSeconds"/>.</summary>
+        public bool IsFresh(long now, long ticksPerSecond, double maxAgeSeconds = FreshSeconds) =>
             HasStatus && now - LastArrivalTicks <= (long)(maxAgeSeconds * ticksPerSecond);
+
+        /// <summary>After a status that said the arm sweeps, how much longer than a fresh one it is believed when no other comes.</summary>
+        public const double HoldAfterLostSeconds = 30;
+
+        /// <summary>
+        /// The robot sweeps its own arm, or did when it was last heard and may still: no command goes to it. Ends with the first status
+        /// without the sweep, or <see cref="HoldAfterLostSeconds"/> after the last one stopped being fresh.
+        /// </summary>
+        public bool ArmMaySweep(long now, long ticksPerSecond) =>
+            (_status.Flags & ReconFlags.ArmMoves) != 0 && IsFresh(now, ticksPerSecond, FreshSeconds + HoldAfterLostSeconds);
 
         /// <summary>Takes a 0x8F datagram; false (and nothing changes) when it does not decode.</summary>
         public bool Apply(ReadOnlySpan<byte> datagram, long arrival)

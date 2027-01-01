@@ -138,6 +138,7 @@ namespace Teleop.Eval.Beside
             ArmPowerReasonText = ArmPowerCodec.Describe(_power.Reason),
             ArmMeasured = HasArm && Array.TrueForAll(_sensed, x => x),
             BaseYaw = _arm[0], Proximal = _arm[1], Distal = _arm[2], WristPitch = _arm[3], WristRoll = _arm[4],
+            RoundTripSeconds = _sync.Diagnostics.LastRttTicks / (float)_tps,
         };
 
         /// <summary>The app fetches the scan and draws it once its host's world runs; without a screen, a running world counts as drawn.</summary>

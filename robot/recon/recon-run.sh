@@ -6,6 +6,8 @@
 #   recon-run.sh rescan  [key=value ...]   just recon-rescan: a Femto still only (no arm motion), built with the
 #                                          session's calibration, delivered
 #   recon-run.sh deliver FILE              just recon-deliver: to the robot's ~/recon/ (and the Galaxy XR on USB)
+#   recon-run.sh second  [key=value ...]   just recon-second: the optional second pass over the last scan (the things it
+#                                          doubts, built again by a shape network), delivered when it replaced something
 #
 # Every stage writes the robot's pipeline.json first (python -m teleop_recon robot-link status), so the headset shows
 # it. One run at a time: flock on $RECON_SESSION_DIR/.run.lock; a second run exits 75 and writes nothing.
@@ -51,6 +53,12 @@
 #                                    through femto-record (dabai=depth) even when femtod answers, and the two Femtos'
 #                                    video stands still meanwhile. Little or no such depth: a note, never a failed scan.
 #                                    Default false, for a session RECON_ARM_DEPTH. Not run at the robot yet
+#   keep_state=true|false            scan, rescan: true also keeps what the build knew (out/scan.state in the run's folder on
+#                                    the GPU machine), so that a second pass needs no build of its own. Default false, for a
+#                                    session RECON_KEEP_STATE
+#   run=<name or path>               second: this run on the GPU machine instead of the last one with a finished scan
+#   net=<folder or command>          second: the shape network on the GPU machine (robot/recon/shape_net/README.md), ~ being
+#                                    the home there. For a session RECON_SHAPE_NET. Without one the verb exits 2
 #
 # Environment: RECON_ROBOT_HOST (user@host or local:DIR; default jetson@ the robot, looked up), RECON_ROBOT_DIR
 # (~/recon), RECON_SESSION_DIR (~/recon-session), GPU_HOST, RECON_GPU_ENV (a file to source on the GPU machine for the
@@ -66,13 +74,16 @@
 # machine's copy, "ir aligned sdk-log"; empty: everything), RECON_KEEP_RUNS (20 run folders kept here, at least 1),
 # RECON_FEMTOD_SLACK_S (60: how long a femtod record may run past its seconds before it counts as hung),
 # RECON_ROBOT_SCENARIOS (the takes on the robot, /home/jetson/recordings/scenarios; for a test host), RECON_ARM_DEPTH
-# (false: arm_depth's default), FEMTO_USBFS_MB (with arm_depth: the robot's USB memory during the sweep, default 128).
+# (false: arm_depth's default), FEMTO_USBFS_MB (with arm_depth: the robot's USB memory during the sweep, default 128),
+# RECON_KEEP_STATE (false: keep_state's default), RECON_SHAPE_NET (net's default).
 #
 # Exit: 0 delivered (or built, deliver=false), 1 failed (pipeline.json says why), 2 usage, 75 another run holds the lock.
+# second: 0 also when nothing was replaced, 2 also when the run can't have a second pass, 75 also when the graphics card
+# stayed busy. After anything but 0 the first scan stays the delivered one.
 set -uo pipefail
 
 kind=${1:-}; shift || true
-case "$kind" in scan|rescan|deliver) ;; *) sed -n '2,12p' "$0" >&2; exit 2 ;; esac
+case "$kind" in scan|rescan|deliver|second) ;; *) sed -n '2,14p' "$0" >&2; exit 2 ;; esac
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO"
@@ -89,7 +100,7 @@ GPU_SKIP=${RECON_GPU_SKIP-ir aligned sdk-log}
 
 # ---- arguments ----
 FROM="" AUTO="" WHY="" CALIB_ARG="" SPEED=0.4 SECONDS_=300 OBJ_CM=15 MOUNT="" STILL_S="" SWEEP_S=110
-DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" PARK=true ARM_DEPTH=""
+DEPTH_MODE=wfov_binned ENVIRONMENT=${RECON_ENVIRONMENT:-lab} DELIVER=true FILE="" PARK=true ARM_DEPTH="" KEEP_STATE="" WANT="" NET=${RECON_SHAPE_NET:-}
 # The re-scan still's defaults (~/work/rescan-swarm/defaults.md, 2026-12-17: only N >= 70 passes the accuracy gate at
 # 5 fps, stride buys nothing, pre-request frames stay off until the robot's rate study): settable per run, or for a
 # session through the environment (just recon-serve passes it on to every re-scan).
@@ -109,6 +120,12 @@ for a in "$@"; do
         arm_depth=*) ARM_DEPTH=${a#arm_depth=}
             [ "$kind" = scan ] || { echo "error: arm_depth is the full scan's (just recon-scan): a $kind never moves the arm" >&2; exit 2; }
             case "$ARM_DEPTH" in true|false) ;; *) echo "error: arm_depth is true or false" >&2; exit 2 ;; esac ;;
+        keep_state=*) KEEP_STATE=${a#keep_state=}
+            case "$kind" in scan|rescan) ;; *) echo "error: keep_state is for a build (just recon-scan, just recon-rescan)" >&2; exit 2 ;; esac
+            case "$KEEP_STATE" in true|false) ;; *) echo "error: keep_state is true or false" >&2; exit 2 ;; esac ;;
+        run=*|net=*)
+            [ "$kind" = second ] || { echo "error: ${a%%=*} is the second pass's (just recon-second)" >&2; exit 2; }
+            case "$a" in run=*) WANT=${a#run=} ;; *) NET=${a#net=} ;; esac ;;
         *=*) echo "error: unknown argument '$a'" >&2; exit 2 ;;
         *) if [ "$kind" = deliver ] && [ -z "$FILE" ]; then FILE=$a; else echo "error: arguments are key=value, got '$a'" >&2; exit 2; fi ;;
     esac
@@ -124,6 +141,8 @@ case "$PARK" in true|false) ;; *) echo "error: park is true or false" >&2; exit 
 case "${RECON_ARM_DEPTH:-false}" in true|false) ;; *) echo "error: RECON_ARM_DEPTH is true or false" >&2; exit 2 ;; esac
 [ "$ARM_DEPTH" = true ] && [ -n "$FROM" ] && echo "arm_depth=true changes nothing with from=: the recordings are already made"
 ARM_DEPTH=${ARM_DEPTH:-${RECON_ARM_DEPTH:-false}}
+case "${RECON_KEEP_STATE:-false}" in true|false) ;; *) echo "error: RECON_KEEP_STATE is true or false" >&2; exit 2 ;; esac
+KEEP_STATE=${KEEP_STATE:-${RECON_KEEP_STATE:-false}}
 for v in "$SPEED" "$SECONDS_" "$OBJ_CM" "$STILL_S" "$SWEEP_S" "$PRE_MAX_S" "$DEPTH_FPS"; do case "$v" in ""|*[!0-9.]*) echo "error: speed, seconds, object_height_cm, still_s, sweep_s, pre_max_s and depth_fps are numbers" >&2; exit 2 ;; esac; done
 case "$DEPTH_FPS" in 0|0.|0.0*|.*) echo "error: depth_fps is a rate above 0 (5, 15, 30)" >&2; exit 2 ;; esac
 for v in "$FRAMES" "$STRIDE"; do case "$v" in ""|*[!0-9]*|0*) echo "error: frames and stride are whole numbers from 1" >&2; exit 2 ;; esac; done
@@ -133,6 +152,11 @@ case "$FEMTOD" in auto|false) ;; *) echo "error: RECON_FEMTOD is auto or false" 
 case "$WARM_MODE" in auto) ;; off|false) WARM_MODE=off ;; *) echo "error: RECON_WARM is auto or off" >&2; exit 2 ;; esac
 case "$FEMTOCTL$FEMTOD_RUN_DIR" in *[!A-Za-z0-9._/~-]*) echo "error: RECON_FEMTOCTL and RECON_FEMTOD_RUN_DIR are plain paths" >&2; exit 2 ;; esac
 [ "$kind" = deliver ] && [ -z "$FILE" ] && { echo "error: recon-deliver takes a scan file" >&2; exit 2; }
+if [ "$kind" = second ]; then
+    [ -n "$NET" ] || { echo "error: the second pass needs the shape network: net=<its folder on the GPU machine>, or RECON_SHAPE_NET. How to install it: robot/recon/shape_net/README.md" >&2; exit 2; }
+    case "$NET" in "$HOME"/*) NET="~/${NET#"$HOME"/}" ;; esac   # an unquoted ~ became this PC's home: the network is under the GPU account's
+    case "$WANT" in *[!A-Za-z0-9._/~-]*) echo "error: run is a run's name or its path on the GPU machine" >&2; exit 2 ;; esac
+fi
 # The scan plan's camera mount: the wrist camera's measured colour pose in the robot calibration (x,y,z m in the wrist
 # link, its axis's pitch below the link in degrees), unless camera_mount= gives one. scan-preview's own default is the
 # twin's mount (20.6 deg down), about 20 deg off the real camera since it went back parallel to the gripper (2026-12-20).
@@ -168,6 +192,12 @@ kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c";
 wait_for() { # pid seconds: waits up to that long for a child to end (and reaps it); 1 when it is still running
     local i=0; while kill -0 "$1" 2>/dev/null; do [ $i -ge $(( $2 * 10 )) ] && return 1; sleep 0.1; i=$(( i + 1 )); done
     wait "$1" 2>/dev/null; return 0; }
+warm_stop() { # closing fd 8 ends the run's own warm server
+    [ -n "$WARM_PID" ] || return 0
+    exec 8>&-
+    wait_for "$WARM_PID" 15 || { echo "warning: the warm server's ssh did not end within 15 s: stopped" >&2; kill_tree "$WARM_PID"; wait_for "$WARM_PID" 5; }
+    WARM_PID=""; WARM_ON=0
+}
 cleanup() {
     trap '' INT PIPE # every step below is bounded; a second Ctrl+C would leave the robot's record and the lock behind
     kill -0 "$TEE_PID" 2>/dev/null || exec >> "$LRUN/run.log" 2>&1 # tee gone (killed): the log alone
@@ -177,16 +207,24 @@ cleanup() {
     [ -n "$FPID" ] && kill -0 "$FPID" 2>/dev/null && { echo "  stopping femto-record (the robot restores its camera senders)"; kill_tree "$FPID"; }
     [ -n "$FTAIL" ] && kill "$FTAIL" 2>/dev/null
     [ -n "$OBS_PID" ] && kill_tree "$OBS_PID"
-    if [ -n "$WARM_PID" ]; then
-        exec 8>&-
-        wait_for "$WARM_PID" 15 || { echo "warning: the warm server's ssh did not end within 15 s: stopped" >&2; kill_tree "$WARM_PID"; wait_for "$WARM_PID" 5; }
-    fi
+    warm_stop
     if [ -n "$CM" ]; then
         for h in gpu robot; do [ -S "$CM/$h" ] && ssh -o ControlPath="$CM/$h" -O exit x >/dev/null 2>&1; done
-        rm -f "$CM"/*.starting; rmdir "$CM" 2>/dev/null
+        rm -f "$CM"/*.starting "$CM/hold"; rmdir "$CM" 2>/dev/null
     fi
+    arm_left
     flock -u 9
     exec 1>&- 2>&-; wait_for "$TEE_PID" 10 # not `wait`: after a Ctrl+C bash has forgotten this child and would not wait
+}
+# The last line when the arm moved and is neither at home nor parked limp, by what arm-power and joint-drive printed. Ctrl+C
+# ends this script, but RobotHost goes on with a park and the Windows dotnet may go on with a sweep.
+CTRL_C=0
+arm_left() {
+    awk '/^  parking: / || /the arm moves in [0-9]/ { before = out; moved = out = 1 } /^  holding: / { out = moved }
+         /before anything moved/ { out = moved = before } /^  relaxed: / || /done: the arm is back at home/ { out = 0 }
+         END { exit !out }' "$LRUN/run.log" 2> /dev/null || return 0
+    if [ "$CTRL_C" = 1 ]; then echo "THE ARM IS NOT AT HOME and may still be moving (Ctrl+C does not stop a park, nor always a sweep): watch it. Where it stops it holds itself, torque on; just robot-off parks it (it moves)."
+    else echo "THE ARM IS NOT AT HOME: it stands where it stopped, with its torque on. just robot-off parks it (it moves)."; fi
 }
 femtod_cleanup() { :; } # defined below, once the robot's helpers are
 trap cleanup EXIT
@@ -311,7 +349,7 @@ fail() { # reason text
     st failed "$1" "$2" 0
     report; exit 1
 }
-trap 'fail Cancelled "cancelled at the PC"' INT TERM
+trap 'CTRL_C=1; fail Cancelled "cancelled at the PC"' INT TERM
 
 # ---- the GPU machine ----
 gpu() { cm_wait gpu; ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ControlMaster=no -o ControlPath="$CM/gpu" "$GPU" "$@"; }
@@ -321,11 +359,42 @@ ABS_SH='abs() { case $1 in /*) printf %s "$1" ;; "~"|"~/"*) printf %s "$HOME${1#
 RUN_SPEC=$GPU_RUNS/$STAMP-$kind
 RUN=""; GHOME=""; PASS=""; G_CAL=""
 GENV=${RECON_GPU_ENV:-}; GENV=${GENV#\~/}
+# The card's free memory over there, by the build's environment ($GENV). free_mib prints MiB: nvidia-smi's figure, else CUDA's
+# (2027-01-01: after an update of the driver nvidia-smi fails until the machine restarts, and CUDA still works); nothing when
+# neither answers. A card too full for CUDA to start has 0. Python is only started when nvidia-smi gives no number (seconds).
+# card_wait waits up to $WAIT_S for $NEED MiB: 8 when the card stays busy, 7 when it can't be asked, 9 when CUDA can't for want
+# of the build's environment.
+CARD_SH="GENV=$(q "$GENV")"'
+free_mib() {
+    local f; f=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2> /dev/null | grep -m 1 -xE "[0-9]+")
+    [ -z "$f" ] || { echo "$f"; return; }
+    ( cd && source "${GENV:-envs/teleop-recon/bin/activate}" > /dev/null && timeout 60 python -W ignore -c "
+import sys
+try:
+    import torch
+    print(torch.cuda.mem_get_info()[0] >> 20)
+except Exception as e:
+    if \"out of memory\" not in str(e):
+        sys.exit(\"  CUDA: \" + (str(e).strip() or repr(e)).splitlines()[0])
+    print(0)" ); }
+card_env() { (cd && [ -f "${GENV:-envs/teleop-recon/bin/activate}" ]); }
+card_wait() {
+    local free t0=$SECONDS said=""
+    while :; do free=$(free_mib)
+        [ -n "$free" ] || card_env || return 9
+        [ -n "$free" ] || { echo "error: neither nvidia-smi nor CUDA says how much of the GPU is free" >&2; return 7; }
+        [ "$free" -lt "$NEED" ] || { echo "  GPU: $free MiB free" >&2; return 0; }
+        [ $(( SECONDS - t0 )) -lt "$WAIT_S" ] || { echo "error: the GPU stays busy ($free MiB free, $NEED needed)" >&2; return 8; }
+        [ -n "$said" ] || echo "  GPU: $free MiB free, waiting for $NEED (shared machine)" >&2
+        said=1; sleep 2; done; }
+'
+CARD_ABS_SH=$CARD_SH$ABS_SH
+CARD_MUTE="the GPU machine's card can't be asked for its free memory"
 gpu_abs() { case "$1" in /*) echo "$1" ;; *) echo "$GHOME/${1#\~/}" ;; esac; }
 # The preparation, in the background from the start: the run folder (rec/ takes/ out/ code/), the build's code (as on
 # disk here: robot/recon, the URDF, the profile it masks the arm with), the files staged in $LRUN/gpu-stage/out (the
 # calibration), old runs pruned. It prints home=, run=, free_gb=, gpu_free_mib= and, for a calibration, calib= and calib_pass=.
-PREP_SH=$ABS_SH'
+PREP_SH=$CARD_ABS_SH'
 set -e
 R=$(abs "$R"); mkdir -p "$R/rec" "$R/takes" "$R/out" "$R/code"
 tar -C "$R" -xzf -
@@ -334,10 +403,11 @@ D=$(dirname "$R") CUR=$(basename "$R") KINDS="(scan|rescan)" bash -c "$PRUNE_SH"
 cd "$(dirname "$R")"
 echo "home=$HOME"; echo "run=$R"
 echo "free_gb=$(df -BG --output=avail . | tail -1 | tr -dc 0-9)"
-echo "gpu_free_mib=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)"
+echo "gpu_free_mib=$(free_mib 2> /dev/null)"
 case $C in "") exit 0 ;; out/*) C=$R/$C ;; *) C=$(abs "$C") ;; esac
 echo "calib=$C"
 echo "calib_pass=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get(\"pass\"))" "$C" 2>/dev/null || echo unreadable)"'
+PREP_ALSO=()   # more of the repo for the GPU machine
 gpu_prep_bg() { # calib spec: a GPU path, out/calib.json when staged here, or empty
     local cal=$1 stage_args=()
     [ -d "$LRUN/gpu-stage/out" ] && stage_args=(-C "$LRUN/gpu-stage" out)
@@ -345,7 +415,7 @@ gpu_prep_bg() { # calib spec: a GPU path, out/calib.json when staged here, or em
       # tar exit 1 is "a file changed as we read it": the status writer's Python making __pycache__ (excluded) here
       tar -C "$REPO" --exclude=__pycache__ --exclude=.venv --exclude=.pytest_cache --warning=no-file-changed \
           --transform 's,^\(robot\|core\)/,code/\1/,' \
-          -czf - robot/recon/teleop_recon robot/jetrover/urdf core/RobotProfiles/jetrover.json "${stage_args[@]}" \
+          -czf - robot/recon/teleop_recon robot/jetrover/urdf core/RobotProfiles/jetrover.json "${PREP_ALSO[@]}" "${stage_args[@]}" \
         | gpu "R=$(q "$RUN_SPEC") C=$(q "$cal") KEEP=$(q "${RECON_GPU_KEEP:-6}") PRUNE_SH=$(q "$PRUNE_SH") bash -c $(q "$PREP_SH")" > "$LRUN/gpu-prep.out"
       ps=("${PIPESTATUS[@]}"); rc=${ps[1]}; [ "${ps[0]}" -le 1 ] || rc=1
       mark gpu-prep end; exit $rc ) 9>&- &
@@ -397,10 +467,10 @@ warm_start() {
     echo "  the build's warm server: the session's, or the run's own (log $LRUN/warm.log)"
 }
 # The build and the fetch of its scan in one ssh: with a warm server (WARM=1) it waits for $R/warm.state and sends the
-# build there (the server waits for GPU memory itself: exit 75); without one it waits for GPU memory (exit 8 when it
-# stays busy) and builds cold. The build's log goes to stderr (the run log), then the GPU-side build time, then the scan
-# on stdout. Exit 9: no build environment.
-BUILD_SH='set -o pipefail
+# build there (the server waits for GPU memory itself: exit 75); without one it waits for GPU memory (card_wait:
+# exit 8 when it stays busy, 7 when it can't be asked) and builds cold. The build's log goes to stderr (the run log), then
+# the GPU-side build time, then the scan on stdout. Exit 9: no build environment.
+BUILD_SH=$CARD_SH'set -o pipefail
 if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate;
 else echo "error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)" >&2; exit 9; fi
 state=none
@@ -408,12 +478,7 @@ if [ "$WARM" = 1 ]; then i=0
     until [ -s "$R/warm.state" ] || [ $i -ge 300 ]; do sleep 0.1; i=$(( i + 1 )); done
     state=$(cat "$R/warm.state" 2> /dev/null); fi
 case $state in run) export RECON_WARM_SOCK=$R/warm.sock ;; session) export RECON_WARM_SOCK=$SS ;; *) state=none ;; esac
-if [ "$state" = none ]; then waited=0
-    while :; do free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -dc 0-9)
-        if [ -n "$free" ] && [ "$free" -ge "$NEED" ]; then echo "  GPU: $free MiB free" >&2; break; fi
-        [ "$waited" -ge "$WAIT_S" ] && { echo "error: the GPU stays busy (${free:-?} MiB free, $NEED needed)" >&2; exit 8; }
-        [ "$waited" = 0 ] && echo "  GPU: ${free:-?} MiB free, waiting for $NEED (shared machine)" >&2
-        sleep 2; waited=$(( waited + 2 )); done; fi
+[ "$state" != none ] || card_wait || exit $?
 [ -z "$WA" ] || printf "%s\n" "$WA" > "$R/rescan.args"
 cd "$R/code/robot/recon" || exit 1
 t0=$(date +%s%N)
@@ -437,7 +502,8 @@ gpu_build() { # build args... -> $LRUN/scan.tscan (the args name --out "$RUN/out
     mv -f "$LRUN/scan.tscan.part" "$LRUN/scan.tscan"
 }
 build_failed() { # rc
-    case $1 in 8|75) fail BuildFailed "the GPU machine is busy (no free memory)" ;; 9) fail BuildFailed "no build environment on the GPU machine" ;;
+    case $1 in 8|75) fail BuildFailed "the GPU machine is busy (no free memory)" ;; 7) fail BuildFailed "$CARD_MUTE" ;;
+        9) fail BuildFailed "no build environment on the GPU machine" ;;
         *) fail BuildFailed "the scan build failed (see the run log)" ;; esac
 }
 # A recording for the GPU machine: gpu:<path> as is; a local folder copied (tar over ssh: scp is refused there).
@@ -464,15 +530,8 @@ gpu_py() { # python -m teleop_recon <args...> in the run's code, under the build
         else echo 'error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)' >&2; exit 9; fi
         cd $(q "$RUN")/code/robot/recon && PYTHONUNBUFFERED=1 PYTHONPATH=\$PWD python -m teleop_recon$(qa "$@")"
 }
-gpu_wait_memory() { # the GPU is shared: wait until it has room
-    local need=${RECON_GPU_MIN_FREE_MIB:-10000} waited=0 free
-    while :; do
-        free=$(gpu "nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1" | tr -dc 0-9)
-        [ -n "$free" ] && [ "$free" -ge "$need" ] && { echo "  GPU: $free MiB free"; return 0; }
-        [ "$waited" -ge "${RECON_GPU_WAIT_S:-300}" ] && return 1
-        [ "$waited" = 0 ] && echo "  GPU: ${free:-?} MiB free, waiting for $need (shared machine)"
-        sleep 10; waited=$(( waited + 10 ))
-    done
+gpu_wait_memory() { # the GPU is shared: wait until it has room (card_wait's exit codes)
+    gpu "NEED=$(( ${RECON_GPU_MIN_FREE_MIB:-10000} )) WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$CARD_SH"card_wait)"
 }
 # The recordings' streams the build never reads ($RECON_GPU_SKIP, default IR, the SDK's aligned previews and its log:
 # 20 % of a still's bytes) stay off the GPU machine's copy; the PC's copy keeps everything. A tar filter on a stream:
@@ -771,6 +830,129 @@ if [ "$kind" = deliver ]; then
     report; exit 0
 fi
 
+# ======================================================================== second
+# The second pass over a finished run on the GPU machine (docs/recon-scan-delivery.md section 8). It works in a folder of its own inside
+# that run's (second/: this checkout's code, and the bodies until a pass has ended well), so it never counts as a run there.
+# LOOK_SH: which run, and whether its build's state is there. Exit 2: nothing to do a second pass on, or with.
+LOOK_SH=$ABS_SH'
+if [ -n "$WANT" ]; then case $WANT in */*) R=$(abs "$WANT") ;; *) R=$(abs "$RUNS")/$WANT ;; esac
+    [ -f "$R/out/scan.tscan" ] || { echo "error: no finished scan in $R on the GPU machine" >&2; exit 2; }
+else R=$(for f in "$(abs "$RUNS")"/20*Z-{scan,rescan}/out/scan.tscan; do [ ! -f "$f" ] || echo "$f"; done | sort | tail -n 1); R=${R%/out/scan.tscan}
+    [ -n "$R" ] || { echo "error: no finished scan in $RUNS on the GPU machine: run just recon-scan first" >&2; exit 2; }; fi
+case $NET in *" "*) ;; *) n=$(abs "$NET")
+    [ -x "$n/env/bin/python" ] || { [ ! -d "$n" ] && command -v "$NET" > /dev/null; } \
+        || { echo "error: there is no shape network at $NET on the GPU machine: robot/recon/shape_net/README.md says how to install it" >&2; exit 2; } ;; esac
+rm -rf "$R/second/code"
+if [ -f "$R/out/scan.state" ]; then s=yes; else s=no; rm -rf "$R/second"; fi
+echo "$s $R"'
+# The arguments of that run's build, from its scan's own manifest, each ended by a NUL. Exit 2: building again would not help.
+# 3: the pass would decline this scan (gate.py), so it isn't built again for it.
+AGAIN_SH='if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate; else exit 9; fi
+cd "$R/second/code/robot/recon" && python -c "
+import os, sys
+from teleop_recon import scan_file
+from teleop_recon.second import gate
+run = sys.argv[1]
+s = scan_file.load(run + \"/out/scan.tscan\")
+m = s.manifest
+why = gate.declined(m)
+if why:
+    sys.exit(print(\"  \" + why, file=sys.stderr) or 3)
+kept = (m.get(\"scores\") or {}).get(\"kept\") or {}
+n = sum(len(kept.get(k) or ()) for k in (\"there\", \"moved\", \"unseen\"))
+if n:
+    sys.exit(print(f\"error: this re-scan took {n} things over from the scan before it, and nothing is known of their pictures: a second pass needs a full scan (just recon-scan)\", file=sys.stderr) or 2)
+c, recs = m[\"calibration\"], m[\"recordings\"]
+gone = [p for p in [*recs, c[\"path\"]] if not os.path.exists(p)]
+if gone:
+    sys.exit(print(\"error: this run has no state, and it cannot be built again: gone from the GPU machine: \" + \", \".join(gone), file=sys.stderr) or 2)
+a = [x for r in recs for x in (\"--recording\", r)] + [\"--calib\", c[\"path\"]]
+a += [\"--takes-root\", run + \"/takes\"] if len(recs) > 1 else []
+a += [\"--environment\", s.environment, \"--pair-dir\", os.path.dirname(run) + \"/pairs\"]
+a += [\"--allow-failed-calib\"] if c[\"allowed_failed\"] else []
+# only what this script said: the build adds its own notes again
+mine = (\"calibrate exit \", \"the session calibration did not pass\", \"the Femtos\x27 agreement was not shown\")
+a += [x for t in c[\"build_notes\"] if t.startswith(mine) for x in (\"--calib-note\", t)]
+sys.stdout.write(\"\".join(x + \"\\0\" for x in a))
+" "$R"'
+# The pass. It ends when this side does: its stdin is held open from here (a dropped ssh alone would leave it on the card for minutes,
+# and then change the scan with nobody there). stdout: a tar of the summary and, after a good pass, the scans.
+SECOND_SH='exec 3<&0
+if [ -n "$GENV" ]; then source "$GENV" || exit 9; elif [ -f ~/envs/teleop-recon/bin/activate ]; then source ~/envs/teleop-recon/bin/activate; else exit 9; fi
+cd "$R/second/code/robot/recon" || exit 1
+rm -f "$R/out/second.json"
+PYTHONUNBUFFERED=1 PYTHONPATH=$PWD python -m teleop_recon second --scan "$R/out/scan.tscan" --state "$R/out/scan.state" --net "$NET" \
+    --work "$R/second/work" --wait "$WAIT_S" --json "$R/out/second.json" < /dev/null >&2 3<&- & p=$!
+{ read -r _ <&3; kill $p; } > /dev/null 2>&1 & w=$!
+wait $p; rc=$?; kill $w 2> /dev/null
+set --; [ ! -f "$R/out/second.json" ] || set -- second.json
+if [ $rc = 0 ]; then rm -rf "$R/second/work"; for f in scan.tscan scan.first.tscan; do [ ! -f "$R/out/$f" ] || set -- "$@" $f; done; fi
+[ $# = 0 ] || tar -C "$R/out" -cf - "$@" || { [ $rc != 0 ] || rc=1; }
+exit $rc'
+stays() { # exit code, text: it ended without a new scan, the first one stays the offered one
+    echo "recon second: $2"; st idle None "$2" 0; report; exit "$1"; }
+DECLINED="no second pass: the arm camera's place isn't known for sure"     # gate.py's reason in the headset's 62 characters
+if [ "$kind" = second ]; then
+    stage look
+    look=$(gpu "RUNS=$(q "$GPU_RUNS") WANT=$(q "$WANT") NET=$(q "$NET") bash -c $(q "$LOOK_SH")"); rc=$?
+    case $rc in 0) ;; 2) exit 2 ;; *) fail CopyFailed "the GPU machine is not reachable" ;; esac
+    G_RUN=${look#* }
+    echo "  the scan: $G_RUN/out/scan.tscan"
+    RUN_SPEC=$G_RUN/second PREP_ALSO=(robot/recon/shape_net)
+    gpu_prep_bg ""
+    if [ "${look%% *}" = no ]; then
+        stage build
+        wait_prep || fail CopyFailed "the GPU machine is not reachable"
+        gpu "R=$(q "$G_RUN") GENV=$(q "$GENV") bash -c $(q "$AGAIN_SH")" > "$LRUN/build.args"; rc=$?
+        case $rc in 0) ;; 2) exit 2 ;; 3) stays 0 "$DECLINED" ;; 9) fail BuildFailed "no build environment on the GPU machine" ;;
+            *) fail Other "the scan's own record could not be read (see the run log)" ;; esac
+        mapfile -d '' -t again < "$LRUN/build.args"
+        echo "  this run kept no state (keep_state=true keeps it): its scan is built once more from the same recordings"
+        st building None "second pass: building the scan once more" 300
+        warm_start
+        gpu_build "${again[@]}" --out "$RUN/out/scan.tscan" --keep-state "$RUN/out/scan.state"; rc=$?
+        warm_stop   # the network needs most of the card
+        case $rc in 0) ;; 8|75) stays 75 "the graphics card is busy: the scan stays as it is" ;; *) build_failed $rc ;; esac
+        rm -f "$LRUN/scan.tscan"
+        gpu "cd $(q "$RUN/out") && [ -f scan.state ] && mv -f scan.tscan scan.state $(q "$G_RUN/out/")"; rc=$?
+        case $rc in 0) ;; 1) stays 2 "the build kept no state: a full scan is needed" ;; *) fail CopyFailed "the GPU machine is not reachable" ;; esac
+    fi
+    stage second
+    st building None "second pass over the scan: it can be used meanwhile" 240
+    wait_prep || fail CopyFailed "the GPU machine is not reachable"
+    mkfifo "$CM/hold" && exec 7<> "$CM/hold" || fail Other "no pipe in $CM"
+    gpu "R=$(q "$G_RUN") NET=$(q "$NET") GENV=$(q "$GENV") WAIT_S=$(( ${RECON_GPU_WAIT_S:-300} )) bash -c $(q "$SECOND_SH")" <&7 > "$LRUN/second.tar"; rc=$?
+    exec 7>&-
+    [ ! -s "$LRUN/second.tar" ] || tar -C "$LRUN" -xf "$LRUN/second.tar" || fail CopyFailed "the second pass ended, but its result did not arrive: it is in $G_RUN/out on the GPU machine"
+    rm -f "$LRUN/second.tar"
+    case $rc in 0) ;; 75) stays 75 "the graphics card is busy: the scan stays as it is" ;;
+        2) stays 2 "no second pass on this scan: it stays as it is" ;;
+        9) fail BuildFailed "no build environment on the GPU machine" ;; *) fail BuildFailed "the second pass failed: the scan stays as it is" ;; esac
+    n=$(python3 -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+if s.get("declined"):
+    print("  " + s["declined"], file=sys.stderr)
+    sys.exit(print("declined"))
+print("  doubted: " + (", ".join("%s (%.2f)" % (d["name"], d["score"]) for d in s["doubted"]) or "nothing"), file=sys.stderr)
+for r in s["replaced"]:
+    print("  replaced: %s, gain %.3f (%.3f -> %.3f)" % (r["name"], r["gain"], r["before"], r["after"]), file=sys.stderr)
+print(len(s["replaced"]))' "$LRUN/second.json") || fail Other "the second pass left no readable summary"
+    [ "$n" != declined ] || { rm -f "$LRUN/scan.tscan"; stays 0 "$DECLINED"; }
+    [ "$n" != 0 ] || { rm -f "$LRUN/scan.tscan"; stays 0 "second pass: nothing replaced, the scan stays as it is"; }
+    for f in scan.tscan scan.first.tscan; do
+        [ "$(head -c 4 "$LRUN/$f" 2>/dev/null)" = TSCN ] || fail CopyFailed "the second pass ended, but its result did not arrive: it is in $G_RUN/out on the GPU machine"
+    done
+    echo "  the new scan: $LRUN/scan.tscan"
+    echo "  the first scan: $LRUN/scan.first.tscan (to go back to it: just recon-deliver $LRUN/scan.first.tscan)"
+    if [ "$DELIVER" = true ]; then
+        stage deliver
+        st delivering None "sending the scan to the robot" 10
+        deliver_scan "$LRUN/scan.tscan" || fail DeliverFailed "delivery to the robot failed: once more with just recon-deliver $LRUN/scan.tscan"
+        now_cs; st delivered None "second pass done ($(( (NOW - T0C) / 100 )) s)" 0
+    fi
+    report; exit 0
+fi
+
 # ======================================================================== rescan
 if [ "$kind" = rescan ]; then
     CAL=${CALIB_ARG:-$SESSION/calib.json}
@@ -843,6 +1025,7 @@ if [ "$kind" = rescan ]; then
     if [ "$PASS" != True ]; then WARN=1; BX=(--allow-failed-calib --calib-note "the session calibration did not pass its checks"); echo "  the session calibration did not pass: built with --allow-failed-calib (Warning)"; fi
     stage build
     st building None "building the scan" 40
+    [ "$KEEP_STATE" = false ] || BX+=(--keep-state "$RUN/out/scan.state")
     WARMUP_ARGS=$(printf '%s\n' --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT")
     gpu_build --recording "$G_STILL" --calib "$G_CAL" --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" \
         --pair-dir "$(gpu_abs "$GPU_RUNS/pairs")" "${BX[@]}" \
@@ -878,8 +1061,15 @@ else
     stage preview
     just scan-preview scan "$SPEED" "$SECONDS_" "$OBJ_CM" 0.36,0 "$MOUNT" recordings/scan/preview.svg || fail Other "the scan plan failed (see the run log)"
     cp recordings/scan/preview.svg "$LRUN/preview.svg"
+    # The build needs its environment on the GPU machine: asked before the arm moves (stdin is the answer's, not ssh's).
+    gpu "bash -c $(q "$CARD_SH"'card_env || exit 9')" < /dev/null; rc=$?
+    case $rc in 0) ;;
+        9) echo "error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)" >&2
+           fail BuildFailed "no build environment on the GPU machine" ;;
+        *) fail Other "the GPU machine is not reachable" ;; esac
     echo "The plan is drawn in $LRUN/preview.svg. THE ARM WILL MOVE: someone watching, the space around it clear, the DaBai's cable slack."
     [ "$PARK" = true ] && echo "First it parks at its rest pose (ROBOT OFF) for the Femto still, out of their view; then it sweeps the plan."
+    echo "To stop the sweep: press Enter in this terminal; the arm then holds where it is. No check knows the building column on the arm's right or the left Femto's tripod: look at both."
     printf 'Approve this plan and start the scan? Type yes: '; read -r ok
     [ "$ok" = yes ] || { echo "not approved: nothing moved"; report; exit 1; }
     # 2. D1: the headset app must be closed while the arm sweeps.
@@ -1012,7 +1202,9 @@ LASTARGS=()
 # 5. Calibrate: 0 pass, 2 a Femto failed or the two are apart (build anyway, Warning), 3 the wrist failed (stop), 4 wrist inconclusive.
 stage calibrate
 st calibrating None "checking the calibration" 300
-gpu_wait_memory || fail WristCalibFailed "the GPU machine is busy (no free memory)"
+gpu_wait_memory; rc=$?
+case $rc in 0) ;; 7) fail Other "$CARD_MUTE" ;; 8) fail WristCalibFailed "the GPU machine is busy (no free memory)" ;;
+    9) fail BuildFailed "no build environment on the GPU machine" ;; *) fail Other "the GPU machine is not reachable" ;; esac
 gpu_py calibrate --recording "$G_SWEEP" "${TAKEARGS[@]}" "${LASTARGS[@]}" --out "$RUN/out/calib.json"; crc=$?
 BX=()
 case $crc in
@@ -1040,6 +1232,7 @@ esac
 # 6. Build.
 stage build
 st building None "building the scan" 120 --calibration-ready
+[ "$KEEP_STATE" = false ] || BX+=(--keep-state "$RUN/out/scan.state")
 WARMUP_ARGS=$(printf '%s\n' --recording "$G_STILL" --calib "$RUN/out/calib.json" --environment "$ENVIRONMENT")
 gpu_build --recording "$G_STILL" --recording "$G_SWEEP" --calib "$RUN/out/calib.json" --takes-root "$RUN/takes" \
     --environment "$ENVIRONMENT" --out "$RUN/out/scan.tscan" --pair-dir "$(gpu_abs "$GPU_RUNS/pairs")" "${BX[@]}" \

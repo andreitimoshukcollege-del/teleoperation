@@ -2848,11 +2848,11 @@ deploy-ros activate="true" remote_host=default_jetrover_host remote_user="jetson
     "
     just ros-check 4
 
-# Print systemctl status for the Jetson-side services (teleop-robothost, jetrover-relay, jetrover-arm-control) in one shot -- see robot/systemd/README.md
+# Print systemctl status for the Jetson-side services (teleop-robothost, jetrover-relay, jetrover-arm-control) in one shot, and the commits RobotHost and the ROS side were deployed from (the way back) -- see robot/systemd/README.md
 [group('robot: checks and diagnostics (nothing moves)')]
 robot-status remote_host=default_jetrover_host remote_user="jetson":
     ssh -o StrictHostKeyChecking=accept-new "{{remote_user}}@$(just _robot-host "{{remote_host}}")" \
-        "systemctl status teleop-robothost jetrover-relay jetrover-arm-control --no-pager -n 5"
+        "systemctl status teleop-robothost jetrover-relay jetrover-arm-control --no-pager -n 5; s=\$?; for c in robothost teleop_ros; do echo \"\$c runs \$(cat ~/\${c}_current/BUILD_INFO 2>/dev/null || echo 'an unknown commit: no BUILD_INFO')\"; done; exit \$s"
 
 # Read-only: the Jetson's Wi-Fi profiles, visible networks, IPv4/IPv6 addresses, routes and Tailscale state -- moves nothing; run before and after `robot-wifi-join`
 [group('robot: checks and diagnostics (nothing moves)')]

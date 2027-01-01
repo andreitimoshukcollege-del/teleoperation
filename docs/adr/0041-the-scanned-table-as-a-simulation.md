@@ -412,6 +412,8 @@ for up to 14 s, and one of them for good. Now:
   less than 2 % of the points or lies mostly beside the arm's pixels. Reason: a single pixel of the arm made a pushed thing of 78 mm
   come back 320 mm tall and under another number: the one moved thing that was out of the copy for 0.67 s. A tall thing whose middle is
   hidden keeps its top.
+- **A much too large outline is replaced.** When as much of a new thing is seen as before and its hull is more than 1.4 times smaller, the
+  later outline takes the place of the earlier one, under the same number. Before, only a better seen one did.
 - **Still open.**
   - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one
     that was pushed can be listed at both places for up to 1.5 s, or up to 12 s while the arm hides one of them. No run showed that.

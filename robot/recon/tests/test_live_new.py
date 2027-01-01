@@ -651,3 +651,14 @@ def test_a_tall_thing_whose_middle_is_hidden_keeps_its_top():
     w.robot["left"] = band["left"]                              # the arm for the one camera, no reading for the other
     x, = w.see(12, miss=[lambda c, d: band[c]])[-1]
     assert height(x) > 0.18
+
+
+def test_an_outline_that_was_much_too_large_is_replaced():
+    w = Bench().ready()
+    w.add("mug", synth.box(MUG, SIZE))
+    crumb(w, (MUG[0], MUG[1], MUG[2] + 0.17), 0.02)
+    x, = w.see(8)[-1]
+    assert x["new_id"] == 1 and height(x) > 0.15
+    w.take("crumb")
+    x, = w.see(4)[-1]
+    assert x["new_id"] == 1 and height(x) < 0.10

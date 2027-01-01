@@ -155,6 +155,10 @@ def _hull(P, rest):
     return convex(P)
 
 
+def _bulk(P, rest):
+    return ConvexHull(_hull(P, rest)[0]).volume
+
+
 def _planes(V):
     """(m, 4) outward planes of the hull of points, those that are nearly the same once."""
     E = ConvexHull(V).equations
@@ -597,7 +601,8 @@ class New:
             if k.off >= 2:
                 self._lose(k, t)
                 return
-            if g["area"] > 1.1 * k.area and alone:  # seen better than when it was reported
+            # seen better than when it was reported, or as well and much smaller: something was taken for a part of it
+            if alone and (g["area"] > 1.1 * k.area or g["area"] >= 0.9 * k.area and _bulk(k.points, k.rest) > BULK * _bulk(g["points"], g["rest"])):
                 m = k.home and _fit(*k.home, g["points"], g["rest"], k.move.T)
                 if not k.home or m:
                     k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None

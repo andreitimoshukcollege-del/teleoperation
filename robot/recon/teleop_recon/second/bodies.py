@@ -13,10 +13,11 @@ import shlex
 import shutil
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+
+from .helpers import each
 
 RUNNER = Path(__file__).resolve().parents[2] / "shape_net" / "run_sam3d.py"
 SEEDS = {"": 42, "_s7": 7}      # how the runner's files end, and the seeds it is asked for
@@ -24,6 +25,7 @@ TRIANGLES = 60000               # a body comes with a million; more than this sa
 FEWEST = 50                     # a mesh with no more triangles is no body
 NEEDS_GB = 22.0                 # the network's peak is 21 GB
 NO_ROOM = 75                    # the runner's answer when the card is full
+LEAVE_S = 3                     # a network that was asked to end and hasn't by then is killed
 PAUSE_S, SAY_S = 10, 60         # between two looks at the card, and between two lines about it
 # What the scan's environment sets for itself; the network's own must not find it.
 OURS = "PYTHONPATH", "PYTHONHOME", "LD_LIBRARY_PATH", "PYTORCH_CUDA_ALLOC_CONF", "CUBLAS_WORKSPACE_CONFIG", "TORCH_EXTENSIONS_DIR", "HF_HOME"
@@ -94,7 +96,10 @@ def command(net):
 
 
 def _call(argv, log):
-    """The exit code of argv; what it says goes to log. It doesn't outlive this call: it holds most of the card."""
+    """The exit code of argv; what it says goes to log. It doesn't outlive this call, nor this process when that is
+    killed (setpriv, where the system has it): it holds most of the card."""
+    if shutil.which("setpriv"):
+        argv = ["setpriv", "--pdeathsig", "KILL", *argv]
     env = {k: v for k, v in os.environ.items() if k not in OURS}
     env.update(PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1", OMP_NUM_THREADS="8")
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
@@ -106,7 +111,7 @@ def _call(argv, log):
         if p.poll() is None:
             p.terminate()
             try:
-                p.wait(10)
+                p.wait(LEAVE_S)
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
@@ -160,8 +165,8 @@ def read(folder, made):
     facts    what the runner says of each body that is there
     """
     want = [(part, stem.rpartition("__")[2] + end, stem + end) for part, stems in made.items() for stem in stems for end in SEEDS]
-    with ThreadPoolExecutor(4) as pool:
-        got = list(pool.map(lambda w: _body(Path(folder) / f"{w[2]}.ply"), want))
+    # Not in threads: open3d lets nothing else run, a stop neither, while it makes a body smaller.
+    got = each(_body, [Path(folder) / f"{w[2]}.ply" for w in want], 4)
     bodies = {}
     for (part, name, _), x in zip(want, got):
         if x:

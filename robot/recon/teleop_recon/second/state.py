@@ -10,9 +10,7 @@ The entries:
     table       plane, median_depth, held_depth, the seeds' ids and centres, what the fit said of each
     views       {name: the picture (jpg), its camera, the scan's own depth in it (depth_png, 0.1 mm)}
     others      the seeds, and the stacks that were split
-    arm         the arm's camera, its lined-up depth frames (0.1 mm), for each whether its place was checked sideways too (sure), and the
-                fused surface; only with such frames. An unchecked frame is right in height and may stand some mm beside the thing.
-                Every second of the checked ones is kept and every second of the others
+    arm         the arm's camera, every second of its lined-up depth frames (0.1 mm) and the fused surface; only with such frames
     seed/<id>   the seed and what its fit was made from (Build.fit_inputs)
 
 Entries are Python pickles, with every large array once in the file however many entries hold it. So a state holds objects of this
@@ -139,10 +137,9 @@ def _entries(w, build):
                         median_depth=build.median_depth, held_depth=getattr(build, "held_depth", None)))
     w.put("views", {v["name"]: _view(v) for v in build.view_list})
     w.put("others", dict(seeds=build.seeds, stacks=[(whole, [], ids) for whole, _, ids in getattr(build, "stacks", [])]))
-    if build.arm_kept:                                  # neighbouring frames show the same: every second one of each kind
-        (K, frames), sure = build.arm_kept, np.asarray(build.arm_sure, bool)
-        kept = np.sort(np.concatenate([np.flatnonzero(sure)[::2], np.flatnonzero(~sure)[::2]]))
-        w.put("arm", dict(K=K, frames=[(frames[i][0], _depth16(frames[i][1])) for i in kept], sure=sure[kept],
+    if build.arm_kept:                                  # neighbouring frames show the same: every second one
+        K, frames = build.arm_kept
+        w.put("arm", dict(K=K, frames=[(T, _depth16(d)) for T, d in frames[::2]],
                           V=np.asarray(build.V, np.float32), F=np.asarray(build.F, np.int32)))
     for s in build.seeds:
         sil, dep, Tbp = build.fit_inputs(s)

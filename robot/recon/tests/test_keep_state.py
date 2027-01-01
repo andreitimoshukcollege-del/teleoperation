@@ -13,7 +13,7 @@ from test_second_state import made_up
 from test_warm import client, finish, sock, start  # noqa: F401 (sock is a fixture)
 
 BUILT = datetime.datetime(2026, 12, 20, 21, 41, 0, 123000, datetime.timezone.utc)
-KNOWN = "seeds plane median_depth held_depth view_list results stacks arm_kept arm_sure V F fit_inputs".split()
+KNOWN = "seeds plane median_depth held_depth view_list results stacks arm_kept V F fit_inputs".split()
 
 
 class Made(build.Build):

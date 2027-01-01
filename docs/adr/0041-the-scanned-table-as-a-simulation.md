@@ -516,8 +516,9 @@ Built:
   when the frames stop, or for 3 s the reason of a refusal. While the robot is commanded beside the copy it reads "REAL ROBOT +
   SIMULATION" (2027-01-01).
 - **Beside the robot, where the real arm is** (2027-01-01): red "THE REAL ARM IS ELSEWHERE: LOOK AT THE FAINT ARM" when one of its
-  joints stands still for 2 s more than 10 degrees from the copy's, until it is near or moves again; "THE REAL ARM IS NOT SHOWN:
-  NO MEASUREMENT" while its joints are not measured. Words only: what is commanded and drawn stays the same.
+  joints stands still more than 10 degrees from the copy's for 2 s plus the measured round trip (at most 5 s of it), until it is
+  near or moves again; "THE REAL ARM IS NOT SHOWN: NO MEASUREMENT" while its joints are not measured. Words only: what is
+  commanded and drawn stays the same.
 - A corrected or newly added thing pulses yellow, as changed parts do today. A thing taken up is faint for 10 s (section 5).
 - A new thing is solid in its own colours. One that may be a known thing that is missing is an outline with "new?" over it
   (section 11).

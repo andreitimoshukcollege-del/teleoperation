@@ -449,6 +449,41 @@ namespace Teleop.RobotArm.Tests.Operator
             w.Is(BesideStage.Together, BesideRobot.RealElsewhereText); // it stopped again, still far
         }
 
+        // At 1 s and at 2 s one way: the copy is there at once, the robot is seen to set out a round trip and half a second later.
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void ARobotThatIsOnlyLateIsNotElsewhere_OneThatStaysBehindIs(double oneWay)
+        {
+            World w = Together();
+            w.Robot.RoundTripSeconds = (float)(2 * oneWay);
+            float start = w.Robot.BaseYaw;
+            double from = w.Now, seen = 2 * oneWay + 0.5;
+            w.Copy.BaseYaw -= 90 * Degree;
+            while (w.Now - from < seen + 3)
+            {
+                w.Robot.BaseYaw = start - Math.Min(90 * Degree, (float)Math.Max(0, w.Now - from - seen)); // 1 rad/s
+                w.Step();
+                w.Is(BesideStage.Together, null);
+            }
+
+            w.Copy.BaseYaw = start;
+            w.Run(2 * oneWay + 1.9).Is(BesideStage.Together, null);
+            w.Run(0.2).Is(BesideStage.Together, BesideRobot.RealElsewhereText);
+            w.Robot.RoundTripSeconds *= 2; // what was said stays, whatever the link does now
+            w.Run(0.1).Is(BesideStage.Together, BesideRobot.RealElsewhereText);
+        }
+
+        [Fact]
+        public void OneVeryLateAnswerKeepsTheWarningAwayForFiveSecondsMoreAtMost()
+        {
+            World w = Together();
+            w.Robot.RoundTripSeconds = 60;
+            w.Copy.BaseYaw -= 90 * Degree;
+            w.Run(6.9).Is(BesideStage.Together, null);
+            w.Run(0.2).Is(BesideStage.Together, BesideRobot.RealElsewhereText);
+        }
+
         private static void Turn(ref BesideHost host, int joint, float by)
         {
             switch (joint)

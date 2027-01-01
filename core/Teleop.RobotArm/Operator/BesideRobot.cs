@@ -49,6 +49,9 @@ namespace Teleop.RobotArm.Operator
 
         /// <summary>The newest measured joints, rad.</summary>
         public float BaseYaw, Proximal, Distal, WristPitch, WristRoll;
+
+        /// <summary>The newest round trip to the host and back; 0 before the first.</summary>
+        public float RoundTripSeconds;
     }
 
     /// <summary>What the copy's link knows of its simulated table in this frame.</summary>
@@ -101,6 +104,12 @@ namespace Teleop.RobotArm.Operator
         public const double StillDegrees = 1;
         public const double ElsewhereSeconds = 2;
 
+        /// <summary>
+        /// What the robot does about a command is seen a round trip later, so that is waited for too, as it was measured when the joint
+        /// began to stand apart. No more than this much of it: one answer that came very late must not keep the warning away.
+        /// </summary>
+        public const double RoundTripAtMostSeconds = 5;
+
         public const string NoConnectionText = "SIMULATION NOT BESIDE THE ROBOT YET: NO CONNECTION";
         public const string NoTableText = "SIMULATION NOT BESIDE THE ROBOT YET: NO SCANNED TABLE";
         public const string ArmOffText = "SIMULATION NOT BESIDE THE ROBOT YET: ITS ARM TAKES NO COMMANDS";
@@ -122,9 +131,9 @@ namespace Teleop.RobotArm.Operator
         private const float NearRadians = (float)(NearDegrees * Math.PI / 180);
         private const float FarRadians = (float)(FarDegrees * Math.PI / 180), StillRadians = (float)(StillDegrees * Math.PI / 180);
         private const int Joints = 5;
-        private readonly long _firstHold, _againHold, _elsewhere;
+        private readonly long _firstHold, _againHold, _ticksPerSecond;
         private readonly float[] _stoodAt = new float[Joints];
-        private readonly long[] _farSince = new long[Joints]; // long.MinValue: that joint isn't far
+        private readonly long[] _elsewhereFrom = new long[Joints]; // when a far joint that stays still is said; long.MinValue: it isn't far
         private readonly bool _configured;
         private bool _holding, _wasTogether, _reasonPerson;
         private long _since;
@@ -138,8 +147,8 @@ namespace Teleop.RobotArm.Operator
             _configured = copyConfigured;
             _firstHold = (long)(FirstHoldSeconds * ticksPerSecond);
             _againHold = (long)(AgainHoldSeconds * ticksPerSecond);
-            _elsewhere = (long)(ElsewhereSeconds * ticksPerSecond);
-            Array.Fill(_farSince, long.MinValue);
+            _ticksPerSecond = ticksPerSecond;
+            Array.Fill(_elsewhereFrom, long.MinValue);
             Stage = copyConfigured ? BesideStage.Waiting : BesideStage.None;
             Text = copyConfigured ? NoConnectionText : null;
         }
@@ -218,33 +227,36 @@ namespace Teleop.RobotArm.Operator
 
         private bool StandsElsewhere(long now, in BesideHost robot, in BesideHost copy)
         {
-            // Every joint is looked at, so that each one's two seconds go on.
-            bool any = JointStandsElsewhere(0, now, robot.BaseYaw, copy.BaseYaw);
-            any |= JointStandsElsewhere(1, now, robot.Proximal, copy.Proximal);
-            any |= JointStandsElsewhere(2, now, robot.Distal, copy.Distal);
-            any |= JointStandsElsewhere(3, now, robot.WristPitch, copy.WristPitch);
-            any |= JointStandsElsewhere(4, now, robot.WristRoll, copy.WristRoll);
+            double late = robot.RoundTripSeconds > 0 ? Math.Min(robot.RoundTripSeconds, RoundTripAtMostSeconds) : 0;
+            long from = now + (long)((ElsewhereSeconds + late) * _ticksPerSecond);
+
+            // Every joint is looked at, so that each one's time goes on.
+            bool any = JointStandsElsewhere(0, now, from, robot.BaseYaw, copy.BaseYaw);
+            any |= JointStandsElsewhere(1, now, from, robot.Proximal, copy.Proximal);
+            any |= JointStandsElsewhere(2, now, from, robot.Distal, copy.Distal);
+            any |= JointStandsElsewhere(3, now, from, robot.WristPitch, copy.WristPitch);
+            any |= JointStandsElsewhere(4, now, from, robot.WristRoll, copy.WristRoll);
             return any;
         }
 
         // Not a number is far from everything, and stands still.
-        private bool JointStandsElsewhere(int joint, long now, float robot, float copy)
+        private bool JointStandsElsewhere(int joint, long now, long from, float robot, float copy)
         {
             if (Math.Abs(robot - copy) <= FarRadians)
             {
-                _farSince[joint] = long.MinValue;
+                _elsewhereFrom[joint] = long.MinValue;
                 return false;
             }
 
             bool still = robot.Equals(_stoodAt[joint]) || Math.Abs(robot - _stoodAt[joint]) <= StillRadians;
-            if (_farSince[joint] == long.MinValue || !still) (_stoodAt[joint], _farSince[joint]) = (robot, now);
-            return now - _farSince[joint] >= _elsewhere;
+            if (_elsewhereFrom[joint] == long.MinValue || !still) (_stoodAt[joint], _elsewhereFrom[joint]) = (robot, from);
+            return now >= _elsewhereFrom[joint];
         }
 
         private void Set(BesideStage stage, string text, bool holding = false)
         {
             (Stage, Text, _holding, DrawFaintRobot, RealArmElsewhere) = (stage, text, holding, false, false);
-            Array.Fill(_farSince, long.MinValue);
+            Array.Fill(_elsewhereFrom, long.MinValue);
         }
 
         /// <summary>The robot's own reason why the copy isn't commanded either; null when it holds and answers.</summary>

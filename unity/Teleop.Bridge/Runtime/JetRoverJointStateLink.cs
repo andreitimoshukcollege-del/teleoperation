@@ -358,7 +358,7 @@ namespace Teleop.Bridge
             var host = new BesideHost
             {
                 Synced = IsSynced, SecondsSinceLastFrame = SecondsSinceLastFrame, MayCommand = MayCommand(now), BoardSilent = BoardSilent,
-                ArmPower = _power.RobotState(now), ArmPowerReasonText = ArmPowerReasonText,
+                ArmPower = _power.RobotState(now), ArmPowerReasonText = ArmPowerReasonText, RoundTripSeconds = RoundTripMilliseconds / 1000f,
             };
             if (TryGetMeasured(out JetRoverJointPose p))
             {

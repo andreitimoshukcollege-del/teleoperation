@@ -361,6 +361,7 @@ class States:
         self.changes = [0] * n                                  # how often its place became another
         self.lost = [_Lost() for _ in range(n)]
         self.held = set()                                       # those said "unsure" that are gone but for what may be them elsewhere
+        self.open = set()                                       # ... and those with something new where the simulation has them: nobody looks for them
         self.seen_standing = frozenset()                        # those said "unsure" that the cameras see in their place
         self.new = 0.0                                          # m2 that nothing explains, in the last pictures
         self.stepped = set()                                    # those that don't stand quite where they stood, in the last pictures
@@ -401,7 +402,7 @@ class States:
         self.stepped = {k for k, s in enumerate(verdict) if s == "changed"}
         placed = self._move(cams, verdict)
         self.stepped -= placed
-        out, self.held = [], set()
+        out, self.held, self.open = [], set(), set()
         for k, s in enumerate(verdict):
             self._carried(k)
             if s == "hold":                                     # one picture alone says otherwise
@@ -412,12 +413,15 @@ class States:
                 if self._held(cams, k) and s == GONE:
                     s = UNSURE
                     self.held.add(k)
+                elif s == GONE and self._new_where(cams, k):
+                    s = UNSURE
+                    self.open.add(k)
                 if not fresh and self.said[k] != GONE:          # no one is told so by pictures that nothing confirms
                     s = UNSURE
             elif s not in (HIDDEN, UNSURE):
                 s = self.at[k] if s == THERE and self.doubt[k] is None else UNSURE
             self.said[k], x = s, self.lost[k]
-            x.told = min(x.told, self.t) if s == GONE else np.inf
+            x.told = min(x.told, self.t) if s == GONE or k in self.open else np.inf
             if s in (THERE, MOVED) or x.stood == -np.inf:
                 x.stood = self.t
             drawn = sum(c.sums["drawn"][k] for c in cams)
@@ -450,7 +454,7 @@ class States:
 
     def known(self, things):
         """step's things for the search for new ones: what is held back from being gone is gone."""
-        return [replace(x, state=GONE) if k in self.held else x for k, x in enumerate(things)]
+        return [replace(x, state=GONE) if k in self.held | self.open else x for k, x in enumerate(things)]
 
     def placed_once(self):
         """The things, by their place among the scene's, that stand where one look alone found them."""
@@ -498,6 +502,15 @@ class States:
             if self.t - x.begun < LATER_S and any(c.came_since(x.stood - BEFORE_S)[0] >= NEW_M2 for c in cams):
                 return True
         return S is not None and x.astray and not self._empty_at(cams, k, S)
+
+    def _new_where(self, cams, k):
+        """Something that nothing explains stands where the simulation has thing k, and not where it left. It may be the thing, however long the
+        search takes to say so: no time ends this, only what is measured there."""
+        S, i = self.starts.get(self._name(k)), self.scene.objects[k]
+        if S is None or not self.lost[k].astray:
+            return False
+        at = [(c, c.scene.render(c.T, c.K, c.w, c.h, only=(i,), poses={i: S})[0] > 0) for c in cams]
+        return any((m & ~c.robot & self.unexplained[c.v.cam]).sum() > STANDS * m.sum() for c, m in at)
 
     def _empty_at(self, cams, k, T):
         """A camera sees that thing k isn't at T, and none sees something new there."""

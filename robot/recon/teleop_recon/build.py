@@ -37,7 +37,7 @@ from scipy.spatial import cKDTree, Delaunay
 
 from .device import DEV, sync, seed_all, kernel_family, gpu_error, optional, parallel
 from . import armfix, calib_io, depth as dp, depthcheck, raster, robotmask as rm, surfaces as sf, objects as ob, piles, stack, texture as tx
-from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
+from . import export, dish, divide, heldout, hollow, hull, lasttry, levels, pair as pr, register as rg, rests, fill, handle, room, sharp, checkpoints, obstacles as obst, naming, prim, solids, turned, twoviews
 from . import armdepth as ad, armplace, boards, fitpool, keep as kp, low, standing, surroundings as surr, thinparts, tableoutline, tablesides, tripod, twice, wirekeep, wirestep
 from .fusion import TSDF
 from .geom import inv, plane_basis
@@ -2447,6 +2447,7 @@ class Build:
                 step("turned", lambda: self.fit_turned(s, r, *inputs[s.id]))
             if getattr(s, "slab", None) is None and not unmeasured(s) and not s.platform:
                 step("dish", lambda: self.fit_dish(s, r, *inputs[s.id]))
+                step("handle", lambda: self.fit_handle(s, r, inputs[s.id]))
             if ahead and raw_yet(s, r) and (begun := step("last try ahead", lambda: lasttry.begin(self, s, r, *inputs[s.id]))):
                 last[s.id] = {key: self._ahead(s.id + k, lambda: begun[3][key]) for k, key in enumerate(begun[4])}, begun
 
@@ -2517,6 +2518,13 @@ class Build:
         r.update(accepted=False, keep="hull", union=True, hull=mesh, describe=text, heldout=[], sdf_med_m=None,
                  why="round, and its inside is seen", fixed_iou=dict(dish=heldout.fixed_ious(*mesh, sil)))
         self.log(f"[object_{s.id}] {text}")
+
+    def fit_handle(self, s, r, inputs):
+        """A standing round thing gets its handle (handle.py), on a body fitted without it."""
+        kept = heldout.shape_mesh(r["res"], r["hyp"], n=28) if r.get("accepted") else r.get("hull")
+        if s.height > handle.LEAST_TALL_M and (text := handle.put_on(
+                s, r, kept, inputs, self.looks(), list(self.median_depth.values()), self.depth_judge(s, inside=True), getattr(self, "arm_kept", None))):
+            self.log(f"[object_{s.id}] {text}")
 
     def fit_turned(self, s, r, sil, dep, Tbp):
         """A round thing gets a turned body (turned.py) in the place of what the fit kept, unless that is a fitted shape

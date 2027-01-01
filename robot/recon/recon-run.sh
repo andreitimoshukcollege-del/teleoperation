@@ -339,10 +339,11 @@ except Exception as e:
     if \"out of memory\" not in str(e):
         sys.exit(\"  CUDA: \" + (str(e).strip() or repr(e)).splitlines()[0])
     print(0)" ); }
+card_env() { (cd && [ -f "${GENV:-envs/teleop-recon/bin/activate}" ]); }
 card_wait() {
     local free t0=$SECONDS said=""
     while :; do free=$(free_mib)
-        [ -n "$free" ] || (cd && [ -f "${GENV:-envs/teleop-recon/bin/activate}" ]) || return 9
+        [ -n "$free" ] || card_env || return 9
         [ -n "$free" ] || { echo "error: neither nvidia-smi nor CUDA says how much of the GPU is free" >&2; return 7; }
         [ "$free" -lt "$NEED" ] || { echo "  GPU: $free MiB free" >&2; return 0; }
         [ $(( SECONDS - t0 )) -lt "$WAIT_S" ] || { echo "error: the GPU stays busy ($free MiB free, $NEED needed)" >&2; return 8; }
@@ -897,6 +898,12 @@ else
     stage preview
     just scan-preview scan "$SPEED" "$SECONDS_" "$OBJ_CM" 0.36,0 "$MOUNT" recordings/scan/preview.svg || fail Other "the scan plan failed (see the run log)"
     cp recordings/scan/preview.svg "$LRUN/preview.svg"
+    # The build needs its environment on the GPU machine: asked before the arm moves (stdin is the answer's, not ssh's).
+    gpu "bash -c $(q "$CARD_SH"'card_env || exit 9')" < /dev/null; rc=$?
+    case $rc in 0) ;;
+        9) echo "error: no build environment on the GPU machine: just recon-setup gpu (or RECON_GPU_ENV=<file to source>)" >&2
+           fail BuildFailed "no build environment on the GPU machine" ;;
+        *) fail Other "the GPU machine is not reachable" ;; esac
     echo "The plan is drawn in $LRUN/preview.svg. THE ARM WILL MOVE: someone watching, the space around it clear, the DaBai's cable slack."
     [ "$PARK" = true ] && echo "First it parks at its rest pose (ROBOT OFF) for the Femto still, out of their view; then it sweeps the plan."
     echo "To stop the sweep: press Enter in this terminal; the arm then holds where it is. No check knows the building column on the arm's right or the left Femto's tripod: look at both."

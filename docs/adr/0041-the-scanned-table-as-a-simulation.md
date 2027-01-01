@@ -385,6 +385,12 @@ for up to 14 s, and one of them for good. Now:
   table, by up to 8 s if that may be the thing and never comes to rest, or if the copy has the thing where the arm hides the place, and
   as long as the copy carries it. A new thing leaves about 1.5 s later, and up to 12 s later while something of its size moves or is in
   the gripper, or the arm hides a place nearby.
+- **Measured** in three runs of that story with this change (seeds 1 to 3): 1 of 15 moved things was out of the copy for more than
+  0.5 s, nothing stood there twice, and the thing that was taken away left the copy 2.2 to 4.5 s after it left the table (in the six
+  runs before: 2.4 to 3.4 s, once 13.5 s). On the recorded pictures of one of those six, `gone` came 5.0 s later than before.
+- **Still open:** the search for a missing thing can take a new thing that looks like it for the missing one, by one look. The new
+  thing then leaves the list although it stands there, and comes back seconds later under another number, if at all. That was the one
+  lost thing above, and it happened before this change too.
 
 How a correction is carried out:
 

@@ -73,7 +73,7 @@ Calibrate and check; nothing moves:
     just recon-scan arm_depth=true
     just recon-scan
 
-**MOVES, each time, after you type `yes`:** it parks, waits about 20 s, then sweeps for about 70 s, at most 40° right and 60° left, 20 cm over the table. Stop: **Enter**. You should see "the arm is back at home", then the scan's path.
+**MOVES, each time, after you type `yes`:** it parks, waits about 20 s, then sweeps for about 70 s, at most 40° right and 60° left, 20 cm over the table. Stop: **Enter**. You should see "the arm is back at home", then the scan's path. If it ends early, its last line says whether the arm still holds.
 
 ## 4. First drive, without the copy
 **Once before, in the simulation** (`scan-sim-practice.md`; nothing real moves), try what nobody could check without a headset:
@@ -101,7 +101,7 @@ Wait for "ready after"; only the simulated arm moves. Then start the app and do 
 
 | You see | It means | Do |
 |---|---|---|
-| The faint arm stays behind; after 2 s, red, "THE REAL ARM IS ELSEWHERE" | RobotHost refused the move, or something blocks the arm | let go, marker back to the faint arm; if it touches something: power switch |
+| The faint arm stays behind; after about 2 s, red, "THE REAL ARM IS ELSEWHERE" | RobotHost refused the move, or something blocks the arm | let go, marker back to the faint arm; if it touches something: power switch |
 | "ITS SERVO BOARD IS SILENT" (after about 3 s) | the board stopped | close the app, hold the arm, power-cycle |
 | "ROBOT NOT ANSWERING" (1 s) | the link is gone | let go, close the app |
 | "SIMULATION LOST" | the real robot goes on | as in section 4, or ROBOT OFF |

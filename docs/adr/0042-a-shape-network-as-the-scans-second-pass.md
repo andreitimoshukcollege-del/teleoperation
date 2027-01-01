@@ -18,8 +18,11 @@ from `results/`, so none is citable.
 - It runs only when asked for. Without it every scan is byte for byte what it was.
 - It declines when the arm camera's pictures share no points with a fixed camera's.
 - With an older, simpler choice 28 -> 33 of 73 things were right on ten simulated tables nobody had looked at. None was lost.
-- With today's choice, on ten other tables nobody had looked at: OPEN-UNSEEN.
-- Every count had the arm camera's depth, which the robot's usual scan doesn't record. Without it: OPEN-NODEPTH.
+- With today's choice, on ten other tables nobody had looked at, 29 -> 34 of 68 things were right. None was lost, and every
+  limit set before that count held.
+- On the lab's own recordings it has changed nothing yet. So its use on real tables isn't shown.
+- Those counts had the arm camera's depth, which the robot's usual scan doesn't record. Without it the scan is less exact: on the
+  first ten tables 17 of 73 things were right instead of 28. The pass made that 20 and lost none.
 - Its worst fault: two things that touch can become one body.
 
 **Words.** *Right* is as in ADR 0040, amendment 22: every edge within 3 mm or 2 %, and limits for place, turn and surface.
@@ -70,6 +73,40 @@ nobody had opened, 73 things, each program counted once:
 
 - The whole command, from the recordings to the new file, ran on the ten with the older choice: 28 -> 33 right, none lost, 50 ->
   54 within 10 mm, 5 -> 2 missing, 4 -> 10 joined. 19 things were doubted and 15 replaced. Today's choice replaces nine of them.
+
+**The count of today's pass.** Ten other simulated tables that nobody had opened, 68 things, from the recordings to the new
+file, counted once. The limits were set before.
+
+| | before | after | limit |
+|---|---|---|---|
+| right | 29 | 34 | at least 31 |
+| right before and lost | | 0 | at most 1 |
+| every edge within 10 mm | 50 | 53 | at least 50 |
+| missing | 3 | 2 | at most 3 |
+| joined with another | 0 | 0 | at most 3 |
+| hanging over the table | 4 | 4 | at most 4 |
+| parts where there is no thing | 2 | 2 | at most 2 |
+
+- Eight parts on six tables were replaced. Five things became right: a stand, a cup, a tin, a roll of tape, and a vase that had been
+  three parts.
+- Two others changed and still aren't right. A mallet's size got better (9.6 -> 4.9 mm off at most) and its place worse (3.8 -> 6.1
+  mm). A bowl's place got better (14.8 -> 3.7 mm), but it is now up to 6.6 mm too small. The eighth is a post, which isn't counted.
+- On two tables nothing was doubted, on two nothing was replaced.
+
+**Without the arm camera's depth**, as the robot's usual scan is recorded, on the first ten tables (known by now):
+
+| | before | after |
+|---|---|---|
+| right | 17 | 20 |
+| right before and lost | | 0 |
+| every edge within 10 mm | 46 | 51 |
+| missing | 4 | 4 |
+| joined with another | 2 | 2 |
+| hanging over the table | 2 | 0 |
+
+- 14 parts were replaced and three things became right. Most of the others came closer, but not all: an open box got 5 mm too low,
+  and a book moved from 10.5 to 14.0 mm off.
+- One table was declined, because nothing showed that the arm's pictures share points with a fixed camera's.
 
 **A table of the lab showed a fault.** On the recording of 3 December 2026 the first version made the width of two boxes worse:
 one went from 5.3 mm too narrow to 10.5 mm too wide, the other from 0.8 mm too narrow to 4.2 mm too wide. The stricter choice
@@ -137,8 +174,8 @@ Measured on an RTX 5090:
 - 19 to 20 GB of the card's memory, and 25 GB of disk.
 - 13 s to load the network, then 6.3 s a body in the middle, with two to four bodies for each doubted thing.
 - 1 to 56 s a table for the fit, on 8 processor cores.
-- 2 to 3 s for a whole pass when nothing is doubted. Otherwise 173 s in the middle of ten tables and 252 s at most (with the older
-  choice).
+- 2 to 3 s for a whole pass when nothing is doubted. Otherwise 78 to 195 s on the unseen tables of today's count, 102 s in the
+  middle. With the older choice, on the first ten, 252 s at most.
 - At most 2.5 s and 3 to 23 MB a scan for what the build keeps.
 
 ## What it can't do
@@ -170,8 +207,8 @@ Measured on an RTX 5090:
 
 ## Open
 
-- Whether to recommend it. The count on the ten other unseen tables ("In short") decides that.
+- Whether it helps on real tables. Until that is shown it stays off unless asked for.
 - How to keep touching things apart.
-- How good it is on scans built without the arm camera's depth ("In short").
+- How good it is on unseen tables without the arm camera's depth. It was counted on known ones only.
 - It was never tried with the robot or with the headset.
 - A later quick re-scan doesn't know yet that a part came from the network.

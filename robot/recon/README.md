@@ -194,7 +194,8 @@ python -m teleop_recon second --scan scan.tscan --state scan.state --net <folder
 For a scan made with the recipes, `just recon-second` does this on the GPU machine and delivers the result.
 
 **When to use it.** When a thing in a finished scan looks wrong: a ring that became a block, an open box without its inside.
-It can't bring back a thing that the scan doesn't have. Whether to use it after every scan: see the count on unseen tables.
+It can't bring back a thing that the scan doesn't have. On simulated tables it made far more things right than it
+lost. Its use on real tables isn't shown yet (below), so it stays off unless asked for.
 
 **What it needs.** The network, installed on the GPU machine, and 22 GB of free GPU memory. And what the build knew: the file
 of `--keep-state` (at most 2.5 s and 3 to 23 MB a scan). Use it with the version that wrote it: no version is checked, and a
@@ -219,19 +220,21 @@ is loaded, leaves the file as it is, says why (also in the headset's status line
 5. The new part keeps its name and its place in the file, and gets new paint and new solid pieces. Every other part stays as
    it was to the byte, except a rough neighbour that had taken a piece of the thing's surface: it loses that piece.
 
-**How long.** 2 to 3 s when nothing is doubted; then the scan stays as it is. Otherwise some minutes: 173 s in the
-middle of ten tables, 252 s at most, with at most 20.0 GB of the GPU's memory (measured with an older, simpler choice). The
+**How long.** 2 to 3 s when nothing is doubted; then the scan stays as it is. Otherwise one to four minutes: 78 to 195 s on
+the eight unseen tables where something was doubted, 102 s in the middle, with at most 20 GB of the GPU's memory. The
 network loads in 13 s and needs about 6 s a body. `--wait` is how long it waits for a busy GPU; then it ends with exit code 75.
 
 **How good it is.** Counted on simulated tables. *Right*: every edge within 3 mm or 2 %, and limits for place, turn and surface.
 
-- Ten tables that nobody had looked at: OPEN-UNSEEN.
+- Ten tables that nobody had looked at, 68 things, counted once: 29 -> 34 right, 5 won, none lost. Within 10 mm 50 -> 53,
+  missing 3 -> 2, none joined with another. Every limit set before that count held.
 - Known tables, the bodies and fits taken from an earlier run: ten with 73 things 28 -> 33 right, none lost; 25 with 178
   things 92 -> 107, none lost (the choice was made on these); 25 with 186 things 82 -> 93, 13 won and 2 lost.
-- All these counts had the arm camera's depth. The robot's usual scan records none. Without it: OPEN-NODEPTH.
-- The lab's own recordings show no gain yet. Of five, three decline: one of 3 December, where the arm's pictures shared no
-  points with a fixed camera's and the first version made two boxes worse, and two made without a sweep. On the other two
-  nothing is doubted.
+- All these counts had the arm camera's depth. The robot's usual scan records none, and is less exact without it: on those ten
+  known tables 17 of 73 things were right instead of 28. The pass made that 20, 3 won and none lost.
+- **On the lab's own recordings it has changed nothing yet, so its use on real tables isn't shown.** Of five,
+  three decline: one of 3 December, where the arm's pictures shared no points with a fixed camera's and the first version
+  made two boxes worse, and two made without a sweep. On the other two nothing is doubted.
 
 **What it gets wrong.**
 

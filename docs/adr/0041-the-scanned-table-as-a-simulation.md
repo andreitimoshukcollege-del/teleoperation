@@ -392,12 +392,20 @@ for up to 14 s, and one of them for good. Now:
   table, by up to 8 s if that may be the thing and never comes to rest, or if the copy has the thing where the arm hides the place, and
   as long as the copy carries it. A new thing leaves about 1.5 s later, and up to 12 s later while something of its size moves or is in
   the gripper, or the arm hides a place nearby.
-- **Measured** in three runs of that story with this change (seeds 1 to 3): 1 of 15 moved things was out of the copy for more than
-  0.5 s, nothing stood there twice, and the thing that was taken away left the copy 2.2 to 4.5 s after it left the table (in the six
-  runs before: 2.4 to 3.4 s, once 13.5 s). On the recorded pictures of one of those six, `gone` came 5.0 s later than before.
-- **Still open:** the search for a missing thing can take a new thing that looks like it for the missing one, by one look. The new
-  thing then leaves the list although it stands there, and comes back seconds later under another number, if at all. That was the one
-  lost thing above, and it happened before this change too.
+- **Measured** in three runs of that story with this change (seeds 1 to 3): 1 of 14 moved things was out of the copy for more than
+  0.5 s (0.67 s), nothing stood there twice, and the thing that was taken away left the copy 3.7 to 5.3 s after it left the table (in
+  the six runs before: 2.4 to 3.4 s, once 13.5 s). On the recorded pictures of one of those six, `gone` came 5.0 s later than before.
+- **Why the two rules about new things:** three runs without them lost 1 of 15 moved things, for good. One look had found a missing
+  block in a new thing of about its size, and the new thing left the list. With that false find forced on the recorded pictures of two
+  runs, the new thing now stays in the list.
+- **Still open.** The first two were seen once each in the three runs, and the code before this change does the same on the same
+  pictures:
+  - A known thing that the search finds 6 to 10 mm beside its true place can stay `unsure` for a minute. Anything new could be that
+    thing, so in one run a new thing that was put down meanwhile was kept out of the copy to the end, for 61 s.
+  - A new thing that was pushed came back under another number, 320 mm tall instead of 78. The copy took the old one out and put the
+    other in 0.67 s later. That is the one lost thing above.
+  - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one
+    that was pushed can be listed at both places for up to 1.5 s, or up to 12 s while the arm hides one of them. No run showed that.
 
 How a correction is carried out:
 

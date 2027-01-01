@@ -4234,7 +4234,7 @@ walls of 6 to 12 mm; probably one cause, not looked into. A thing in an open box
 wrongly taken for a platform, a flush pile that both pictures show as one, a foot plate without any depth, a ball whose fitted
 shape is nearly as good as the body.
 The table itself: the scan's goes past the true edge, on fifteen known simulated tables by 7 to 40 mm (median about 20), and near
-the arm it can also end too early. On a plain dark table item 10's paint can show dark patches on that rim. That is a separate job.
+the arm it can also end too early. On a plain dark table item 10's paint can show dark patches on that rim. Amendment 23 is about that.
 
 **10. The table's paint (`support_detail` and `matte_support` in `texture.py`).** The table is painted in its median colour, plus
 the detail that stands out from it. That detail was taken from the blend of all pictures, against the blend's own median. Where one

@@ -60,7 +60,7 @@ namespace Teleop.RobotArm.Tests.Power
         {
             var rig = new Rig();
             rig.Run(10).Status(ArmPowerState.Holding).Mode(OperatorMotionMode.Off).Run(10);
-            rig.Status(ArmPowerState.Parking).Says(ArmPowerSaying.Parking, "PARKING", "12° to the rest pose");
+            rig.Status(ArmPowerState.Parking).Says(ArmPowerSaying.Parking, "PARKING", "12° to the rest pose · press to start");
             rig.Status(ArmPowerState.Relaxed).Says(ArmPowerSaying.Relaxed, "ROBOT OFF", "relaxed · press to start");
             rig.Says(ArmPowerSaying.Relaxed, "ROBOT OFF", "headset taken off · press to start", "headset taken off");
         }
@@ -81,7 +81,7 @@ namespace Teleop.RobotArm.Tests.Power
             Assert.Equal(ArmPowerReason.None, rig.Power.Reason);
             rig.Run(10).Status(ArmPowerState.Holding, ArmPowerReason.PathCollides).Status(ArmPowerState.Holding);
             rig.Says(ArmPowerSaying.NotOff, "ROBOT NOT OFF", why);
-            rig.Status(ArmPowerState.Parking).Says(ArmPowerSaying.Parking, "PARKING", "12° to the rest pose");
+            rig.Status(ArmPowerState.Parking).Says(ArmPowerSaying.Parking, "PARKING", "12° to the rest pose · press to start");
             rig.Status(ArmPowerState.Holding, ArmPowerReason.PathCollides).Mode(OperatorMotionMode.Paused);
             Assert.Equal(ArmPowerReason.None, rig.Power.Reason);
         }
@@ -104,6 +104,7 @@ namespace Teleop.RobotArm.Tests.Power
         [Theory]
         [InlineData(ArmPowerSaying.Off)]
         [InlineData(ArmPowerSaying.Relaxed)]
+        [InlineData(ArmPowerSaying.Parking)]
         [InlineData(ArmPowerSaying.NotOff)]
         [InlineData(ArmPowerSaying.Asking)]
         [InlineData(ArmPowerSaying.NoAnswer)]

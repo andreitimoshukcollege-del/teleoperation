@@ -66,7 +66,7 @@ namespace Teleop.RobotArm.Power
             }
         }
 
-        /// <summary>The button's second line. In mode Off a press always means ON, and every line but the parking's says so. Parking and a reason make a new string: call it when something changed, not every frame.</summary>
+        /// <summary>The button's second line. In mode Off a press always means ON, and every line says so. Parking and a reason make a new string: call it when something changed, not every frame.</summary>
         /// <param name="reason">Why the robot is not off.</param>
         /// <param name="offReason">Why it was turned off without the button; empty otherwise.</param>
         public static string Line(ArmPowerSaying saying, string reason, string offReason, int remainingDeg)
@@ -76,7 +76,7 @@ namespace Teleop.RobotArm.Power
                 case ArmPowerSaying.On: return "press to park and relax";
                 case ArmPowerSaying.Starting: return "torque on…";
                 case ArmPowerSaying.Paused: return "press to start · torque held";
-                case ArmPowerSaying.Parking: return remainingDeg + "° to the rest pose";
+                case ArmPowerSaying.Parking: return remainingDeg + "° to the rest pose · press to start";
                 case ArmPowerSaying.Relaxed: return (offReason.Length > 0 ? offReason : "relaxed") + " · press to start";
                 case ArmPowerSaying.NotOff: return reason + " · press to start";
                 case ArmPowerSaying.Asking: return "waiting for the answer · press to start";

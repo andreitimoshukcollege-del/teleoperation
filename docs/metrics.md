@@ -128,15 +128,19 @@ could only disagree with them.
 **Live link health (the headset's status line; diagnostics, never results).** When the robot is far away the link's own
 delay, jitter and loss are real, not emulated, so the headset shows them, from the joint-state frames over the last 5 s
 (`Teleop.RobotArm.Operator.LiveLinkMeter`, docs/adr/0034 amendment 8):
-- **ping** — `ClockSync`'s last round trip (ms);
+- **ping** — the last round trip measured (ms), by `ClockSync.RoundTripTicks`, whether or not `ClockSync` accepted it for its
+  offset: it rejects slow ones, so its own last one stays low for a while after the network gets worse;
 - **lag** — the median `owd_downlink_ms` of the window: arrival minus the robot's send stamp put on the headset's clock by
   `ClockSync`; shown only once it has synced;
 - **jitter** — `net_downlink_jitter_ms` exactly as above (RFC 3550 A.8, raw stamps and each side's own tick rate), smoothed
   over every frame since the stream (re)started;
-- **loss** — `1 − received / (last sequence − first sequence + 1)` over the window's frames: downlink only, and by the
+- **loss** — the share of frames that never arrived, whatever order the others came in: `1 − received / (last sequence −
+  first sequence + 1)`, where `received` is how many different numbers from first to last have arrived, in order or late.
+  `first` is the window's oldest in-order frame, `last` the newest in-order frame that arrived at least 0.5 s ago
+  (`SettlingSeconds`): a younger gap may still be under way and is not judged yet. Downlink only, and by the
   sender's sequence numbers rather than the transport-boundary counts below, which the headset cannot see for a remote
   robot. A duplicate or reordered frame is counted once; a sequence that jumps by over 1000 (a RobotHost restart) restarts
-  the window.
+  the window. Lag and jitter leave out the frames that others overtook.
 None of these is recorded; a session's citable network figures are still the recorded `owd_*` and the analysis below.
 
 **Loss rate** — fraction of sent datagrams never received.

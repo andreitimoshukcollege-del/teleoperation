@@ -321,7 +321,8 @@ remotely".
   the renderer and the reported opening use them (`SimModel.finger_value`).
 - **The real network, live.** `LiveLinkMeter` (Core) takes every joint-state frame and gives, over the last 5 s, the median
   one-way delay to the headset (lag), RFC 3550 jitter, and downlink loss by sequence number; the round trip is
-  `ClockSync`'s. The JetRover scene's twin status line reads `live · ping N ms · lag N ms · jitter N ms · loss N%`
+  the last one measured (until 2026-12-31 it was the last one `ClockSync` accepted, and a frame that others overtook counted
+  as lost). The JetRover scene's twin status line reads `live · ping N ms · lag N ms · jitter N ms · loss N%`
   (docs/metrics.md §3, "Live link health"). Diagnostics only; nothing is recorded.
 - **`just isaac-relay`** builds into its own folder, so a running relay no longer locks `core-check`'s build of
   `Teleop.Eval`.

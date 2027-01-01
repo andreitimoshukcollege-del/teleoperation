@@ -3,7 +3,7 @@
 ## Status
 
 Accepted by the user, 2026-12-31 ("yes build the network in as an optional second pass"). Written before the code was joined,
-and brought up to date the same evening, when the choice had become stricter ("The choice became stricter"). Counted on
+and brought up to date the same evening, when the choice had become stricter and the pass had learned to decline. Counted on
 simulated tables; also run on five recordings of the lab, never in a session with the robot. The figures come from trials, not
 from `results/`, so none is citable.
 
@@ -16,8 +16,10 @@ from `results/`, so none is citable.
   Every other thing keeps its bytes, with one exception: a rough neighbour loses the pieces of its surface that are the new
   body's own.
 - It runs only when asked for. Without it every scan is byte for byte what it was.
+- It declines when the arm camera's pictures share no points with a fixed camera's.
 - With an older, simpler choice 28 -> 33 of 73 things were right on ten simulated tables nobody had looked at. None was lost.
 - With today's choice, on ten other tables nobody had looked at: OPEN-UNSEEN.
+- Every count had the arm camera's depth, which the robot's usual scan doesn't record. Without it: OPEN-NODEPTH.
 - Its worst fault: two things that touch can become one body.
 
 **Words.** *Right* is as in ADR 0040, amendment 22: every edge within 3 mm or 2 %, and limits for place, turn and surface.
@@ -57,18 +59,29 @@ nobody had opened, 73 things, each program counted once:
 - 36 rules were tried on 25 known tables (the even half). The best one was written down, and then counted once on 25 others
   (the odd half). It asks for a second body of the same size, and for most of the depth pictures. So the even half flatters
   it.
-- From stored fits it won 13 things and lost 2 on the odd half (82 to 93 right, of 186), and won 15 and lost none on the even
-  half (92 to 107, of 178).
 - It was made after the first count. So for it those ten tables are known ones, and "nobody had looked" doesn't hold.
-- With the finished command, from the recordings to the new file: the ten tables of the first count OPEN-TEN; the even half
-  OPEN-EVEN.
+- Counted with the bodies and fits of an earlier run:
 
-**A table of the lab showed a fault.** On four of five recordings nothing is doubted (highest score 0.493), and the file stays
-as it is to the byte. On the fifth, of 3 December 2026, the first version made the width of two boxes worse: one went from 5
-mm too narrow to 10 mm too wide, one from 1 mm to 4 mm off. The stricter choice refused the first and still took the second.
-The cause: the pass also judged with depth pictures of the arm camera whose place sideways nobody had checked, 263 of 399 that
-day. Such a picture is right in height only, and can stand some mm beside the thing. Now only checked ones are used. On that
-recording: OPEN-LAB.
+| tables | right before -> after | won | lost |
+|---|---|---|---|
+| the ten of the first count, 73 things | 28 -> 33 | 5 | 0 |
+| even half, 25 tables, 178 things | 92 -> 107 | 15 | 0 |
+| odd half, 25 tables, 186 things | 82 -> 93 | 13 | 2 |
+
+- The whole command, from the recordings to the new file, ran on the ten with the older choice: 28 -> 33 right, none lost, 50 ->
+  54 within 10 mm, 5 -> 2 missing, 4 -> 10 joined. 19 things were doubted and 15 replaced. Today's choice replaces nine of them.
+
+**A table of the lab showed a fault.** On the recording of 3 December 2026 the first version made the width of two boxes worse:
+one went from 5.3 mm too narrow to 10.5 mm too wide, the other from 0.8 mm too narrow to 4.2 mm too wide. The stricter choice
+left the first as it was and still made the second 4.8 mm too wide.
+
+- **The cause.** That day the arm camera's pictures shared no points with either fixed camera's. So the arm was placed by
+  surfaces alone, and nothing says for sure where it stood. With such pictures the pass took wrong bodies.
+- **The rule.** The pass now declines such a scan, and one made without a sweep of the arm (Decision, 1). So it runs only where
+  it was counted. **This rule was chosen after that day had failed.** On the simulated tables it declines almost never: of the
+  25 of the even half, one shared no points.
+- **The lab's five recordings with today's pass.** Three decline: 3 December, and two made without a sweep. On the other two, of
+  15 and 20 December, nothing is doubted, and the file stays as it is to the byte.
 
 ## Decision
 
@@ -76,6 +89,11 @@ recording: OPEN-LAB.
 
 After a finished scan and only on request. The first scan is there after about 45 seconds as before, can be used at once, and
 is kept.
+
+It runs only when the arm camera's pictures share points with at least one fixed camera's: at least 4 pictures, the scan's own
+limit (`armplace.LEAST`). Otherwise, and when the scan was made without a sweep of the arm, it declines before the network is
+loaded. It leaves the file as it is, says why, also in the headset's status line, and ends with exit code 0. The summary
+(`--json`) has it as `declined`.
 
 ### 2. How it decides
 
@@ -119,7 +137,8 @@ Measured on an RTX 5090:
 - 19 to 20 GB of the card's memory, and 25 GB of disk.
 - 13 s to load the network, then 6.3 s a body in the middle, with two to four bodies for each doubted thing.
 - 1 to 56 s a table for the fit, on 8 processor cores.
-- 2 to 3 s for a whole pass when nothing is doubted. Otherwise OPEN-TIME.
+- 2 to 3 s for a whole pass when nothing is doubted. Otherwise 173 s in the middle of ten tables and 252 s at most (with the older
+  choice).
 - At most 2.5 s and 3 to 23 MB a scan for what the build keeps.
 
 ## What it can't do
@@ -146,10 +165,13 @@ Measured on an RTX 5090:
 - **For things the scan lost.** One right of nine is too few.
 - **Asking also that the body beats the old part moved to its own best place.** It held on the lab's table, but on the even
   half it won only 10 things of the 15.
+- **Judging only with the arm's depth pictures whose place sideways was checked** (263 of 399 on 3 December were not). It was
+  built (956c3f15) and taken back (729935e8): the second box still got 4.8 mm too wide, and it changes every score.
 
 ## Open
 
 - Whether to recommend it. The count on the ten other unseen tables ("In short") decides that.
 - How to keep touching things apart.
+- How good it is on scans built without the arm camera's depth ("In short").
 - It was never tried with the robot or with the headset.
 - A later quick re-scan doesn't know yet that a part came from the network.

@@ -493,6 +493,8 @@ pictures clearly better and a second body has the same size. Nothing calls it by
   `RECON_SHAPE_NET`: its folder, or a whole command; `~` is the home there. 22 GB of free GPU memory. The run's
   `scan.state`. A run without one is built once more from its recordings first; `keep_state=true` at the scan saves that.
   A re-scan that took things over from the scan before it can't have a second pass: make a full scan.
+- **When it declines.** When fewer than 4 of the arm camera's pictures share points with a fixed camera's, or the scan had no
+  sweep, it leaves the scan as it is, says why, also in the headset's status line, and ends with 0.
 - **Which scan.** The last finished run on the GPU machine, or `run=<name>`.
 - **How long.** Some minutes: 3.6 for two doubted things (measured once, 2026-12-31). The network loads in 13 s and takes
   about 6 s a body, at most 20, with two to four bodies for each doubted thing; the fit comes after it. It waits up to
@@ -502,9 +504,9 @@ pictures clearly better and a second body has the same size. Nothing calls it by
 - **A pass that was stopped** keeps its finished bodies in the run's `second/work/` on the GPU machine; the next call goes on there.
 - **How to go back.** The first scan stays beside the new one as `scan.first.tscan`, in the run's `out/` on the GPU machine
   and in the second pass's local run folder: `just recon-deliver <that folder>/scan.first.tscan`. `scan.tscan` there is the new one.
-- **Exit codes.** 0: done, also when nothing was replaced. 1: failed. 2: wrong use, no network, or this run can't have a
-  second pass. 75: another run holds the lock, or the GPU stayed busy. After anything but 0 the scan on offer is the one
-  from before, unless the message says that the delivery failed: then the new scan is in the local run folder.
+- **Exit codes.** 0: done, also when nothing was replaced or it declined. 1: failed. 2: wrong use, no network, or this run
+  can't have a second pass. 75: another run holds the lock, or the GPU stayed busy. After anything but 0 the scan on offer
+  is the one from before, unless the message says that the delivery failed: then the new scan is in the local run folder.
 
 **The Femtos through femtod (2026-12-17).** The robot's resident service femtod (docs/femtod-protocol.md)
 keeps both Femtos streaming into a ring, so a capture no longer stops the camera senders or starts the

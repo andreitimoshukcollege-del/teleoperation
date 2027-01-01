@@ -90,6 +90,15 @@ namespace Teleop.XR.Editor
             }
         }
 
+        /// <summary>A sign that keeps its box whatever it says: a long text breaks into lines, then shrinks, no further than to <paramref name="smallest"/>.</summary>
+        public static void KeepInBox(TextMeshPro label, float smallest)
+        {
+            label.textWrappingMode = TextWrappingModes.Normal;
+            label.fontSizeMax = label.fontSize;
+            label.fontSizeMin = smallest;
+            label.enableAutoSizing = true;
+        }
+
         /// <summary>A 3D TextMeshPro label; a line is about <paramref name="fontSize"/> / 10 metres tall.</summary>
         public static TextMeshPro Label(string name, Transform parent, Vector3 localPosition, Quaternion localRotation,
             string text, float fontSize, Color color, Vector2 size, TextAlignmentOptions alignment = TextAlignmentOptions.Center,

@@ -51,6 +51,7 @@ FOOT_MARGIN = 0.005                  # m; how far inside the foot the centre of 
 FOOT_SLOPE = 0.10                    # ... or this share of its height over the foot, if that is more (about 6 degrees of tilt)
 PLATE = 0.002                        # m; thickness of the unseen plates, and the least of a box that stands in for a thing
 SLAB = 0.04                          # m; thickness of the table's slab
+TABLE_OFF = 0.001                    # m; the table's outline is convex when no corner of it lies further inside its hull
 MAX_PIECES = 32                      # of a thing (format)
 MAX_POINTS, MAX_POINTS_MANY = 64, 32  # corners of a piece (format, PhysX); of each piece when a thing has more than 4
 MAX_THINGS, LAST_PLACE = 32, 199     # things that can move, and the highest place in the file's table they may have (format)
@@ -598,6 +599,96 @@ def _corners(poly, most):
     return ring
 
 
+def _cross2(a, b, c):
+    return float((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+
+
+def _convex_parts(ring):
+    """A simple polygon (2-D, counter-clockwise) as convex polygons that share edges: ears cut off, then joined again where the
+    union is convex (Hertel and Mehlhorn). None when it crosses itself."""
+    left, tri = list(range(len(ring))), []
+    while len(left) > 3:
+        for k in range(len(left)):
+            a, b, c = left[k - 1], left[k], left[(k + 1) % len(left)]
+            if _cross2(ring[a], ring[b], ring[c]) <= 0:
+                continue
+            if not any(min(_cross2(ring[a], ring[b], ring[q]), _cross2(ring[b], ring[c], ring[q]), _cross2(ring[c], ring[a], ring[q])) >= 0
+                       for q in left if q not in (a, b, c)):
+                tri.append([a, b, c])
+                left.pop(k)
+                break
+        else:
+            flat = [k for k in range(len(left)) if abs(_cross2(ring[left[k - 1]], ring[left[k]], ring[left[(k + 1) % len(left)]])) < 1e-10]
+            if not flat:
+                return None
+            left.pop(flat[0])
+    tri.append(left)
+    k = 0
+    while k < len(tri):
+        edges = {(a, b): i for i, p in enumerate(tri) for a, b in zip(p, p[1:] + p[:1])}
+        for a, b in zip(tri[k], tri[k][1:] + tri[k][:1]):
+            j = edges.get((b, a))
+            if j is None or j == k:
+                continue
+            p, q = tri[k], tri[j]
+            x, y = p.index(b), q.index(a)
+            u = p[x:] + p[:x] + (q[y:] + q[:y])[1:-1]                    # b ... a, then the other's from a to b
+            if all(_cross2(ring[u[i - 2]], ring[u[i - 1]], ring[u[i]]) >= -1e-10 for i in range(len(u))) and len(u) <= MAX_POINTS // 2:
+                tri[k] = u
+                tri.pop(j)
+                k = -1
+                break
+        k += 1
+    return [ring[p] for p in tri]
+
+
+def table_pieces(outline, n, d):
+    """The table's slab from the outline its part tells (docs/recon-scan-format.md): one hull when it is convex to TABLE_OFF, else
+    convex pieces. Holes are not cut out. None when the outline cannot be used."""
+    E, loops = _frame(n), []
+    for p in outline:
+        a, b = (np.asarray(p[k], float) @ E[:2].T for k in ("from", "to"))
+        if not loops or np.linalg.norm(loops[-1][-1] - a) > 1e-4:
+            loops.append([a])
+        loops[-1].append(b)
+    hull = lambda ring: {"hull": _r(np.concatenate([ring @ E[:2] - d * n, ring @ E[:2] - (d + SLAB) * n]))}
+    out, first = [], 0.0
+    for ring in (np.array(x[:-1]) for x in loops if len(x) > 3):
+        q = np.roll(ring, -1, 0)
+        area = float((ring[:, 0] * q[:, 1] - ring[:, 1] * q[:, 0]).sum())
+        first = first or area
+        if area * first < 0:
+            continue                                                     # a hole
+        ring = ring if area > 0 else ring[::-1]
+        h = ConvexHull(ring)
+        if h.equations[:, :2].shape[0] and (-(ring @ h.equations[:, :2].T + h.equations[:, 2]).max(1)).max() <= TABLE_OFF:
+            out.append(hull(_corners(ring, MAX_POINTS // 2)))
+            continue
+        for tol in (0.001, 0.002, 0.004, 0.008):
+            parts = _convex_parts(ring[_thin(ring, tol)])
+            parts = parts and [p for p in parts if ConvexHull(p).volume > 1e-6]
+            if parts and len(parts) + len(out) <= MAX_PIECES:
+                break
+        else:
+            return None
+        out += [hull(p) for p in parts]
+    return out or None
+
+
+def _thin(ring, tol):
+    """The corners of a closed ring that matter: the ones nearest to the line through their neighbours go first, up to tol off it."""
+    k = list(range(len(ring)))
+    while len(k) > 4:
+        p, x, q = ring[np.roll(k, 1)], ring[k], ring[np.roll(k, -1)]
+        w = q - p
+        off = np.abs((x - p)[:, 0] * w[:, 1] - (x - p)[:, 1] * w[:, 0]) / np.maximum(np.linalg.norm(w, axis=1), 1e-9)
+        i = int(np.argmin(off))
+        if off[i] > tol:
+            break
+        k.pop(i)
+    return k
+
+
 def _plate(poly, E, m, c, thick, most=16):
     """A plate with one face in the plane m.p = c over the outline poly (2-D, in E); it goes ``thick`` along m. base_link."""
     P = _corners(poly, most) @ E[:2]
@@ -999,9 +1090,12 @@ def _blocks(scan, boxed, fits):
         with _work(t):
             _stand(t, by, solid, n, E)
 
-    top = _corners(np.concatenate(outline), 32) @ E[:2] - d * n
+    pieces = table_pieces((meta.get("support") or {}).get("outline") or [], n, d)
+    if not pieces:                                                               # a scan that tells no outline
+        top = _corners(np.concatenate(outline), 32) @ E[:2] - d * n
+        pieces = [{"hull": _r(np.concatenate([top, top - SLAB * n]))}]
     whole = {"version": VERSION, "tool": TOOL,
-             "table": {"normal": _r(n, 6), "d": round(d, 5), "pieces": [{"hull": _r(np.concatenate([top, top - SLAB * n]))}]},
+             "table": {"normal": _r(n, 6), "d": round(d, 5), "pieces": pieces},
              "floor": {"height": round(floor, 4)},
              "friction": {"static": FRICTION_STATIC, "dynamic": FRICTION_DYNAMIC, "restitution": RESTITUTION},
              "friction_source": "assumed", "mass_source": "assumed"}

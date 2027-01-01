@@ -13,21 +13,35 @@ namespace Teleop.RobotArm.Operator
     /// <item><b>Jitter</b>: RFC 3550 interarrival jitter (<c>net_downlink_jitter_ms</c>), from each side's raw stamps and own tick
     /// rate, so no clock offset enters it.</item>
     /// <item><b>Loss</b>: the share of frames the window's sequence numbers say were sent and never arrived, downlink only (the
-    /// headset cannot see what the robot never received).</item>
+    /// headset cannot see what the robot never received). A frame that others overtook has arrived and is not lost; numbers
+    /// younger than <see cref="SettlingSeconds"/> are not judged yet.</item>
     /// </list>
-    /// The round trip is <c>ClockSync</c>'s own and not kept here. Diagnostics, never results: a frame the robot did not send
+    /// Lag and jitter are taken from the frames in order only. The round trip is not kept here. Diagnostics, never results: a frame the robot did not send
     /// (a RobotHost restart) restarts the window. Allocation-free after construction; no clock of its own.
     /// </summary>
     public sealed class LiveLinkMeter
     {
         public const double WindowSeconds = 5.0;
+
+        /// <summary>
+        /// How long a missing number may still be under way before it counts as lost. Half a second is several times the
+        /// spread of a bad network (60 ms of jitter), and leaves nine tenths of the window to judge.
+        /// </summary>
+        public const double SettlingSeconds = 0.5;
+
         private const int Capacity = 1024;
+
+        /// <summary>Sequence numbers remembered as received. A power of two, so that a number keeps its slot across the uint's wrap.</summary>
+        private const int MarkCapacity = 4096;
 
         private readonly long _tps;
         private readonly long[] _arrival = new long[Capacity];
         private readonly uint[] _sequence = new uint[Capacity];
         private readonly double[] _owdMs = new double[Capacity];
         private readonly double[] _sorted = new double[Capacity];
+        // Slot sequence % MarkCapacity holds sequence + 1 once that number has arrived, in order or late; 0 is empty.
+        private readonly long[] _received = new long[MarkCapacity];
+        private long _now = long.MinValue;
         private int _head, _count;
         private bool _hasPrevious;
         private long _previousArrival, _previousSend, _previousSendTps;
@@ -41,7 +55,7 @@ namespace Teleop.RobotArm.Operator
             _tps = ticksPerSecond;
         }
 
-        /// <summary>Frames in the window.</summary>
+        /// <summary>Frames in the window that came in order: those lag and jitter are taken from.</summary>
         public int Frames => _count;
 
         /// <summary>RFC 3550 interarrival jitter (ms), smoothed over every frame since the last restart.</summary>
@@ -57,7 +71,13 @@ namespace Teleop.RobotArm.Operator
             if (_hasPrevious)
             {
                 int step = unchecked((int)(sequence - _previousSequence));
-                if (step <= 0 && step > -1000) return; // a duplicate or a late one: not counted twice
+                if (step <= 0 && step > -1000)
+                {
+                    // A late one has arrived, so it is not lost; a duplicate sets the same mark again. Neither enters lag or jitter.
+                    MarkReceived(sequence);
+                    return;
+                }
+
                 if (step > 1000 || step <= -1000)
                 {
                     Reset(); // the robot started counting again
@@ -72,6 +92,8 @@ namespace Teleop.RobotArm.Operator
                 _jitterMs += (d - _jitterMs) / 16.0;
             }
 
+            MarkReceived(sequence);
+            if (arrivalTicks > _now) _now = arrivalTicks;
             _hasPrevious = true;
             _previousArrival = arrivalTicks;
             _previousSend = robotSendTicks;
@@ -95,6 +117,7 @@ namespace Teleop.RobotArm.Operator
         /// <summary>Drops what is older than the window at <paramref name="now"/>; call before reading.</summary>
         public void Trim(long now)
         {
+            if (now > _now) _now = now;
             long oldest = now - (long)(WindowSeconds * _tps);
             while (_count > 0 && _arrival[_head] < oldest)
             {
@@ -103,17 +126,35 @@ namespace Teleop.RobotArm.Operator
             }
         }
 
-        /// <summary>The share of the window's frames, by sequence number, that never arrived (0..1); 0 with fewer than two.</summary>
+        /// <summary>
+        /// The share of the window's frames, by sequence number, that never arrived (0..1), whatever order the others came in.
+        /// Judged from the window's first number to the newest that arrived at least <see cref="SettlingSeconds"/> ago; 0 while
+        /// those are fewer than two.
+        /// </summary>
         public double LossFraction
         {
             get
             {
-                if (_count < 2) return 0;
-                uint first = _sequence[_head], last = _sequence[(_head + _count - 1) % Capacity];
-                double expected = unchecked(last - first) + 1.0;
-                return expected > _count ? 1.0 - _count / expected : 0.0;
+                long settled = _now - (long)(SettlingSeconds * _tps);
+                int n = _count;
+                while (n > 0 && _arrival[(_head + n - 1) % Capacity] > settled) n--;
+                if (n < 2) return 0;
+
+                uint last = _sequence[(_head + n - 1) % Capacity];
+                uint span = unchecked(last - _sequence[_head]);
+                int expected = span < MarkCapacity ? (int)span + 1 : MarkCapacity; // the newest ones, if the marks don't reach back
+                int missing = 0;
+                for (int i = 0; i < expected; i++)
+                {
+                    uint sequence = unchecked(last - (uint)i);
+                    if (_received[sequence % MarkCapacity] != (long)sequence + 1) missing++;
+                }
+
+                return missing / (double)expected;
             }
         }
+
+        private void MarkReceived(uint sequence) => _received[sequence % MarkCapacity] = (long)sequence + 1;
 
         /// <summary>The window's median one-way delay (ms); NaN until a frame with synced clocks has come.</summary>
         public double LagMs
@@ -138,6 +179,8 @@ namespace Teleop.RobotArm.Operator
             _head = _count = 0;
             _hasPrevious = false;
             _jitterMs = 0;
+            _now = long.MinValue;
+            Array.Clear(_received, 0, MarkCapacity); // the next count may use the same numbers again
         }
     }
 }

@@ -416,6 +416,39 @@ for up to 14 s, and one of them for good. Now:
   hidden keeps its top.
 - **A much too large outline is replaced.** When as much of a new thing is seen as before and its hull is more than 1.4 times smaller, the
   later outline takes the place of the earlier one, under the same number. Before, only a better seen one did.
+- **A look without a steady reading is no look** (2027-01-01). A place that one look found is given up after two more looks in vain. A look
+  counts only if at least 30 % of what the cameras can see there of the thing has a reading that the picture before had too. Otherwise it
+  says nothing for the place and nothing against it, and the thing is looked for again. Reason: a block that had been brought back and
+  stood free was told `gone`, once for good: the pictures came so far apart that the search was given none of their readings. The operator
+  would have seen it vanish from the copy.
+- **A camera's picture before confirms the next one, up to 4 s later.** Before, two readings more than 1 s apart never confirmed each
+  other. With slower pictures no place was ever seen empty, and no new thing ever came. Now moved, taken and new things are told with
+  pictures 1 to 3 s apart too, only later. Reason for 4 s: pictures 3 s apart, each up to a third late, still count, and in the slowest
+  recorded runs only 7 of 1340 gaps were longer. The longer it is, the more can have been moved and put back in between unseen.
+- **Above 4 s a picture stands alone.** What it shows empty is `unsure`: not `gone`, and not still `there`. What was already `gone` stays so.
+  If the other camera's pictures come fast enough, that one answers alone.
+- **What waits for a next picture waits for slow ones too:** the second look at a small step (2 s), a group that a picture lacks (1 s), and
+  a new thing that is looked for (1.5 s) get 2.5 times the time between a camera's pictures, if that is over 1 s. So with pictures 3 s
+  apart a new thing that was taken away stays `unsure` for up to 7.5 s, not 1.5 s. Two cameras that see a new thing in turn see two sides of
+  it: each is then compared with what the same camera saw before, or the thing would seem to move with every picture.
+- **With slow pictures a missing thing is looked for first, and longer.** One search goes with each picture. Things that seemed to have
+  made a small step kept taking the turns, and a block that stood free again was told `gone` before its second look. With pictures more
+  than 1 s apart a missing thing now goes before those, and the time in which it may stay `unsure` is 8 s or 5 times the time between
+  pictures, whichever is longer: 15 s at 3 s. Where everything measured fits the thing but the search can't decide between two places, a
+  place that one look found is given up after four looks in vain, not two. The price: a thing that was really taken can be told later.
+- **Not repaired: a known thing can still be told `gone` while it stands there.** On the recorded pictures of one run with slow pictures a
+  block that stood free again was told `gone` for 3.2 s, and a new thing was told at its own place for 4.0 s, until the block was found.
+  Probably the search hadn't found it before the time for it was over. In two runs a block that a person was just moving was told `gone`
+  for 1.0 and 1.1 s, where it was still told `there` before. Both came with the rules of 2027-01-01.
+- **Not repaired: a false new thing with very slow pictures.** With one picture every 2.5 s, from a recording thinned on purpose, a new
+  thing 64 mm high was told where nothing had been put, and it stayed. Probably a surface that the scan couldn't see came into view when
+  the thing in front of it left. None of the fifteen recorded runs showed it.
+- **Figures.** Six simulated runs of one story with the rules of 2026-12-31 (seeds 1 to 3, then the new seeds 4 to 6): every new thing came
+  into the copy, 5.0 to 12.7 s after it was put down, and was 77 to 78 mm high after its push (really about 80). In the three runs before,
+  one never came and one grew to 321 mm. With seeds 2 and 4 a block that stood free was told `gone` and left the copy, which led to the
+  rules of 2027-01-01. Those have only seen recorded pictures so far, of fifteen runs: seeds 2 and 4 are right now, and so are eleven
+  others. Every new thing is there at the end, 76 to 78 mm high, its middle 2 to 5 mm off. A taken thing is told `gone` for good 1.4 to
+  8.1 s after it left the table; with the pictures of the three slow runs it was 3.8 to 13.8 s before and is 4.4 to 8.1 s now.
 - **Still open.**
   - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one
     that was pushed can be listed at both places for up to 1.5 s, or up to 12 s while the arm hides one of them. No run showed that.

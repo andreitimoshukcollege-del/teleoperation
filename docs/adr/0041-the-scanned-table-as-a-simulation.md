@@ -399,14 +399,69 @@ for up to 14 s, and one of them for good. Now:
 - **Why the two rules about new things:** three runs without them lost 1 of 15 moved things, for good. One look had found a missing
   block in a new thing of about its size, and the new thing left the list. With that false find forced on the recorded pictures of two
   runs, the new thing now stays in the list.
-- **Still open.** The first two were seen once each in the three runs, and the code before this change does the same on the same
-  pictures:
-  - A known thing that the search finds 6 to 10 mm beside its true place can stay `unsure` for a minute. Anything new could be that
-    thing, so in one run a new thing that was put down meanwhile was kept out of the copy to the end, for 61 s.
-  - A new thing that was pushed came back under another number, 320 mm tall instead of 78. The copy took the old one out and put the
-    other in 0.67 s later. That is the one lost thing above.
+- **A thing that is found in the air has no place** (2026-12-31). A place more than 25 mm over the table counts only if the thing stands
+  on something: lowered onto the table it would be hidden in that. If the cameras see through it there, somebody is carrying it, so it
+  is searched again and doesn't count as searched in vain. Reason: a block in the gripper was placed in the air, and was `unsure` from
+  the moment it was set down. A second look that finds it more than 12 mm higher or lower than the first doesn't confirm a place either,
+  however unsure the looks are of its turn: it was on its way down,
+  and is looked at again without the longer wait after a wrong place.
+- **A wrong place is let go.** Where a thing was placed, the pixels that never had a depth of it count as well: measured more than 25 mm
+  behind it they say that it isn't there, measured on it that it is. Reason: a place where the thing never was has hardly any other
+  pixels, so nothing said that it was empty. Where the scan has the thing they don't count: a thing that depth can't see would be `gone`.
+- **An unsure thing that is seen in its place holds nothing back.** If at least 70 % of what is measured where it stands fits it, a new
+  thing elsewhere isn't marked as possibly that one (`could_be`). Only what lies right beside it is, because it may be a strip of the
+  thing itself after a small step. Reason: a thing can stay `unsure` for long, and RobotHost doesn't add what may be a known one.
+- **One stray pixel is no part of a new thing.** What lies over a gap of more than 30 mm in height within a group is dropped when it is
+  less than 2 % of the points or lies mostly beside the arm's pixels. Reason: a single pixel of the arm made a pushed thing of 78 mm
+  come back 320 mm tall and under another number: the one moved thing that was out of the copy for 0.67 s. A tall thing whose middle is
+  hidden keeps its top.
+- **A much too large outline is replaced.** When as much of a new thing is seen as before and its hull is more than 1.4 times smaller, the
+  later outline takes the place of the earlier one, under the same number. Before, only a better seen one did.
+- **A look without a steady reading is no look** (2027-01-01). A place that one look found is given up after two more looks in vain. A look
+  counts only if at least 30 % of what the cameras can see there of the thing has a reading that the picture before had too. Otherwise it
+  says nothing for the place and nothing against it, and the thing is looked for again. Reason: a block that had been brought back and
+  stood free was told `gone`, once for good: the pictures came so far apart that the search was given none of their readings. The operator
+  would have seen it vanish from the copy.
+- **A camera's picture before confirms the next one, however slowly they come.** Before, two readings more than 1 s apart never
+  confirmed each other. With slower pictures no place was ever seen empty, and no new thing ever came. Now both are told, only later.
+  The longer a picture takes, the more can have been moved and put back in between unseen.
+- **With slow pictures a missing thing is looked for first.** One search goes with each picture. Things that seemed to have made a small
+  step kept taking the turns, and a block that stood free again was told `gone` before its second look. With pictures more than 1 s
+  apart a missing thing now goes before those.
+- **A new thing that one picture lacks doesn't start again.** With pictures more than 1 s apart it may be missing for 2.5 times the time
+  between them, not for 1 s: the picture after the one without it isn't confirmed either. Only a test needs this; it changed nothing in
+  the recorded pictures below.
+- **A thing isn't `gone` while something new stands where the simulation has it.** That may well be the thing itself. Reason: in one
+  recording the time for the search was over before it had found a block that stood in plain view, and the block was out of the copy for 6 s.
+- **A side of a known thing that the scan never saw is no new thing.** What stood in front of a known thing when the table was scanned hid
+  a side of it, and the scan's shape ends too early there. When the front one was taken away between two pictures, that side was told as a
+  new thing and stayed in the copy. Now new surface within 15 mm of a known thing that stands belongs to that thing, if more than half of
+  it lies where the scan saw something nearer and no camera has seen deeper in two pictures running.
+- **Figures** (simulated runs of one story; not in `results/`, so not citable). Six runs with the rules of 2026-12-31 (seeds 1 to 3, then
+  the new seeds 4 to 6): every new thing came into the copy, 5.0 to 12.7 s after it was put down, and was 77 to 78 mm high after its push
+  (really 81). In the three runs before, one never came and one grew to 321 mm. With seeds 2 and 4 a block that stood free was told `gone`
+  and left the copy, which led to the rules of 2027-01-01. With those:
+  - **Three new runs, seeds 7 to 9, each once:** at the end everything stands in the copy in its place, and nothing that stood was ever out
+    of it. The new thing came after 5.4 to 7.1 s and was 77 to 78 mm high, the one that was taken left after 2.3 to 2.8 s.
+  - **Seed 7 again with slow pictures** (1.2 to 3.8 s apart): right as well, only later. The new thing came after 12.9 s, the one that
+    was taken left after 16.2 s.
+  - **The recorded pictures of fifteen runs,** replayed, one of them also with the picture times of a slower run: all 16 replays
+    right, every thing at most 9 mm from its place.
+  - **Six of those runs thinned on purpose,** each to two speeds, with a picture every 1.6 to 3.4 s (median): in none of the twelve
+    replays did a thing that stands leave the copy for more than 0.5 s, or a thing come into it that was never on the table. Six end
+    right; there two pictures were never more than 6.2 s apart. The thing that was taken left after 9 to 20 s, and the new one came after
+    8 to 32 s. In the other six the longest waits for a picture were 9 to 20 s, and at the end the copy is wrong in two or three things:
+    the one that was taken still stands in it, a block that was moved by 13 cm stands at its old place, marked as not known, and the new
+    thing came 12 to 56 s after it stood, or is still where it was before its push, 46 mm off.
+- **Still open.**
   - Beside the arm a new thing can be missing from the list for 1 to 1.8 s (in one replay, before this change too). By the code, one
     that was pushed can be listed at both places for up to 1.5 s, or up to 12 s while the arm hides one of them. No run showed that.
+  - With slow pictures it can take up to a minute until a new thing is in the copy: 56 s in one replay, with up to 20 s between two
+    pictures.
+  - With pictures more than 2 s apart a step of 2 cm stays `unsure`, if the cameras can't see the old place empty. A new thing that is
+    pushed, and that one picture then lacks, leaves the list for three pictures and comes back under a new number (both seen in tests).
+  - A thin new thing within 15 mm of a known one, where no camera ever saw the place empty, is taken for a side of that one.
+  - None of this has run with a headset or at the robot.
 
 How a correction is carried out:
 

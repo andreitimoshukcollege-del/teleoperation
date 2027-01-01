@@ -20,6 +20,8 @@ import numpy as np
 from scipy.spatial import ConvexHull, QhullError, cKDTree        # report.convex's too: loaded now, not with the first new thing
 
 from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing, unsure
+from .state import pause
+from .view import table_top
 
 CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
 MARGIN_M = 0.15             # the map goes this far beyond the table
@@ -39,7 +41,8 @@ REST_M = 0.035              # its lowest reading is at most this far above what 
 BESIDE_PX = 4               # this near the robot's pixels it may be the robot
 BESIDE = 0.03               # ... when this share of its pixels are
 PERSON_M2 = 2e-3            # so much that moves, or comes from outside, is a person
-RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found
+RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found; and from one
+                            # that stands, a side of it that was covered when the scan was made
 THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
 SHIFTED = 0.3               # so much of a new thing's pixels no longer in front of what is known: it isn't quite there any more, and is looked for
 LEFT = 0.6                  # ... and so much: nothing of it is there
@@ -58,7 +61,9 @@ ALIKE_M = 0.0007            # two turns whose distances differ by less than this
 TURNS, APART = 36, np.radians(20)               # turns tried about the vertical; two that are nearer than this are one
 TOLD = 7                    # other poses told at most: a reader holds eight
 ERROR_MM, ERROR_DEG = 2.0, 2.0                  # one sigma of a new thing's move: two looks at a thing that rests, through its hulls
-MISSED_S = 1.0              # a group not seen so long starts again
+GAP_M, FEW = 0.030, 0.02    # what lies over a gap of this height and is so small a share of a group is no part of the thing
+MISSED_S = 1.0              # a group not seen so long starts again; with slow pictures 2.5 times as long as they are apart: one without a reading also
+                            # keeps the one after it from being confirmed
 COVER_PX, COVER_M = 4, 0.02  # a point so far behind the nearest thing in its square of the colour picture is not what that picture shows there
 LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
 
@@ -134,6 +139,16 @@ def _light(v):
     return float(abs(np.median(np.log((now[m].sum(1) + 3) / (ref[m].sum(1) + 3))))) if m.any() else 0.0
 
 
+def _stray(z, beside):
+    """From which height on the points of a group are no part of the thing: over a gap, and few or most of them beside the robot. inf: none."""
+    o = np.argsort(z)
+    z = z[o]
+    for i in np.flatnonzero(np.diff(z) > GAP_M) + 1:
+        if len(z) - i < FEW * len(z) or beside[o[i:]].mean() > 0.5:
+            return z[i]
+    return np.inf
+
+
 def _hull(P, rest):
     """The closed hull of points and of where they stand, never a sheet."""
     P = np.concatenate([P, np.c_[P[:, :2], np.full(len(P), rest)]])
@@ -141,6 +156,10 @@ def _hull(P, rest):
     if np.ptp(P @ n) < THICK_M:
         P = np.concatenate([P - n * THICK_M / 2, P + n * THICK_M / 2])
     return convex(P)
+
+
+def _bulk(P, rest):
+    return ConvexHull(_hull(P, rest)[0]).volume
 
 
 def _planes(V):
@@ -298,13 +317,16 @@ class New:
 
     def __init__(self, scene):
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
-        self.scene, self.tracks, self.count = scene, [], 0
+        self.scene, self.tracks, self.count, self.cams = scene, [], 0, {}
+        self.slow = 0.0                         # state.pause of these cameras
+        self.deepest = {}                       # {camera: the farthest each of its pixels ever measured twice running, m}
+        self.sides = {}                         # the planes of the known things' hulls
         self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
         self.loose = []                         # what hangs together in the last pictures, groups or not: (cells, area)
         self.ok = len(V) > 0
         if not self.ok:
             return
-        self.top = self._top(scene)
+        self.top = table_top(scene)
         self.lo = V[:, :2].min(0) - MARGIN_M
         self.shape = tuple(np.ceil((V[:, :2].max(0) + MARGIN_M - self.lo) / CELL_M).astype(int))
         table = np.zeros(self.shape, np.uint8)
@@ -314,28 +336,14 @@ class New:
         r = round(OUTSIDE_M / CELL_M)
         self.outside = cv2.dilate(table, np.ones((2 * r + 1,) * 2, np.uint8)) == 0
 
-    @staticmethod
-    def _top(scene):
-        """The height most of the table's upward surface has."""
-        z, a = [], []
-        for p in scene.parts:
-            if p.kind == "support":
-                t = p.V[p.F]
-                n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-                up = np.abs(n[:, 2]) > 0.9 * np.linalg.norm(n, axis=1)
-                z.append(t[up].mean(1)[:, 2])
-                a.append(np.abs(n[up, 2]))
-        z, a = np.concatenate(z), np.concatenate(a)
-        h, e = np.histogram(z, np.arange(z.min() - 0.005, z.max() + 0.01, 0.005), weights=a)
-        k = h.argmax()
-        m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
-        return float(np.average(z[m], weights=a[m]))
-
-    def step(self, cams, unexplained, things, t, sought=frozenset(), once=()):
+    def step(self, cams, unexplained, things, t, sought=frozenset(), once=(), standing=frozenset()):
         """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits;
-        once: ``States.placed_once``: where these stand isn't sure, so it says nothing against a new thing."""
+        once: ``States.placed_once``: where these stand isn't sure, so it says nothing against a new thing;
+        standing: ``States.seen_standing``: of these only what is right beside them may be a part, where they made a step."""
         if not self.ok:
             return [], False
+        self.cams.update({c.v.cam: c for c in cams})
+        self.slow = pause(self.cams.values(), t)
         px = self._pixels(cams, unexplained)
         groups, person = self._groups(px) if px is not None else ([], np.zeros(self.shape, bool))
         self._taken(cams, unexplained, t, once)
@@ -355,17 +363,19 @@ class New:
             any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})
         self.tracks = [k for k in self.tracks if not found(k)]
         for g in groups:
-            if not any(self._rim(g["points"], i) for i in moved):
+            bare, here = g.pop("bare"), [i for i in self.scene.objects if i not in gone]
+            if not any(self._rim(g["points"], i) for i in moved) and not self._uncovered(g["points"], bare, here):
                 self._follow(g, recent, t, sought)
         self._look_for(cams, t, bool(person.any()))
-        self.tracks = [k for k in self.tracks if k.id or t - k.last < MISSED_S]
+        self.tracks = [k for k in self.tracks if k.id or t - k.last < max(MISSED_S, 2.5 * self.slow)]
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
             if k.id and k.out is None and not touched(k):
                 k.out = new_thing(k.id, k.points, _hull(k.points, k.rest), colours=k.colours, move=k.move and dict(
                     T=k.move.T, others=k.move.others, error_mm=ERROR_MM, error_deg=ERROR_DEG, free_axis=k.move.free_axis))
             if k.id:
-                k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
+                k.may = {i for which, *_ in missing if self._alike(k, which)
+                         and all(i not in standing or self._rim(k.points, i, SHIFTED) for i in which) for i in which}
         return ([unsure(k.out) if k.lost is not None or k.claimed else dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)])
                  for k in self.tracks if k.out is not None and (k.lost is not None or not touched(k))], bool(person.any()))
 
@@ -387,7 +397,7 @@ class New:
 
     def _pixels(self, cams, unexplained):
         """Every pixel in front of what is known and over the table: (points, cell, area, camera, still, beside the robot, its pixel, clean,
-        how many it stands for)."""
+        how many it stands for, first seen when what had covered it left)."""
         out = []
         for n, c in enumerate(cams):
             front = unexplained[c.v.cam] | (c.label == 3)
@@ -395,6 +405,8 @@ class New:
             blank = np.zeros_like(front)                        # beside the table it may never have seen anything: every other pixel will do
             blank[::2, ::2] = c.base[::2, ::2] <= 0
             at = np.flatnonzero((front | blank) & (c.depth > 0) & ~c.robot)
+            far = self.deepest[c.v.cam] = np.maximum(self.deepest.get(c.v.cam, c.ref), np.where(c.steady & ~c.robot, c.depth, 0))
+            bare = (c.ref > 0) & (c.ref < c.depth - c.thr) & (far < c.depth + c.thr)       # the scan saw something nearer, and nobody ever saw deeper
             d, front = c.depth.ravel()[at], front.ravel()[at]
             P = c.ray.reshape(-1, 3)[at] * d[:, None] - c.T[:3, 3] @ c.T[:3, :3]
             ij = np.floor((P[:, :2] - self.lo) / CELL_M).astype(int)
@@ -408,7 +420,7 @@ class New:
             deep = cv2.dilate(c.depth, np.ones((3, 3), np.uint8)) - cv2.erode(np.where(c.depth > 0, c.depth, 9).astype(np.float32), np.ones((3, 3), np.uint8))
             at, d, front = at[k], d[k], front[k]
             out.append((P[k], cell[k], d * d / (c.K[0, 0] * c.K[1, 1]) * front, np.full(len(at), n), (unexplained[c.v.cam] & c.steady).ravel()[at],
-                        arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2)))
+                        arm.ravel()[at], at, deep.ravel()[at] < 0.03, np.where(front, 1, 2), bare.ravel()[at]))
         if not out:
             return None
         self.names, self.views = [c.v.cam for c in cams], [c.v for c in cams]
@@ -416,7 +428,7 @@ class New:
 
     def _groups(self, px):
         """The groups that could be things, and the cells of what a person is over."""
-        P, cell, area, cam, still, beside, pixel, clean, many = px
+        P, cell, area, cam, still, beside, pixel, clean, many, bare = px
         full = np.bincount(cell, many, np.prod(self.shape)).reshape(self.shape) >= 2
         n, lab = cv2.connectedComponents(cv2.dilate(full.astype(np.uint8), np.ones((2, 2), np.uint8)), connectivity=8)
         g = lab.reshape(-1)[cell]
@@ -438,6 +450,9 @@ class New:
                 continue
             m = (g == i) & still
             its = m & clean if (m & clean).sum() > 20 else m
+            top = _stray(P[its, 2], beside[its])                # one pixel of the arm made a thing of 78 mm 320 mm high
+            stray = m & (P[:, 2] >= top)
+            m, its = m & ~stray, its & ~stray
             q = P[its]
             rest = self._rest(q)
             size = np.percentile(q, 97, 0) - np.percentile(q, 3, 0)
@@ -447,7 +462,8 @@ class New:
             cells.reshape(-1)[cell[m]] = True
             colours = partial(_colours, q, cam[its], self.views, fronts)       # asked for only when a thing will have them
             light = max((_light(self.views[c]) for c in np.unique(cam[its]) if self.views[c].rgb is not None), default=0.0)
-            groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i], rest=rest, middle=np.median(q, 0),
+            groups.append(dict(cells=cells, points=q, colours=colours, light=light, area=s[i] - area[stray].sum(), rest=rest, middle=np.median(q, 0),
+                               bare=bare[its].mean(),
                                pixels={self.names[c]: pixel[m & (cam == c)] for c in range(nc) if (m & (cam == c)).any()}))
         return groups, np.isin(lab, np.flatnonzero(who))
 
@@ -472,6 +488,19 @@ class New:
         p = self.scene.parts[i]
         x, V = (q - p.T[:3, 3]) @ p.T[:3, :3], np.concatenate([p.V, self.rough_box.get(p.new_id, p.V[:0])])
         return ((x > V.min(0) - RIM_M) & (x < V.max(0) + RIM_M)).all(1).mean() > share
+
+    def _uncovered(self, q, bare, things):
+        """These points, this share of them bare, are a side of one of these things that the scan never saw, for something stood in front of it:
+        it was there as soon as that had left, and lies right beside the thing's shape, which ends too early there."""
+        if bare <= 0.5:
+            return False
+        for i in things:
+            p = self.scene.parts[i]
+            if i not in self.sides:
+                self.sides[i] = _planes(convex(p.V)[0])
+            if (_off(((q - p.T[:3, 3]) @ p.T[:3, :3])[None], self.sides[i])[0] < RIM_M).mean() > 0.5:
+                return True
+        return False
 
     def _box(self, i):
         p = self.scene.parts[i]
@@ -597,7 +626,8 @@ class New:
             if k.off >= 2:
                 self._lose(k, t)
                 return
-            if g["area"] > 1.1 * k.area and alone:  # seen better than when it was reported
+            # seen better than when it was reported, or as well and much smaller: something was taken for a part of it
+            if alone and (g["area"] > 1.1 * k.area or g["area"] >= 0.9 * k.area and _bulk(k.points, k.rest) > BULK * _bulk(g["points"], g["rest"])):
                 m = k.home and _fit(*k.home, g["points"], g["rest"], k.move.T)
                 if not k.home or m:
                     k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None

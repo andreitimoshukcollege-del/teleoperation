@@ -295,10 +295,8 @@ def test_a_missing_thing_is_never_found_in_a_new_one_that_stood_there_before(ben
     assert all(any(y["new_id"] == 1 and "state" not in y for y in x) for _, x in r)
 
 
-@pytest.mark.parametrize("bench", [Bench, Looped])
-@pytest.mark.parametrize("right", [False, True])
-def test_one_look_that_finds_a_missing_thing_in_a_new_one_does_not_take_that_off_the_list(bench, right):
-    """It came after the missing one was last seen, so it may be that one. Until a second look says so, 3 s later, it is listed."""
+def one_look_on_the_mug(bench, place):
+    """The mug came after the can was last seen, so it may be the can, and one look found the can there. The next look: when ``found`` is set."""
     w = bench().ready()
     w.states.beside = s = Slow()
     w.take(CAN)
@@ -306,20 +304,75 @@ def test_one_look_that_finds_a_missing_thing_in_a_new_one_does_not_take_that_off
     w.add("mug", synth.box(MUG, SIZE))
     s.found = None,
     assert ids(w.see(25))[-1] == [1]
-    s.found = Place(ON_MUG, 1.0, 0.5),
+    s.found = place,
     for _ in range(50):
         assert ids(w.see()) == [[1]]
         if w.states.placed_once():
             break
     s.found = None
-    r = told(w, w.see(16))
-    assert w.states.placed_once() and ids(r) == [[1]] * 16 and {x.get("state") for x, in r[2:]} == {"unsure"}
-    s.found = Place(ON_MUG, 1.0, 0.5) if right else None,
+    assert w.states.placed_once()
+    return w, s
+
+
+def second_look(w, s, place):
+    s.found = place,
     r = told(w, w.see(12))
-    if right:
+    if place:
         assert w.things[CAN].state == "moved" and ids(r)[-1] == []
     else:
         assert w.things[CAN].state != "moved" and ids(r) == [[1]] * 12 and "state" not in r[-1][0]
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+@pytest.mark.parametrize("right", [False, True])
+@pytest.mark.parametrize("off", [(0, 0), (0.02, 0), (-0.015, 0.015)])
+def test_one_look_that_finds_a_missing_thing_in_a_new_one_does_not_take_that_off_the_list(bench, right, off):
+    """Until a second look says so, 3 s later, it is listed."""
+    place = Place(shift(*off) @ ON_MUG, 1.0, 0.5)
+    w, s = one_look_on_the_mug(bench, place)
+    r = told(w, w.see(16))
+    assert w.states.placed_once() and ids(r) == [[1]] * 16 and {x.get("state") for x, in r[2:]} == {"unsure"}
+    second_look(w, s, place if right else None)
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+@pytest.mark.parametrize("right", [False, True])
+def test_nor_does_it_while_the_arm_hides_it_there(bench, right):
+    place = Place(ON_MUG, 1.0, 0.5)
+    w, s = one_look_on_the_mug(bench, place)
+    w.see(2)
+    for c in EYES:
+        w.robot[c][:] = True
+    for _ in range(5):
+        x, = told(w, w.see())
+        assert w.things[CAN].state == "hidden" and ids([x]) == [[1]] and not w.finder.rough()       # nor is it built as a thing of its own
+    for c in EYES:
+        w.robot[c][:] = False
+    r = told(w, w.see(6))
+    assert w.states.placed_once() and ids(r) == [[1]] * 6 and r[-1][0]["state"] == "unsure"
+    second_look(w, s, place if right else None)
+
+
+@pytest.mark.parametrize("bench", [Bench, Looped])
+def test_what_is_seen_through_a_thing_that_one_look_placed_says_nothing_before_the_second_look(bench):
+    w, s = one_look_on_the_mug(bench, Place(ON_MUG, 1.0, 0.5))
+    w.see(2)
+    w.states._look = (lambda look: lambda cams, k: "there" if w.states._once(k) else look(cams, k))(w.states._look)
+    w.take("mug")
+    r = told(w, w.see(14))
+    assert w.states.placed_once() and ids(r) == [[1]] * 14 and {x.get("state") for x, in r} == {"unsure"}
+
+
+@pytest.mark.parametrize("seen_by", [["left"], ["left", "right"]])
+def test_a_step_of_a_known_thing_is_found_although_a_strip_of_it_was_listed_as_new(seen_by):
+    w, T = Bench(lambda *a, **k: None), shift(-0.008, 0.012)
+    w.eyes = seen_by
+    w.ready()
+    w.put(BOX, T)
+    assert ids(w.see(20))[-1] == [1] and w.things[BOX].state == "there"
+    w.states.place = lambda i, *a, **k: Place(T, 1.0, 0.5) if w.states.scene.parts[i].name == BOX else None
+    r = w.see(20)
+    assert w.things[BOX].state == "moved" and ids(r)[-1] == []
 
 
 def test_what_the_search_does_not_find_is_new_and_so_it_is_when_the_search_has_ended():

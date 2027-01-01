@@ -339,7 +339,8 @@ class New:
         px = self._pixels(cams, unexplained)
         groups, person = self._groups(px) if px is not None else ([], np.zeros(self.shape, bool))
         self._taken(cams, unexplained, t, once)
-        gone = {i: th.state == GONE for i, th in zip(self.scene.objects, things) if th.state in (GONE, UNSURE)}
+        # what one look alone placed is as good as missing, also while it is hidden there
+        gone = {i: th.state == GONE for k, (i, th) in enumerate(zip(self.scene.objects, things)) if th.state in (GONE, UNSURE) or k in once}
         self.since = {i: self.since.get(i, t if self.seen_any else -np.inf) for i in gone}
         self.seen_any = True
         # one that is unsure for long stands where it was; two that touched may be one thing the scan has in two
@@ -347,7 +348,8 @@ class New:
         missing += [(a + b, ga or gb, max(ta, tb)) for (a, ga, ta), (b, gb, tb) in combinations(missing, 2) if self._touch(*a, *b)]
         recent = [m for m in missing if all(gone[i] or i in sought or t - self.since[i] < WAIT_S for i in m[0])]
         # round these nothing is new: a thing that moved, and a finished part that isn't quite what stands there
-        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED or self.scene.parts[i].built and th.state == THERE]
+        moved = [i for i, th in zip(self.scene.objects, things) if i not in gone and
+                 (th.state == MOVED or self.scene.parts[i].built and th.state == THERE)]
         # found there. One that is looked for has left its place: only a thing that it could have been takes it off the list
         found = lambda k: any(self._rim(k.points, i, SHIFTED) for i in k.may - set(gone)) if k.lost is not None else \
             any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})
@@ -490,8 +492,8 @@ class New:
         return None
 
     def _taken(self, cams, unexplained, t, once):
-        """New things whose pixels show what is known again, twice running, are looked for from then on. A pixel that shows a known thing where
-        one look alone put it says neither: it may be the new thing's."""
+        """New things whose pixels show what is known again, twice running, are looked for from then on. A pixel where a known thing is drawn
+        that one look alone put there says neither, whether that fits or is seen through: what is measured may be the new thing."""
         for k in self.tracks:
             here = away = open_ = all_ = 0
             for c in cams:
@@ -499,7 +501,7 @@ class New:
                 if p is not None:
                     f = (unexplained[c.v.cam] | (c.label == 3)).reshape(-1)[p]
                     known = (c.label.reshape(-1)[p] > 0) & ~c.robot.reshape(-1)[p]
-                    either = known & ~f & (np.isin(c.who, once) & c.own & (c.label == 1)).reshape(-1)[p]
+                    either = known & ~f & np.isin(c.who, once).reshape(-1)[p]
                     here, away, open_, all_ = here + f.sum(), away + (known & ~f & ~either).sum(), open_ + either.sum(), all_ + len(p)
             k.claimed = open_ > here + away
             told, now = here + away > 0.3 * all_, away / max(here + away, 1)

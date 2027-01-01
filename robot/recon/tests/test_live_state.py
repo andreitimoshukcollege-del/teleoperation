@@ -636,7 +636,7 @@ def test_a_thing_taken_away_is_not_found_in_an_added_thing_that_stood_there_befo
 @pytest.mark.parametrize("at, size, late", [(ADDED, (0.10, 0.07, 0.06), True), (ADDED, (0.10, 0.07, 0.06), False),
                                             ((ADDED[0], ADDED[1] + 0.068, ADDED[2]), (0.10, 0.07, 0.06), False)])
 def test_a_find_is_right_in_an_added_thing_that_came_later_on_top_of_one_and_against_one(at, size, late):
-    """late: it may be the box itself. On top and against it the find is 2 mm wrong, into the added thing."""
+    """late: it may be the box itself, which is said to be in its place for a picture or two after it left. On top and against it the find is 2 mm wrong, into the added thing."""
     w, T = World(), ONTO.copy()
     on = not late and at is ADDED
     T[2, 3] = 0.058 if on else 0
@@ -648,5 +648,5 @@ def test_a_find_is_right_in_an_added_thing_that_came_later_on_top_of_one_and_aga
     w.step(n=8)
     w.put(BOX, T)
     if late:
-        w.added = [seen(at, size, w.t)]
+        w.added = [seen(at, size, w.states.lost[w.states.scene.objects.index(w.states.scene.index(BOX))].stood - 0.5)]
     assert w.step(n=12)[BOX] == "moved" and np.allclose(w.things[BOX].place.T, T)

@@ -382,10 +382,12 @@ for up to 14 s, and one of them for good. Now:
   correction puts it there. It leaves the list 1.5 s after the last moment at which something could still be it, and after 12 s in any
   case; while a person is at the table it waits. What is put down after that, or has another shape, is another thing.
 - **A missing thing is not found in a new one.** A place for it that lies in a new thing (more than 35 % of that one would be inside
-  it) is refused, if the new thing already stood there before the missing one was last seen in its place; the search then counts as
-  one in vain. Standing on a new thing or against it is no reason to refuse.
-- **One look takes nothing off the list.** While a known thing's place rests on one look only, what is measured there says nothing
-  against a new thing at the same spot: that one stays in the list as `unsure`, under its number, until a second look decides.
+  it) is refused, if the new thing already stood there a second before the missing one was last seen in its place; the search then counts
+  as one in vain. Standing on a new thing or against it is no reason to refuse. A thing that only made a step isn't refused: the strip of
+  it that shows beside its old place may have been listed as new.
+- **One look takes nothing off the list.** While a known thing's place rests on one look only, what is measured where it is drawn says
+  nothing against a new thing at the same spot, also when it is seen through or hidden there: the new one stays in the list, as `unsure`
+  while most of what is seen of it is there, under its number, until a second look decides.
 - **The price:** a thing that was really taken away stays in the copy longer than before: by up to 1.8 s if anything new stands on the
   table, by up to 8 s if that may be the thing and never comes to rest, or if the copy has the thing where the arm hides the place, and
   as long as the copy carries it. A new thing leaves about 1.5 s later, and up to 12 s later while something of its size moves or is in

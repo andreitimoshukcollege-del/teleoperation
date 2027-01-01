@@ -572,7 +572,7 @@ class States:
             if q is not None and not gone and not corrects and (near(p.T) or self._turned(i, q)) \
                     and (near(p.T, 1) or not slid or self._missing(cams, i, q) >= PATCH_M2):    # ... says why, if all of it is measured there
                 q = None
-            if q is None or not self._free(i, q, gone) or self._on_added(k, q.T):
+            if q is None or not self._free(i, q, gone) or gone and self._on_added(k, q.T):
                 self.tries[k], self.hint[k] = (self.tries[k][0] + 1, self.t), (-np.inf, -np.inf, None)
                 self.lost[k].missed = self.lost[k].missed[1], asked
                 self.doubt[k] = None                            # gone: this look found it nowhere, like the one before
@@ -669,8 +669,9 @@ class States:
         return any(all(scene.shared(i, T, j, scene.parts[j].T) < INSIDE for j in others) for T in ends)
 
     def _on_added(self, k, T):
-        """At T thing k would be in an added thing that stood there before k was last seen in its place. One that came later may be k itself."""
-        return any(since < self.lost[k].stood and self._inside(self.scene.objects[k], T, P, rest) > ADDED_IN for P, rest, since in self.added)
+        """At T thing k would be in an added thing that stood there well before k was last seen in its place. One that came later may be k itself.
+        Only for a k that left: beside one that made a step, a strip of k itself may have been added, and the right place would be in that."""
+        return any(since < self.lost[k].stood - BEFORE_S and self._inside(self.scene.objects[k], T, P, rest) > ADDED_IN for P, rest, since in self.added)
 
     def _inside(self, i, T, P, rest):
         """The share of an added thing that is inside thing i at T. Of the added one only points P are seen, most of them on its top: what is

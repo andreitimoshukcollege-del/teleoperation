@@ -101,7 +101,7 @@ namespace Teleop.Bridge
         public static string ArmHead(int saying) => ArmPowerWords.Head((ArmPowerSaying)saying);
 
         /// <summary>The power button's second line; may make a new string.</summary>
-        public string ArmLine(int saying) => ArmPowerWords.Line((ArmPowerSaying)saying, ArmPowerReasonText ?? "", MotionOffReason ?? "", Mathf.RoundToInt(ArmPowerRemainingDeg));
+        public string ArmLine(int saying) => ArmPowerWords.Line((ArmPowerSaying)saying, ArmPowerReasonText ?? "", MotionOffReason ?? "", (int)System.Math.Round(ArmPowerRemainingDeg));
 
         /// <summary>The same in the first words of the hand's line, where an arm that is starting is on.</summary>
         public static string ArmHandWord(int saying) => ArmHead(saying == (int)ArmPowerSaying.Starting ? (int)ArmPowerSaying.On : saying);

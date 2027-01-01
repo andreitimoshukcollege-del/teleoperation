@@ -64,7 +64,7 @@ def fit(monkeypatch, *objects, fit_union=union, views=2, colour_only=False):
     views: how many outlines each has, the third and more the arm camera's."""
     b, ran = object.__new__(build.Build), []
     b.median_depth = {}                                 # no camera to see an inside: no dish
-    b.seeds = [SimpleNamespace(id=i + 1, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False,
+    b.seeds = [SimpleNamespace(id=i + 1, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False, height=0.0,
                                colour_only=colour_only, plane=(np.array([0.0, 0, 1]), d))
                for i, (_, d) in enumerate(objects)]
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lambda line: ran.append(line) if "solids" in line else None, []
@@ -212,7 +212,7 @@ def said_dies(*a):
 def test_a_fit_worker_has_the_hulls_and_one_that_dies_costs_one_new_pool(monkeypatch, carve):
     """The largest object's comes last, and so does its fit here: its hull takes seconds."""
     b, lines, order, new = object.__new__(build.Build), [], [], []
-    b.seeds = [SimpleNamespace(id=i, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False, plane=(np.array([0.0, 0, 1]), 0.1))
+    b.seeds = [SimpleNamespace(id=i, P=np.zeros((5, 3)), core=np.ones(5, bool), platform=False, height=0.0, plane=(np.array([0.0, 0, 1]), 0.1))
                for i in range(3)]
     grow = {0: 3, 1: 1, 2: 2}
     b.seed, b.mode, b.log, b.warnings = 0, "fixed", lines.append, []

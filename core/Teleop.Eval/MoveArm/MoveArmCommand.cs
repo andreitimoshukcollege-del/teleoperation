@@ -97,7 +97,8 @@ namespace Teleop.Eval.MoveArm
             Console.WriteLine(
                 $"[move-arm] sending {targetPosition} (gripper={a.Gripper:0.##}) to {remoteEndPoint} at " +
                 $"{a.RateHz:0.#} Hz, waiting up to {a.TimeoutSeconds:0.#}s for the robot's reported " +
-                $"position to converge within {a.PositionToleranceMeters * 1000:0.#}mm. Ctrl+C to stop early.");
+                $"position to converge within {a.PositionToleranceMeters * 1000:0.#}mm. Ctrl+C ends only this program: " +
+                "the arm finishes its move. Only the robot's power switch stops it at once.");
 
             long stepIntervalMs = (long)(1000.0 / a.RateHz);
             long timeoutAtMs = Environment.TickCount64 + (long)(a.TimeoutSeconds * 1000.0);

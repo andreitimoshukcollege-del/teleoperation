@@ -7,7 +7,7 @@ import types
 import pytest
 
 from teleop_recon import build, build_cli, scan_file, warm
-from teleop_recon.second import state
+from teleop_recon.second import case as cases, state
 from test_atlas_export import JOINTS, _export_parts
 from test_second_state import made_up
 from test_warm import client, finish, sock, start  # noqa: F401 (sock is a fixture)
@@ -98,6 +98,28 @@ def test_an_old_state_that_cannot_go_is_no_reason_to_fail(run):
     os.mkdir("a.state")
     code, scan, log = run("--keep-state", "a.state")
     assert code == 0 and scan and sum("WARNING [kept state]" in x for x in log) == 2
+
+
+def test_the_state_of_a_scan_with_a_told_table_holds_what_the_pass_reads(run, monkeypatch):
+    known, outline = made_up()[0], [{"kind": "not_seen", "from": [0, 0, 0], "to": [1, 0, 0], "why": "carried on under object_1"}]
+
+    def parts_geometry(self):
+        assert os.path.exists("a.state")                # it was kept before the table is drawn, which needs more than the fit left
+        self.median_depth = self.view_list = self.seeds = None
+        parts = _export_parts()
+        assert len(parts) > 1
+        for p, name in zip(parts, ("support", "object_1")):
+            p.update(name=name, meta=dict(kind=name.split("_")[0]))
+        parts[0]["meta"]["outline"] = outline
+        return parts[:2]
+    monkeypatch.setattr(Made, "parts_geometry", parts_geometry)
+    monkeypatch.setattr(Made, "manifest", lambda self, parts: dict(part_meta={p["name"]: p["meta"] for p in parts}))
+    assert run("--keep-state", "a.state")[0] == 0
+    assert scan_file.load("a.tscan").manifest["part_meta"]["support"]["outline"] == outline
+    c = cases.Case("a.tscan", state.State("a.state"))
+    assert list(c.parts) == ["object_1"] and c.name == {1: "object_1"} and not c.lost and [s.id for s in c.seeds] == [0, 1]
+    assert (c.plane[0] == known.plane[0]).all() and c.plane[1] == known.plane[1] and (c.fixed[0][1] == known.median_depth["left"][1]).all()
+    assert list(c.views) == ["left plate", "wrist k0"] and len(c.armd) == 3 and (c.inputs[1][0][1] == known.fit_inputs(known.seeds[1])[0][0][1]).all()
 
 
 @pytest.mark.parametrize("step", ["objects", "texture"])

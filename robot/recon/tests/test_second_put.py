@@ -270,3 +270,47 @@ def test_what_a_new_shape_stands_on_is_what_is_under_it(table, tmp_path):
     b = written(put.put(written(s, tmp_path), case, {"red_box": choice(0), "green_box": choice(2)}, lambda _: None, network="made up"), tmp_path)
     for of in (b.manifest["part_meta"], {o["name"]: o for o in b.manifest["scores"]["objects"]}):
         assert of["red_box"]["stands_on"] == "support" and of["green_box"]["stands_on"] == "blue_box"
+
+
+@pytest.fixture(scope="module")
+def outlined(table, tmp_path_factory):
+    """(the scan with a table whose outline is told: a part in the box, one past it, and the simulation's blocks; its Case)."""
+    path, case = table
+    s = physics.to_scan(scan_file.load(path))
+    past = copy.copy(s.parts[0])
+    V = np.array([[.69, -.1, 0], [.8, -.1, 0], [.8, .5, 0], [.69, .5, 0]])
+    past.name, past.positions, past.indices = "support_extension", V.astype("<f4"), np.array([0, 1, 2, 0, 2, 3], "<u4")
+    s.parts.append(past)
+    ring = [[0, -.4, 0], [.7, -.4, 0], [.7, -.1, 0], [.8, -.1, 0], [.8, .5, 0], [0, .5, 0]]
+    why = [None, "straight on from the found side", "carried on under red_box", "carried on under blue_box", "carried on under green_box", None]
+    meta = s.manifest["part_meta"]
+    meta["support"]["outline"] = [dict({"kind": "not_seen", "from": a, "to": b, "seen_m": 0.0, "by": {}, "sd_mm": None}, **({"why": w} if w else {}))
+                                  for a, b, w in zip(ring, ring[1:] + ring[:1], why)]
+    meta["support_extension"] = dict(kind="support_extension", extends="support")
+    physics.add(s)
+    return written(s, tmp_path_factory.mktemp("outlined")), case
+
+
+TALL = box((0.30, 0.18), (.06, .06, .09))
+
+
+@pytest.mark.parametrize("choices, now", [
+    ({"red_box": choice(0)}, {}),
+    ({"green_box": fit.Choice(V=TALL[0], F=TALL[1], gain=1.0, before=1.4, after=.4, body="1", gone=["blue_box"])}, {"blue_box": "green_box"})],
+    ids=["a new body", "a body for two"])
+def test_the_table_stays_and_its_outline_names_what_stands_there(outlined, tmp_path, choices, now):
+    a, case = outlined
+    b = written(put.put(a, case, choices, lambda _: None, network="made up"), tmp_path)
+    for name in ("support", "support_extension"):
+        assert bytes_of(*[p for p in b.parts if p.name == name]) == bytes_of(*[p for p in a.parts if p.name == name])
+        ma, mb = (copy.deepcopy(x.manifest["part_meta"][name]) for x in (a, b))
+        for piece in ma.get("outline", []):
+            what, _, of = piece.get("why", "").rpartition(" ")
+            if of in now:
+                piece["why"] = f"{what} {now[of]}"
+        assert mb == ma
+    assert len(a.manifest["physics"]["table"]["pieces"]) > 1                        # from the outline, which is not convex
+    assert b.manifest["physics"]["table"] == a.manifest["physics"]["table"]
+    assert b.manifest["scores"]["support"] == a.manifest["scores"]["support"]
+    names = {p.name for p in b.parts}
+    assert all(p["why"].split()[-1] in names for p in b.manifest["part_meta"]["support"]["outline"] if "under" in p.get("why", ""))

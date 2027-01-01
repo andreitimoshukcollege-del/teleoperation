@@ -4,7 +4,7 @@ beside it, an object the scan already draws, two fixed cameras facing each other
 import numpy as np
 
 from synth import box, cylinder, plane, K, W, H, TABLE_Z
-from teleop_recon import export, raster, surfaces as sf, surroundings as su, texture as tx, wirestep
+from teleop_recon import export, raster, surfaces as sf, surroundings as su, tableoutline, texture as tx, wirestep
 from teleop_recon.geom import look_at
 from teleop_recon.prim import PinView
 
@@ -264,6 +264,64 @@ def test_surroundings_on_a_synthetic_bench():
     assert (np.abs(Ve[:, 0] - 0.3) > 0.32).any() or (np.abs(Ve[:, 1]) > 0.32).any()
     t = by["support_extension"]["tex"][by["support_extension"]["cls_tex"] == 0]
     assert len(t) and np.abs(np.median(t, 0) - [110, 110, 115]).max() < 12
+
+
+def test_the_told_table_past_the_box_is_drawn_and_painted_as_it_is_and_the_rest_stays():
+    sp, plates, depth, scan, meshes = _bench()
+    make = lambda scan, table: {p["name"]: p for p in su.Surroundings(
+        sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5, table=table,
+        people=su.PeopleMasker(mode="off"), segmenter=_no_sam, log=lambda *a: None).parts()}
+    V, F, _ = sp.mesh()
+    was = make(scan, None)
+    E = np.array([(0.62, -0.31, TABLE_Z), (0.81, -0.20, TABLE_Z), (0.75, 0.33, TABLE_Z), (0.62, 0.30, TABLE_Z)])   # slanted, off the cells
+    for past in ((E, np.array([(0, 1, 2), (0, 2, 3)]), np.array([0, 1, 1, 0], np.uint8)), None):
+        now = make(scan, ((V, F), past))
+        for k in was:
+            if k != "support_extension":
+                assert np.array_equal(was[k]["V"], now[k]["V"]) and np.array_equal(was[k]["F"], now[k]["F"])
+        if past is None:
+            assert "support_extension" not in now
+            continue
+        p = now["support_extension"]
+        assert export.check_part(p) and np.allclose(p["V"], E - [0, 0, su.EXT_DROP_M]) and np.array_equal(p["cls"], past[2])
+        area = np.linalg.norm(np.cross(E[1] - E[0], E[2] - E[0])) / 2 + np.linalg.norm(np.cross(E[2] - E[0], E[3] - E[0])) / 2
+        assert abs(p["meta"]["area_m2"] - area) < 1e-3
+        assert np.abs(p["tex"].reshape(-1, 3).astype(int) - [110, 110, 115]).max() < 30        # table right up to the edge, no floor and nothing unpainted
+
+
+def test_the_table_goes_on_under_a_thing_outside_and_the_scans_own_part_stays():
+    sp, plates, depth, scan, _ = _bench()
+    tab = tableoutline.Table(sp, box=((0.0, 0.6), (-0.3, 0.3)))
+    V, F, cls = tableoutline.parts(tab.now)[0]
+    drawn = [dict(scan[0], V=V, F=F, meta=dict(kind="support", outline=tab.now.outline)), scan[1]]
+    S = su.Surroundings(sp, plates, depth, drawn, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
+                        table=(sp.mesh()[:2], None, tab), people=su.PeopleMasker(mode="off"), segmenter=_no_sam, log=lambda *a: None)
+    S._under_outside([dict(geo=box((0.3, 0.9, TABLE_Z), (0.1, 0.1, 0.1)))])
+    top = S.table[1][0]
+    assert abs(top[:, 1].max() - 0.97) < 1e-5 and top[:, 1].min() > 0.3 - 0.03
+    support = next(p for p in S.drawn if p["name"] == "support")
+    assert support["V"] is V and support["F"] is F
+    assert any(p.get("why") == "carried on under object_1" for p in support["meta"]["outline"])
+
+
+def test_what_stood_on_the_filled_table_is_not_painted_on_it():
+    """The table past the box is filled where a thing the scan lacks hid it: no camera's depth has the table there, so the
+    thing's colour stays off it."""
+    sp, plates, depth, scan, _ = _bench()
+    V, F, _ = sp.mesh()
+    patch = np.stack(np.meshgrid(np.arange(0.68, 0.76, 0.001), np.arange(-0.1, 0.0, 0.001)), -1).reshape(-1, 2)
+    P = np.c_[patch, np.full(len(patch), TABLE_Z)]
+    for cid, (view, D) in depth.items():
+        q = np.round(view.project(P)[0]).astype(int)        # the plates have the depth's own cameras
+        q = q[(q >= 0).all(1) & (q[:, 0] < D.shape[1]) & (q[:, 1] < D.shape[0])]
+        D[q[:, 1], q[:, 0]], plates[cid]["img"][q[:, 1], q[:, 0]] = 0, (230, 25, 25)
+    E = np.array([(0.62, -0.31, TABLE_Z), (0.81, -0.31, TABLE_Z), (0.81, 0.30, TABLE_Z), (0.62, 0.30, TABLE_Z)])
+    p = next(p for p in su.Surroundings(
+        sp, plates, depth, scan, floor_h=-0.75, centre=np.array([0.3, 0.0, TABLE_Z - 0.75]), R=2.5,
+        table=((V, F), (E, np.array([(0, 1, 2), (0, 2, 3)]), np.zeros(4, np.uint8))), people=su.PeopleMasker(mode="off"),
+        segmenter=_no_sam, log=lambda *a: None).parts() if p["name"] == "support_extension")
+    red = p["tex"][..., 0].astype(int) - p["tex"][..., 1]
+    assert (p["cls_tex"] == 0).mean() > 0.5 and (red > 40).mean() < 0.01, (red > 40).mean()      # a rim of mixed pixels
 
 
 def test_what_moved_during_the_recording_is_not_kept():

@@ -176,7 +176,7 @@ class Loop:
     """What is done with every pair. step() gives the things (report.Thing) and the new ones; person: one is over the table now."""
 
     def __init__(self, scan, eyes: Eyes, place=None, beside=None, finish=None):
-        self.finish, self.asked = finish, set()
+        self.finish, self.asked = finish, set()                 # asked: (new_id, since when it stood there)
         self.eyes, self.states = eyes, state.States(Scene.of(scan), place, beside)
         self.new, self.person = new.New(self.states.scene), False
         self.last = -np.inf
@@ -189,9 +189,10 @@ class Loop:
             return None
         self.last = max(s.t for s in shots)
         views = [self.eyes.view(s) for s in shots]
-        things = self.states.step(views, starts)
+        things = self.states.step(views, starts, self.new.standing())
         cams = [c for c in self.states.cams.values() if c.v.cam in self.states.unexplained]
-        found, self.person = self.new.step(cams, self.states.unexplained, things, self.last, self.states.sought())
+        found, self.person = self.new.step(cams, self.states.unexplained, self.states.known(things), self.last, self.states.sought(),
+                                            self.states.placed_once())
         if self.finish is not None:
             self._finish(shots, cams)
         return things, found, {s.cam: s.t for s in shots}
@@ -200,14 +201,16 @@ class Loop:
         self.finish.see(shots)
         rough = self.new.rough()
         for i, parts in (self.finish.answer() or {}).items():
-            if i in rough and parts:                            # it still stands there
+            if i in rough and parts and (i, rough[i][0]) in self.asked:         # it still stands there
                 for j, (name, file, sha, p) in zip(self.new.finished(i, len(parts)), parts):
                     self._add(name, p, cams, j, (file, sha))
             elif not parts and i not in self.finish.empty:
                 self.finish.empty.add(i)
-                self.asked.discard(i)
+                self.asked = {a for a in self.asked if a[0] != i}
+            elif parts:                                         # moved while it was built: once more, from where it is then
+                self.asked = {a for a in self.asked if a[0] != i}
         if not self.person:
-            self.asked |= set(self.finish.ask({i: x for i, x in rough.items() if i not in self.asked}))
+            self.asked |= {(i, rough[i][0]) for i in self.finish.ask({i: x for i, x in rough.items() if (i, x[0]) not in self.asked})}
 
     def _add(self, name, p, cams, new_id, built):
         a, scene = lambda x, t: np.asarray(x, t).reshape(-1, 3), self.states.scene

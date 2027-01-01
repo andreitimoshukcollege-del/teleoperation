@@ -182,7 +182,7 @@ decimals. Readers skip keys they don't know.
 |---|---|
 | `version` | 1; a reader refuses another number |
 | `tool` | which code wrote it, for people |
-| `table` | `normal` [3] and `d`: a point's height over the table is normal . p + d. **Gravity points along -normal.** `pieces`: the slab, fixed, in `base_link`, its top on the plane, cut to the convex outline of the table and the things on it |
+| `table` | `normal` [3] and `d`: a point's height over the table is normal . p + d. **Gravity points along -normal.** `pieces`: the slab, fixed, in `base_link`, its top on the plane, with the drawn table's outline (`outline` in the `support` part's meta), in as many convex pieces as that takes; in a scan without that note one piece, the convex outline of the table and the things on it |
 | `floor` | `height`: how far the floor lies under the table's plane, along the normal (from the scan's `floor` part, else 0.75) |
 | `friction` | `static`, `dynamic`, `restitution`: the default for everything |
 | `friction_source`, `mass_source` | `assumed` or `measured`. Today always `assumed`: mass is the pieces' volume times 300 kg/m3, between 10 g and 1 kg |
@@ -335,7 +335,7 @@ say, the cameras differently should key on `kind`, not on the name.
 | `wire` | `wires` | every cable found in the colour pictures, as round tubes in one part with its own small texture (one strip per wire); `--no-wires` drops it | drawn, unlit, `mixed` |
 | `rig` | `rig_<camera id>` | a fixed Femto Bolt at its calibrated colour pose, sized from Orbbec's drawing, and its tripod fitted to the views (or none) | drawn, unlit |
 | `surroundings` | `surroundings_<camera id>` | what that camera's depth measured around the bench that no rig explains (cables, clutter over the edge) | drawn, unlit |
-| `support_extension` | `support_extension` | the table past the workspace box, out to its measured edge | drawn, unlit |
+| `support_extension` | `support_extension` | the table past the workspace box, where a found side or a measured edge ends it | drawn, unlit |
 | `floor`, `backdrop` | `floor`, `backdrop` | the room's assumed floor and backdrop cylinder | optional, unlit, `completed` |
 
 The last four kinds and the objects with `outside_workspace` come from the room step; `--no-room` drops them all, and
@@ -402,13 +402,30 @@ flattening it.
   measured (vertex class 0). A texel that the camera's own measured depth agrees with is seen (0). The rest
   (occluded, robot, person, and texels at a depth step, whose pixel mixes both sides' colour) is completed (255),
   coloured from the seen texels beside it.
-- **`support_extension`.** It is a separate part, not a larger `support`, so that the support (and its byte-identity
-  across builds) stays as it was. It lies 1 mm under the support's plane so the two never fight where they overlap.
+- **`support_extension`.** It is a separate part, not a larger `support`, and reaches one cell (1 cm) under it. It is
+  there only where a found side or a measured edge ends the table past the box, or a thing stands on it there; elsewhere the table ends at the box. It lies 1 mm under the support's plane so the two never fight where they overlap.
   Its colour is winner-takes-all from the plates and made matte as the support's is. Texels no plate sees are
   completed.
 
 These three are not optional: they are measured things a viewer should see, and the headset's tint shows what in them
 was completed. They are unlit because, as on every other part, the plates' colour already carries the room's light.
+
+### Where the table ends
+
+`manifest["part_meta"]["support"]["outline"]` says for every piece of the drawn table's edge (`support` and
+`support_extension` together) how it is known. A list of straight pieces in order, in `base_link`, metres, the table to
+their left seen from above. A piece that does not begin where the one before it ends begins another loop: the largest
+comes first, then other pieces of table and holes. Older scans don't have it.
+
+| key | value |
+|---|---|
+| `kind` | `found`: a straight side the fixed cameras saw, the drawn edge lies on its line. `measured`: the table was seen to end about there, on no straight line. `not_seen`: no camera saw an end there; the drawn table stops at the workspace box, or where its measured surface stops, and **the real one may go on** |
+| `why` | some `not_seen` pieces only, why the drawn table ends there: `carried on under <thing>`: something stands past the box (or within 2 cm of its edge), so the table goes on 2 cm past the foot of the farthest such thing, straight over the whole side. `straight on from the found side`: the stretch of a found side's line that no camera saw, up to where the table is cut |
+| `from`, `to` | [3] each |
+| `seen_m` | how much of the piece was seen; the rest of a `found` one runs along the same line, up to the corner |
+| `by` | `found` only: camera id to `depth` or `colour`, which of its pictures the line is from (`{}` for the others) |
+| `sd_mm` | `found` only: how far off the line may be, one sigma (null for the others). Sides over 10 mm count as not found |
+| `apart_mm` | how far apart two cameras' lines for this side are; not there when one camera alone saw it |
 
 ## Limits the decoder enforces
 

@@ -243,7 +243,7 @@ namespace Teleop.XR
                     case Setting.AddedDelay: label.SetText(_course ? "ADDED DELAY  {0:0} ms · COURSE" : "ADDED DELAY  {0:0} ms", _value); break;
                     case Setting.NetworkLag: label.SetText(_course ? "LAG  {0:0} ms · COURSE" : "LAG  {0:0} ms", _value); break;
                     case Setting.NetworkJitter: label.SetText(_course ? "JITTER  {0:0} ms · COURSE" : "JITTER  {0:0} ms", _value); break;
-                    default: label.SetText(_course ? "LOSS  {0:0} % · COURSE" : "LOSS  {0:0} %", _value); break;
+                    default: label.SetText(_course ? "LOSS  {0:1} % · COURSE" : "LOSS  {0:1} %", _value); break;
                 }
             }
         }

@@ -134,10 +134,19 @@ about 3 s for its number, and longer while the search for that thing hasn't answ
 | `hull` | `{"vertices": [[x,y,z], ...], "faces": [[i,j,k], ...]}`: a closed convex mesh round the points, down to what the thing stands on. Faces turn outward; indices start at 0. It is at least a few mm thick |
 | `could_be` | names of known things that are missing (`gone` or `unsure`) and could be this one; `[]`: none. A small patch names every larger one, because it may be a piece of it. With names, wait: it may be one of those things, lying somewhere else |
 | `built` | `null`. A finished part is not given here: the thing moves to `things` |
+| `state` | not there while the thing stands where its points are. `"unsure"`: it is no longer there and is looked for. Its points and hull are then those of where it stood, it has no pose, and `could_be` is `[]` |
+| `pose` | only of a thing that was moved since it was listed. 4x4: the move from where it stood **before its first move** to where its points and hull are now |
+| `other_poses`, `error_mm`, `error_deg`, `free_axis` | with `pose`, all of them, and not without it: as in `things` |
 
 - **The shape may change** while the number stays, when the thing is seen better.
 - **An entry may be missing for a while,** above all while a person is over it, and come back with the same number.
-- **An entry ends** when the thing is taken away, or when it turns out to be a known thing.
+- **A thing that is pushed or moved keeps its number.** It is `unsure` from the second report that no longer sees it at its
+  place, until something of its shape has come to rest (about a second after it does). Leave it where you have it until then,
+  also when a person's hand is over it. The next entry without `state` has its new points and hull, and the `pose` with its turn.
+- **An entry ends** when the thing is taken away, or when it turns out to be a known thing. Taken away: 1.5 s after the last
+  moment at which it could still be somewhere, that is, something of about its size is in motion, in the gripper or not yet
+  listed, or the arm hides a place for it nearby. It is never looked for longer than 12 s, not counting a person at the table.
+- What is put down after that, or has another shape, is another thing with another number.
 
 ### A finished part
 
@@ -179,6 +188,7 @@ line per moment:
 - `n` counts up by one, `picture_time` never goes back, and one file speaks of one scan;
 - only `there` and `moved` carry a pose and errors, and `there` carries the identity;
 - every pose is a rotation and a translation;
+- a new thing is `unsure` without a pose, or has a pose with all that belongs to it, or neither;
 - no `new_id` is there twice, and every hull is closed, convex and not flat.
 
 **Not guaranteed:**
@@ -190,9 +200,11 @@ line per moment:
 - **A thing turned by 180 degrees on the spot that looks alike from both ends** stays `there`, with an empty `other_poses`.
 - **`moving` false** doesn't mean that a `hidden` or `gone` thing rests.
 - **A thing in `new`** may be a known one, or nothing at all.
+- **A new thing with a `pose`** may be another one of the same shape that was put down while the first was looked for.
 
 ## Old lines and changes
 
 Lines written early on 29 December 2026 may lack `other_poses`, `new_id` and `could_be`; lines from before 30 December 2026
-lack `colours`. A change that a version 1 reader
+lack `colours`. In lines from before 31 December 2026 no new thing has `state` or `pose`: one that was moved left the list and came
+back under another number. A reader that doesn't know the two still has the right points and hull of every entry without `state`. A change that a version 1 reader
 would misread raises `version`. Change `report.py` and this file together.

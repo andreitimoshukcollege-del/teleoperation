@@ -101,6 +101,52 @@ namespace Teleop.RobotHost.Tests.Live
             Close(new Vector3(0.65f, 0.25f, 0.0f), r.Things[1].Pose.Position);
         }
 
+        // A new thing of 10 x 4 x 10 cm whose middle is at (0.65, 0.22), and the same after Turned: at (0.28, 0.65), a quarter turn on.
+        private const string Stood = "{\"new_id\":2,\"points\":[[0.6,0.2,0.03],[0.7,0.24,0.1]],\"hull\":{\"vertices\":[[0.6,0.2,0.0],[0.7,0.24,0.1]],\"faces\":[]},\"could_be\":[]";
+        private const string Stands = "{\"new_id\":2,\"points\":[[0.3,0.6,0.03],[0.26,0.7,0.1]],\"hull\":{\"vertices\":[[0.3,0.6,0.0],[0.26,0.7,0.1]],\"faces\":[]},\"could_be\":[]";
+        private const string Went = ",\"pose\":" + Turned + ",\"other_poses\":[" + Identity + "],\"error_mm\":2.0,\"error_deg\":1.0,\"free_axis\":{\"point\":[0,0,0],\"direction\":[0,1,0]}}";
+
+        [Fact]
+        public void ANewThingThatIsLookedFor_IsUnsureUnderItsNumber_AndIsNoNewShape()
+        {
+            LiveReportReader reader = Reader();
+            Assert.Equal(ReportedThingState.New, Read(reader, Line("", Stood + "}")).Things[0].State);
+            LiveReport r = Read(reader, Line("", Stood + ",\"state\":\"unsure\"}", n: 5));
+            Assert.Equal(((byte)200, ReportedThingState.Unsure), (r.Things[0].Id, r.Things[0].State));
+            Assert.Empty(r.New);
+            Assert.False(reader.TryRead(Line("", Stood + ",\"state\":\"there\"}", n: 6), out _, out string? error));
+            Assert.Contains("new thing 2", error);
+        }
+
+        [Fact]
+        public void AMovedNewThing_KeepsItsNumber_AndItsPoseIsTheMoveOfWhereItStood()
+        {
+            LiveReportReader reader = Reader();
+            Read(reader, Line("", Stood + "}"));
+            Read(reader, Line("", Stood + ",\"state\":\"unsure\"}", n: 5));
+            foreach (LiveReportReader any in new[] { reader, Reader() }) // one that starts only now reads the same
+            {
+                LiveReport r = Read(any, Line("", Stands + Went, n: 6));
+                ReportedThing t = r.Things[0];
+                Assert.Equal(((byte)200, ReportedThingState.New), (t.Id, t.State));
+                Close(new Vector3(0.28f, 0.65f, 0f), t.Pose.Position);
+                Close(Vector3.UnitY, Vector3.Transform(Vector3.UnitX, t.Pose.Rotation));
+                Assert.Equal((0.002f, 1), (t.ErrorMetres, t.OtherCount));
+                Close(new Vector3(0.65f, 0.22f, 0f), r.OtherPoses[t.OtherStart].Position);
+                Close(Vector3.UnitX, t.FreeAxis);
+                LiveNewThing n = Assert.Single(r.New);
+                Close(new Vector3(0.3f, 0.6f, 0f), n.Hull[0]);
+                Close(new Vector3(0.23f, 0.63f, 0f), n.TurnedBack(n.Hull)[0]); // the first shape, only moved
+            }
+
+            // Its finished file has it as it stands now.
+            string finished = Thing("new2_object_1", "there", Identity, ",\"new_id\":2,\"built\":{\"file\":\"new2.tscan\",\"sha256\":\"00\"}");
+            LiveReport last = Read(reader, Line(finished, n: 7));
+            Close(new Vector3(0.28f, 0.65f, 0f), last.Things[0].Pose.Position);
+            Assert.Equal(Quaternion.Identity, last.Things[0].Pose.Rotation);
+            Close(Vector3.UnitY, Vector3.Transform(Vector3.UnitX, Assert.Single(last.Finished).Turn));
+        }
+
         [Theory]
         [InlineData("{\"format\":\"teleop-live-scan\",\"vers")]
         [InlineData("{\"format\":\"other\",\"version\":1}")]

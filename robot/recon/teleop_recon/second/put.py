@@ -146,6 +146,10 @@ def _manifest(man, labels, choices, stands_for, network):
         on = m.get("stands_on")
         if on in stands_for:
             m["stands_on"] = stands_for[on]
+        for piece in m.get("outline") or []:            # "carried on under <thing>", as in naming.py; the rest of the table stays
+            what, _, of = piece.get("why", "").rpartition(" ")
+            if of in stands_for:
+                piece["why"] = f"{what} {stands_for[of]}"
     for name in choices:                                # it can't stand on itself
         for m in [meta[name]] + [o for o in scores if o.get("name") == name]:
             if m.get("stands_on") == name:

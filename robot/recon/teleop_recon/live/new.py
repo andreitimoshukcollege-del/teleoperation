@@ -5,6 +5,9 @@ Both cameras' pixels in front of all that is known go into one map of the table 
 A group is a new thing when it is wide and high enough for one, stands on the table or on a known thing, stands still for several
 pairs, isn't the robot's edge and isn't joined to what comes in from outside the table. Rather a second late than a thing nobody put
 there.
+
+One that is no longer where it was listed is looked for: it stays in the list as "unsure", and the next group that comes to rest and has
+its shape is it, under the same number and with the move between the two. It leaves the list when nothing is left that could be it.
 """
 from __future__ import annotations
 
@@ -14,9 +17,9 @@ from itertools import combinations
 
 import cv2
 import numpy as np
-from scipy.spatial import ConvexHull, cKDTree        # report.convex's too: loaded now, not with the first new thing
+from scipy.spatial import ConvexHull, QhullError, cKDTree        # report.convex's too: loaded now, not with the first new thing
 
-from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing
+from .report import GONE, MOVED, THERE, UNSURE, convex, new_thing, unsure
 
 CELL_M = 0.006              # of the map; what is nearer to each other than about two of them is one group
 MARGIN_M = 0.15             # the map goes this far beyond the table
@@ -38,7 +41,23 @@ BESIDE = 0.03               # ... when this share of its pixels are
 PERSON_M2 = 2e-3            # so much that moves, or comes from outside, is a person
 RIM_M = 0.015               # what stands out no further than this from a thing that moved is that thing, not quite where it was found
 THICK_M = 0.004             # a hull thinner than this gets so thick: seen from one side a thing is a sheet, and nothing collides with one
-LEFT = 0.6                  # so much of a new thing's pixels no longer in front of what is known: taken away
+SHIFTED = 0.3               # so much of a new thing's pixels no longer in front of what is known: it isn't quite there any more, and is looked for
+LEFT = 0.6                  # ... and so much: nothing of it is there
+BACK = 0.15                 # ... and so little again: it never left
+PUSHED_M = 0.008            # its middle this far from where it was, and as much of it seen as before: it was pushed a little
+SAME_SEEN = 0.15            # ... as much as before: to this share
+GRACE_S = 1.5               # looked for so long after the last moment something could be it: PAIRS at 5 a second and STAND_S, twice over
+END_S = 12.0                # ... and never longer than this: the slowest in the recorded runs took 7.8 s to be let go and to stand again
+PART, WHOLE = 0.3, 2.5      # a group of this share of its area, up to so many times it, could be it or a part of it, in a gripper too
+NEAR_M = 0.12               # it is pushed no further than this while the robot hides it from every camera
+FIT_M = 0.002               # its shape and a group's lie so far from each other at most, on average: in the recorded runs 0.8 to 0.9 mm
+                            # of the same thing, and more than this of any other
+BULK = 1.4                  # ... and the one's hull is at most so many times as large as the other's
+FAR_M = 0.012               # ... and the worst twentieth no more than this
+ALIKE_M = 0.0007            # two turns whose distances differ by less than this can't be told apart
+TURNS, APART = 36, np.radians(20)               # turns tried about the vertical; two that are nearer than this are one
+TOLD = 7                    # other poses told at most: a reader holds eight
+ERROR_MM, ERROR_DEG = 2.0, 2.0                  # one sigma of a new thing's move: two looks at a thing that rests, through its hulls
 MISSED_S = 1.0              # a group not seen so long starts again
 COVER_PX, COVER_M = 4, 0.02  # a point so far behind the nearest thing in its square of the colour picture is not what that picture shows there
 LIGHTER = 0.1               # so much nearer the scan's light (|ln|) a picture is when its colours replace those of an earlier one
@@ -124,6 +143,129 @@ def _hull(P, rest):
     return convex(P)
 
 
+def _planes(V):
+    """(m, 4) outward planes of the hull of points, those that are nearly the same once."""
+    E = ConvexHull(V).equations
+    return E[np.unique(np.round(E * (20, 20, 20, 1000)), axis=0, return_index=True)[1]]
+
+
+def _off(X, E):
+    """Of points (k, n, 3): how far outside (+) or inside the hull with planes E, and the normal of the nearest one."""
+    d = X @ E[:, :3].T + E[:, 3]
+    i = d.argmax(-1)
+    return np.take_along_axis(d, i[..., None], -1)[..., 0], E[i, :3]
+
+
+def _about_z(a):
+    a = np.atleast_1d(a)
+    R = np.zeros((len(a), 3, 3))
+    R[:, 0, 0] = R[:, 1, 1] = np.cos(a)
+    R[:, 1, 0] = np.sin(a)
+    R[:, 0, 1] = -R[:, 1, 0]
+    R[:, 2, 2] = 1
+    return R
+
+
+def _angle(A, B):
+    return float(np.arccos(np.clip((np.trace(A[:3, :3].T @ B[:3, :3]) - 1) / 2, -1, 1)))
+
+
+LYING = [np.eye(3), *(np.array(R, float) for R in ([[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
+                                                   [[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[1, 0, 0], [0, -1, 0], [0, 0, -1]]))]    # on each of its six sides
+
+
+@dataclass
+class _Move:
+    """Where a new thing went: T moves its first shape there."""
+    T: np.ndarray
+    off: float                                  # how far the two shapes lie apart, m
+    others: list = field(default_factory=list)  # the turns that fit as well
+    free_axis: tuple = None
+
+
+def _fit(P, rest, Q, rest_to, last, whole=True):
+    """The move that brings points P, that stood on rest, onto Q, that stand on rest_to, or None: another shape. last: the move before, for
+    the choice between turns that fit alike. whole: Q is seen from every side that P was, so P has to lie on Q as well.
+    A point lies as deep in the one's hull as in the other's, whichever side each was seen from."""
+    def foot(X, z):
+        lo, hi = X.min(0), X.max(0)
+        return np.r_[(lo[:2] + hi[:2]) / 2, z]
+
+    thin = lambda X: X[np.linspace(0, len(X) - 1, min(len(X), 120)).round().astype(int)]
+    try:
+        VP, VQ = _hull(P, rest)[0], _hull(Q, rest_to)[0]
+        if whole and not 1 / BULK < ConvexHull(VP).volume / ConvexHull(VQ).volume < BULK:
+            return None
+        EQ, c1 = _planes(VQ - foot(VQ, rest_to)), foot(VQ, rest_to)
+        B = thin(Q) - c1
+        deep_q = _off(B[None], EQ)[0]
+        best = None
+        for L in LYING:
+            c0 = foot(VP, rest)
+            V = (VP - c0) @ L.T
+            c = foot(V, V[:, 2].min())
+            if whole and abs(np.ptp(V[:, 2]) - np.ptp(VQ[:, 2])) > FAR_M:
+                continue                        # not as high on this side
+            EP, A = _planes(V - c), (thin(P) - c0) @ L.T - c
+            deep_p = _off(A[None], EP)[0]
+            a, xy = np.arange(TURNS) * 2 * np.pi / TURNS, np.zeros((TURNS, 2))
+
+            def look():
+                R, t = _about_z(a), np.c_[xy, np.zeros(TURNS)][:, None]
+                X = A @ R.transpose(0, 2, 1) + t
+                Y = (B - t) @ R
+                (d, n), (e, m) = _off(X, EQ), _off(Y, EP)
+                return R, X, d - deep_p, n, e - deep_q, m
+
+            def cost():
+                _, _, d, _, e, _ = look()
+                (m, w), (n, v) = ((np.abs(x).mean(1), np.percentile(np.abs(x), 95, 1)) for x in (e, d))
+                return (np.maximum(m, n), np.maximum(w, v)) if whole else (m, w)
+
+            for turn in (False, True):          # first only moved, at each of the turns; then turned as well
+                for _ in range(6):
+                    R, X, d, n, e, m = look()
+                    # the planes of the one from the points of the other, and the other way round: both in x, y and the turn
+                    nx = np.einsum("kij,knj->kni", R, m)
+                    J1 = np.stack([n[..., 0], n[..., 1], n[..., 1] * (X[..., 0] - xy[:, None, 0]) - n[..., 0] * (X[..., 1] - xy[:, None, 1])], -1)
+                    Z = B - np.c_[xy, np.zeros(TURNS)][:, None]
+                    J2 = -np.stack([nx[..., 0], nx[..., 1], nx[..., 1] * Z[..., 0] - nx[..., 0] * Z[..., 1]], -1)
+                    J, y = (np.concatenate([J1, J2], 1), np.concatenate([d, e], 1)) if whole else (J2, e)
+                    w = 1 / np.maximum(np.abs(y), 0.002)                                    # a stray counts little
+                    k = 3 if turn else 2
+                    J = J[..., :k]
+                    s = -np.linalg.solve(np.einsum("kni,kn,knj->kij", J, w, J) + np.eye(k) * 1e-3 * np.r_[1, 1, 1e-2][:k], np.einsum("kni,kn,kn->ki", J, w, y)[..., None])[..., 0]
+                    xy = xy + np.clip(s[:, :2], -0.02, 0.02)
+                    if turn:
+                        a = a + np.clip(s[:, 2], -0.2, 0.2)
+                if not turn:
+                    round_ = cost()[0]
+            off, worst = cost()
+            off = np.where(worst < FAR_M, off, np.inf)
+            i = int(off.argmin())
+            if off[i] < FIT_M and (best is None or off[i] < best[0] - 2 * ALIKE_M):
+                move = np.tile(np.eye(4), (TURNS, 1, 1))
+                move[:, :3, :3] = _about_z(a) @ L
+                move[:, :3, 3] = c1 + np.c_[xy, np.zeros(TURNS)] - (_about_z(a) @ (L @ c0 + c)[:, None])[..., 0]
+                best = off[i], off, move, (round_ < round_.min() + 2 * ALIKE_M).mean() > 0.8 and round_.min() < FIT_M, c1 + np.r_[xy[i], 0]
+            if best is not None and best[0] < 0.75 * FIT_M:
+                break                           # it stands as it stood: no need to turn it over
+    except (np.linalg.LinAlgError, QhullError, ValueError):
+        return None
+    if best is None:
+        return None
+    least, off, move, turns, middle = best
+    those = []
+    for i in sorted(range(TURNS), key=lambda i: off[i]):
+        if off[i] < least + ALIKE_M and all(_angle(move[i], M) > APART for M in those):
+            those.append(move[i])
+    those.sort(key=lambda M: _angle(M, last))
+    if not turns:
+        return _Move(those[0], float(least), those[1:TOLD + 1])
+    i = min((i for i in range(TURNS) if off[i] < least + 2 * ALIKE_M), key=lambda i: _angle(move[i], last))
+    return _Move(move[i], float(least), [], (middle, np.array([0.0, 0, 1])))
+
+
 @dataclass
 class _Track:
     cells: np.ndarray                           # of the map
@@ -140,7 +282,14 @@ class _Track:
     id: int = 0
     out: dict = None
     may: set = field(default_factory=set)       # the missing known things it could be, by their place in the scene
-    empty: int = 0
+    empty: int = 0                              # so many times running its place was empty, or partly
+    off: int = 0                                # ... or its middle was elsewhere
+    lost: float = None                          # looked for since then; None: it is where its points are
+    gone: bool = False                          # ... and nothing of it is there any more
+    claimed: bool = False                       # most of what is measured of it is a known thing's that one look alone put there
+    maybe: float = 0                            # when something could last be it
+    home: tuple = None                          # once it was moved: the points it had before, and what it stood on
+    move: _Move = None                          # ... and from there to where it is
     shape: tuple = (None,)                      # its points, their _size, how high they reach and how far they lie apart
 
 
@@ -151,6 +300,7 @@ class New:
         V = np.concatenate([p.V[p.F].reshape(-1, 3) for p in scene.parts if p.kind == "support"] or [np.zeros((0, 3))])
         self.scene, self.tracks, self.count = scene, [], 0
         self.sizes, self.near, self.rough_box, self.since, self.moves, self.seen_any = {}, {}, {}, {}, False, False   # since: when a known thing went missing
+        self.loose = []                         # what hangs together in the last pictures, groups or not: (cells, area)
         self.ok = len(V) > 0
         if not self.ok:
             return
@@ -181,14 +331,16 @@ class New:
         m = (z >= e[k] - 0.003) & (z <= e[k + 1] + 0.003)
         return float(np.average(z[m], weights=a[m]))
 
-    def step(self, cams, unexplained, things, t, sought=frozenset()):
-        """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits."""
+    def step(self, cams, unexplained, things, t, sought=frozenset(), once=()):
+        """cams: state's; things: the report's, in the scene's order; sought: ``States.sought``: while one is, what could be it waits;
+        once: ``States.placed_once``: where these stand isn't sure, so it says nothing against a new thing."""
         if not self.ok:
             return [], False
         px = self._pixels(cams, unexplained)
         groups, person = self._groups(px) if px is not None else ([], np.zeros(self.shape, bool))
-        self._taken(cams, unexplained)
-        gone = {i: th.state == GONE for i, th in zip(self.scene.objects, things) if th.state in (GONE, UNSURE)}
+        self._taken(cams, unexplained, t, once)
+        # what one look alone placed is as good as missing, also while it is hidden there
+        gone = {i: th.state == GONE for k, (i, th) in enumerate(zip(self.scene.objects, things)) if th.state in (GONE, UNSURE) or k in once}
         self.since = {i: self.since.get(i, t if self.seen_any else -np.inf) for i in gone}
         self.seen_any = True
         # one that is unsure for long stands where it was; two that touched may be one thing the scan has in two
@@ -196,24 +348,34 @@ class New:
         missing += [(a + b, ga or gb, max(ta, tb)) for (a, ga, ta), (b, gb, tb) in combinations(missing, 2) if self._touch(*a, *b)]
         recent = [m for m in missing if all(gone[i] or i in sought or t - self.since[i] < WAIT_S for i in m[0])]
         # round these nothing is new: a thing that moved, and a finished part that isn't quite what stands there
-        moved = [i for i, th in zip(self.scene.objects, things) if th.state == MOVED or self.scene.parts[i].built and th.state == THERE]
-        self.tracks = [k for k in self.tracks if not any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})]     # found there
+        moved = [i for i, th in zip(self.scene.objects, things) if i not in gone and
+                 (th.state == MOVED or self.scene.parts[i].built and th.state == THERE)]
+        # found there. One that is looked for has left its place: only a thing that it could have been takes it off the list
+        found = lambda k: any(self._rim(k.points, i, SHIFTED) for i in k.may - set(gone)) if k.lost is not None else \
+            any(self._rim(k.points, i) for i in {*moved, *(k.may - set(gone))})
+        self.tracks = [k for k in self.tracks if not found(k)]
         for g in groups:
             if not any(self._rim(g["points"], i) for i in moved):
                 self._follow(g, recent, t, sought)
+        self._look_for(cams, t, bool(person.any()))
         self.tracks = [k for k in self.tracks if k.id or t - k.last < MISSED_S]
         touched = lambda k: (k.cells & person).any()
         for k in self.tracks:
             if k.id and k.out is None and not touched(k):
-                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest), colours=k.colours)
+                k.out = new_thing(k.id, k.points, _hull(k.points, k.rest), colours=k.colours, move=k.move and dict(
+                    T=k.move.T, others=k.move.others, error_mm=ERROR_MM, error_deg=ERROR_DEG, free_axis=k.move.free_axis))
             if k.id:
                 k.may = {i for which, *_ in missing if self._alike(k, which) for i in which}
-        return ([dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)]) for k in self.tracks if k.out is not None and not touched(k)],
-                bool(person.any()))
+        return ([unsure(k.out) if k.lost is not None or k.claimed else dict(k.out, could_be=[self.scene.parts[i].name for i in sorted(k.may)])
+                 for k in self.tracks if k.out is not None and (k.lost is not None or not touched(k))], bool(person.any()))
+
+    def standing(self):
+        """(points, the height it stands on, since when) of each new thing that isn't looked for: a known one seen later elsewhere isn't there."""
+        return [(k.points, k.rest, k.since) for k in self.tracks if k.id and k.lost is None]
 
     def rough(self):
-        """{new_id: (since when it stands there, its hull's vertices)} of those that are no missing known thing."""
-        return {k.id: (k.since, np.asarray(k.out["hull"]["vertices"])) for k in self.tracks if k.id and k.out is not None and not k.may}
+        """{new_id: (since when it stands there, its hull's vertices)} of those that are no missing known thing and stand where they are listed."""
+        return {k.id: (k.since, np.asarray(k.out["hull"]["vertices"])) for k in self.tracks if k.id and k.out is not None and not k.may and k.lost is None}
 
     def finished(self, new_id, n):
         """It is n things of the scene from now on: their ids. The first keeps its own; two that touch were one here."""
@@ -269,6 +431,7 @@ class New:
         moves[0] = False
         who = over & ((A * free).max(1) > PERSON_M2) & out_ | moves & self.moves
         who[0], self.moves = False, moves.any()
+        self.loose = [(lab == i, a[i]) for i in np.flatnonzero(over & ~out_ & (a > AREA_M2)) if i] if any(k.lost is not None for k in self.tracks) else []
         groups, fronts = [], {}
         for i in np.flatnonzero(((S * free).max(1) > AREA_M2) & (s > STILL * a) & ~out_ & over):
             if not i:
@@ -304,11 +467,11 @@ class New:
             self.near[i, j] = (np.maximum(a.min(0), b.min(0)) - np.minimum(a.max(0), b.max(0)) < 0.01).all()
         return self.near[i, j]
 
-    def _rim(self, q, i):
-        """Most of these points are within RIM_M of thing i's box, as it lies now (of a finished one: and of what was seen of it before)."""
+    def _rim(self, q, i, share=0.5):
+        """More than this share of these points are within RIM_M of thing i's box, as it lies now (of a finished one: and of what was seen of it before)."""
         p = self.scene.parts[i]
         x, V = (q - p.T[:3, 3]) @ p.T[:3, :3], np.concatenate([p.V, self.rough_box.get(p.new_id, p.V[:0])])
-        return ((x > V.min(0) - RIM_M) & (x < V.max(0) + RIM_M)).all(1).mean() > 0.5
+        return ((x > V.min(0) - RIM_M) & (x < V.max(0) + RIM_M)).all(1).mean() > share
 
     def _box(self, i):
         p = self.scene.parts[i]
@@ -328,18 +491,89 @@ class New:
                     return float(hi[2])
         return None
 
-    def _taken(self, cams, unexplained):
-        """New things whose pixels show what is known again, or a known thing found there, twice running, leave the list."""
+    def _taken(self, cams, unexplained, t, once):
+        """New things whose pixels show what is known again, twice running, are looked for from then on. A pixel where a known thing is drawn
+        that one look alone put there says neither, whether that fits or is seen through: what is measured may be the new thing."""
         for k in self.tracks:
-            here = away = all_ = 0
+            here = away = open_ = all_ = 0
             for c in cams:
                 p = k.pixels.get(c.v.cam)
                 if p is not None:
                     f = (unexplained[c.v.cam] | (c.label == 3)).reshape(-1)[p]
                     known = (c.label.reshape(-1)[p] > 0) & ~c.robot.reshape(-1)[p]
-                    here, away, all_ = here + f.sum(), away + (known & ~f).sum(), all_ + len(p)
-            k.empty = k.empty + 1 if here + away > 0.3 * all_ and away > LEFT * (here + away) else 0
-        self.tracks = [k for k in self.tracks if k.empty < 2]
+                    either = known & ~f & np.isin(c.who, once).reshape(-1)[p]
+                    here, away, open_, all_ = here + f.sum(), away + (known & ~f & ~either).sum(), open_ + either.sum(), all_ + len(p)
+            k.claimed = open_ > here + away
+            told, now = here + away > 0.3 * all_, away / max(here + away, 1)
+            k.empty = k.empty + 1 if told and now > (SHIFTED if k.lost is None else LEFT) else 0
+            if k.empty >= 2 and (k.lost is None or not k.gone):
+                self._lose(k, t)
+                k.gone = now > LEFT
+            elif k.lost is not None and not k.gone and told and now < BACK:
+                k.lost = None
+        self.tracks = [k for k in self.tracks if k.id or k.lost is None]         # no one was told of it
+
+    @staticmethod
+    def _lose(k, t):
+        if k.lost is None:
+            k.lost = k.maybe = t
+            k.gone = False
+        if k.home is None:
+            k.home = k.points, k.rest
+
+    def _look_for(self, cams, t, person):
+        """Those that are looked for and that nothing is left to be leave the list."""
+        rest = []
+        for k in self.tracks:
+            if k.lost is not None:
+                if person:
+                    k.lost = k.maybe = t        # no one reads a report with a person in it as the table's
+                elif not k.gone or self._could_be(k) or self._hidden(k, cams):
+                    k.maybe = t
+                if t - k.maybe >= GRACE_S or t - k.lost >= END_S:
+                    continue
+            rest.append(k)
+        self.tracks = rest
+
+    def _could_be(self, k):
+        """Something hangs together, in motion or beside the robot too, that no other thing accounts for and that has its size."""
+        others = [x for x in self.tracks if x.id and x.lost is None]
+        return any(PART * k.area < area < WHOLE * k.area and not any((x.cells & cells).sum() > 0.4 * min(cells.sum(), x.cells.sum()) for x in others)
+                   for cells, area in self.loose)
+
+    def _hidden(self, k, cams):
+        """The robot hides a place near its last one from every camera, large enough for half of it."""
+        step = 0.02
+        g = np.mgrid[-NEAR_M:NEAR_M + step / 2:step, -NEAR_M:NEAR_M + step / 2:step].reshape(2, -1).T
+        g = g[np.linalg.norm(g, axis=1) <= NEAR_M]
+        X = np.c_[k.points[:, :2].mean(0) + g, np.full(len(g), (k.rest + np.percentile(k.points[:, 2], 95)) / 2)]
+        behind = np.ones(len(X), bool)
+        for c in cams:
+            x, y, z = ((X @ c.T[:3, :3].T + c.T[:3, 3]) @ c.K.T).T
+            x, y = np.round(x / np.maximum(z, 1e-6)).astype(int), np.round(y / np.maximum(z, 1e-6)).astype(int)
+            m = (z > 0) & (x >= 0) & (y >= 0) & (x < c.robot.shape[1]) & (y < c.robot.shape[0])
+            behind[~m] = False
+            behind[m] &= c.robot[y[m], x[m]]
+        return behind.sum() * step ** 2 > 0.5 * k.cells.sum() * CELL_M ** 2
+
+    def _is_lost(self, k):
+        """k stands: the one that is looked for and has its shape goes on from there. False: there is none."""
+        fits = []
+        for x in self.tracks:
+            if x.id and x.lost is not None:
+                last = np.eye(4) if x.move is None else x.move.T
+                m = _fit(*x.home, k.points, k.rest, last, set(k.pixels) >= set(x.pixels))
+                if m is not None:
+                    fits.append((m, x))
+        if not fits:
+            return False
+        least = min(m.off for m, _ in fits)
+        m, x = min((f for f in fits if f[0].off < least + 2 * ALIKE_M), key=lambda f: np.linalg.norm(f[1].middle - k.middle))    # alike: the nearer one
+        for name in ("cells", "points", "area", "rest", "since", "last", "middle", "pixels", "colours", "light"):
+            setattr(x, name, getattr(k, name))
+        x.move, x.lost, x.out, x.empty, x.off = m, None, None, 0, 0
+        self.tracks = [y for y in self.tracks if y is not k]
+        return True
 
     def _paint(self, k, g, had):
         """k's colours after another picture g of it; had: k's points before. Those of the picture in the light nearest to the scan's stay."""
@@ -353,12 +587,21 @@ class New:
 
     def _follow(self, g, missing, t, sought):
         n = g["cells"].sum()
-        mine = [k for k in self.tracks if (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
+        mine = [k for k in self.tracks if k.lost is None and (k.cells & g["cells"]).sum() > 0.4 * min(n, k.cells.sum())]
         if any(k.id for k in mine):
             k = max((k for k in mine if k.id), key=lambda k: (k.cells & g["cells"]).sum())
             k.last, had = t, k.points
-            if g["area"] > 1.1 * k.area and sum(1 for k in mine if k.id) == 1:  # seen better than when it was reported
-                k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
+            alone = sum(1 for k in mine if k.id) == 1
+            aside = alone and abs(g["area"] / k.area - 1) < SAME_SEEN and np.linalg.norm(k.middle - g["middle"]) > PUSHED_M
+            k.off = k.off + 1 if aside else 0
+            if k.off >= 2:
+                self._lose(k, t)
+                return
+            if g["area"] > 1.1 * k.area and alone:  # seen better than when it was reported
+                m = k.home and _fit(*k.home, g["points"], g["rest"], k.move.T)
+                if not k.home or m:
+                    k.cells, k.points, k.area, k.rest, k.pixels, k.out = g["cells"], g["points"], g["area"], g["rest"], g["pixels"], None
+                    k.middle, k.move = g["middle"], m
             self._paint(k, g, had)
             return
         k = min(mine, key=lambda k: np.linalg.norm(k.middle - g["middle"]), default=None)
@@ -370,7 +613,7 @@ class New:
         if g["area"] > k.area:
             k.cells, k.points, k.area, k.rest, k.pixels = g["cells"], g["points"], g["area"], g["rest"], g["pixels"]
         self._paint(k, g, had)
-        if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t, sought):
+        if k.pairs >= PAIRS and t - k.since >= STAND_S and not self._may_be(k, missing, t, sought) and not self._is_lost(k):
             self.count += 1
             k.id = self.count
 

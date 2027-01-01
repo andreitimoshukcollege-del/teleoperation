@@ -8,6 +8,9 @@ the format: a line it refuses is never written, and never read.
     other_poses   where nobody can see which end is which: the other poses that fit as well as pose; the errors are those of the right one of all
     new_id, built   of a new thing that got its finished part while the live scan ran: it stands after the scan's own things from then on
     could_be      of a new thing: the known things that are missing and could be this one
+    state    of a new thing: "unsure" while it is looked for; not there otherwise. Its points are then those of where it stood
+    pose     of a new thing that was moved since it was listed: from where it stood before to where its points are now, with other_poses,
+             errors and free_axis as above; not there before
     colours  of a new thing: [red, green, blue] of each of its points, 0 to 255, as the camera's picture has them; not there without a picture
     moving   its place or its pixels still change from one pair to the next
     times    ns on the robot's monotonic clock, the joint states'; picture_age_ms: how old each camera's picture was when the report left, None: no picture
@@ -74,16 +77,27 @@ def scan_sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def new_thing(new_id, points, hull=None, built=None, could_be=(), colours=None):
+def new_thing(new_id, points, hull=None, built=None, could_be=(), colours=None, move=None):
     """points (n, 3): thinned to MAX_POINTS, and their colours (n, 3), red first, with them. hull: (vertices, faces), closed and convex; None: of the points themselves.
-    built: (file name, sha256). could_be: names of missing things."""
+    built: (file name, sha256). could_be: names of missing things. move: T, others, error_mm, error_deg and
+    free_axis (point, direction) or None, of one that was moved: points and hull are where it is now."""
     P = np.asarray(points, float)
     of = np.linspace(0, len(P) - 1, min(len(P), MAX_POINTS)).round().astype(int)
     P = P[of]
     V, F = hull if hull is not None else convex(P)
     colours = {} if colours is None else dict(colours=np.asarray(colours, int)[of].tolist())
     return dict(new_id=int(new_id), points=_r(P, 5), **colours, hull=dict(vertices=_r(V, 5), faces=np.asarray(F, int).tolist()),
-                built=_file(built), could_be=list(could_be))
+                built=_file(built), could_be=list(could_be), **({} if move is None else dict(
+                    pose=_r(move["T"], 7), other_poses=[_r(T, 7) for T in move["others"]], error_mm=_r(move["error_mm"], 2), error_deg=_r(move["error_deg"], 2),
+                    free_axis=None if move["free_axis"] is None else dict(point=_r(move["free_axis"][0], 5), direction=_r(move["free_axis"][1], 7)))))
+
+
+PLACED = ("pose", "other_poses", "error_mm", "error_deg", "free_axis")
+
+
+def unsure(x):
+    """A new thing's entry while it is looked for: its shape as it was, and no place."""
+    return dict({k: v for k, v in x.items() if k not in PLACED}, state=UNSURE, could_be=[])
 
 
 def convex(P):
@@ -110,7 +124,7 @@ def line(sha256, n, pictures, report_time, things: List[Thing], new=(), joints=(
 
 def check(d, parts=None, before=None):
     """d, or ReportError. parts: the names of the scan's things in the file's order; before: the line before this one. A line without
-    other_poses, new_id, could_be or colours is one from before there were any."""
+    other_poses, new_id, could_be or colours is one from before there were any; a new thing without state and pose is where it was listed."""
     def need(ok, what):
         if not ok:
             raise ReportError(f"report {d.get('n')}: {what}")
@@ -122,6 +136,17 @@ def check(d, parts=None, before=None):
             a = np.zeros(0)
         need(a.shape == shape and np.isfinite(a).all(), f"{what} is not {shape} finite numbers")
         return a
+
+    def placed(t, p, moved):
+        M = numbers(t["pose"], (4, 4), f"{p}: pose")
+        for A in [M] + [numbers(x, (4, 4), f"{p}: other_poses") for x in t.get("other_poses", ())]:
+            need(np.abs(A[:3, :3] @ A[:3, :3].T - np.eye(3)).max() < 1e-4 and np.linalg.det(A[:3, :3]) > 0
+                 and (A[3] == [0, 0, 0, 1]).all(), f"{p}: pose is not a rigid move")
+            need(A is M or moved and np.abs(A - M).max() > 1e-6, f"{p}: other_poses of a thing that is there, or its pose twice")
+        need(min(numbers([t["error_mm"], t["error_deg"]], (2,), f"{p}: errors")) >= 0, f"{p}: a negative error")
+        if t["free_axis"] is not None:
+            numbers(t["free_axis"]["point"], (3,), f"{p}: free_axis")
+            need(abs(np.linalg.norm(numbers(t["free_axis"]["direction"], (3,), f"{p}: free_axis")) - 1) < 1e-4, f"{p}: free_axis")
 
     need(d.get("format") == FORMAT and d.get("version") == VERSION, "not a version 1 live scan report")
     need({"scan_sha256", "n", "picture_time", "picture_time_local", "joints", "person", "picture_age_ms", "report_time", "things", "new"}
@@ -152,22 +177,20 @@ def check(d, parts=None, before=None):
             need(t["pose"] is None and t["error_mm"] is None and t["error_deg"] is None and t["free_axis"] is None and not t.get("other_poses"),
                  f"{p}: {s} with a place")
             continue
-        M = numbers(t["pose"], (4, 4), f"{p}: pose")
-        for A in [M] + [numbers(x, (4, 4), f"{p}: other_poses") for x in t.get("other_poses", ())]:
-            need(np.abs(A[:3, :3] @ A[:3, :3].T - np.eye(3)).max() < 1e-4 and np.linalg.det(A[:3, :3]) > 0
-                 and (A[3] == [0, 0, 0, 1]).all(), f"{p}: pose is not a rigid move")
-            need(A is M or s == MOVED and np.abs(A - M).max() > 1e-6, f"{p}: other_poses of a thing that is there, or its pose twice")
-        need(s == MOVED or (M == np.eye(4)).all(), f"{p}: there, but not where the scan has it")
-        need(min(numbers([t["error_mm"], t["error_deg"]], (2,), f"{p}: errors")) >= 0, f"{p}: a negative error")
-        if t["free_axis"] is not None:
-            numbers(t["free_axis"]["point"], (3,), f"{p}: free_axis")
-            need(abs(np.linalg.norm(numbers(t["free_axis"]["direction"], (3,), f"{p}: free_axis")) - 1) < 1e-4, f"{p}: free_axis")
+        placed(t, p, s == MOVED)
+        need(s == MOVED or (np.asarray(t["pose"], float) == np.eye(4)).all(), f"{p}: there, but not where the scan has it")
     ids = [x["new_id"] for x in d["new"]] + [t["new_id"] for t in d["things"] if t.get("new_id") is not None]
     need(len(set(ids)) == len(ids), "a new_id twice")
     known = {t["part"]: t["state"] for t in d["things"]}
     for x in d["new"]:
         w = f"new {x['new_id']}"
         need(all(known.get(n, THERE) not in (THERE, MOVED) for n in x.get("could_be", ())), f"{w}: could_be a thing that isn't missing")
+        need(x.get("state", UNSURE) == UNSURE, f"{w}: state {x.get('state')!r}")
+        need("state" not in x or not x.get("could_be") and not any(k in x for k in PLACED), f"{w}: unsure with a place, or with a name")
+        need("pose" in x or not any(k in x for k in PLACED), f"{w}: errors without a pose")
+        if "pose" in x:
+            need(set(PLACED) <= set(x), f"{w}: a pose without its errors")
+            placed(x, w, True)
         need(0 < len(x["points"]) <= MAX_POINTS, f"{w}: {len(x['points'])} points")
         numbers(x["points"], (len(x["points"]), 3), f"{w}: points")
         if "colours" in x:

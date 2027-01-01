@@ -802,9 +802,9 @@ def test_a_moved_thing_is_found_however_slowly_the_pictures_come(every):
     w.put(BOX, shift(-0.10, -0.15))
     said = [w.step()[BOX] for _ in range(8)]
     assert "gone" not in said and said[-1] == "moved" and np.allclose(w.things[BOX].place.T, shift(-0.10, -0.15)), said
-    w.put(CAN, shift(0.02, -0.015))                             # a small step: its old place isn't seen empty
+    w.put(CAN, shift(0.02, -0.015))                             # a small step: its old place isn't seen empty, so two finds within CONFIRM_S
     said = [w.step()[CAN] for _ in range(8)]
-    assert "gone" not in said and said[-1] == "moved", said
+    assert "gone" not in said and said[-1] == ("moved" if every < state.CONFIRM_S[1] else "unsure"), said
 
 
 @pytest.mark.parametrize("every", [1.5, 3.0, 5.0])
@@ -816,17 +816,17 @@ def test_a_thing_that_one_look_placed_is_not_gone_when_the_pictures_get_slow(eve
     placed_once(w, at)
     w.every = every
     said = [w.step()[BOX] for _ in range(12)]
-    assert "gone" not in said and said[-1] == ("moved" if every < state.OLDEST_S else "unsure"), said
+    assert "gone" not in said and said[-1] == "moved", said
 
 
-def test_a_thing_taken_away_is_gone_in_the_end_with_slow_pictures_and_unsure_with_too_slow_ones():
-    for every, end in (1.5, "gone"), (3.0, "gone"), (5.0, "unsure"):
+def test_a_thing_taken_away_is_gone_in_the_end_however_slowly_the_pictures_come():
+    for every in 1.5, 3.0, 5.0:
         w = oracle(World())
         w.every = every
         w.step(n=2)
         w.take(BOX)
         said = [w.step()[BOX] for _ in range(12)]
-        assert said[2:] == [end] * 10 and w.things[CAN].state == "there", (every, said)
+        assert said[2:] == ["gone"] * 10 and w.things[CAN].state == "there", (every, said)
     w.every = 0.2
     assert w.step(n=2)[BOX] == "gone"
 
@@ -840,8 +840,8 @@ def test_what_was_gone_stays_gone_through_a_long_gap():
     assert {w.step()[BOX] for _ in range(4)} == {"gone"}
 
 
-@pytest.mark.parametrize("every, looks_", [(0.2, 2), (2.5, 4)])
-def test_a_place_that_fits_outlives_more_looks_in_vain_when_the_pictures_are_slow(every, looks_):
+@pytest.mark.parametrize("every", [0.2, 2.5])
+def test_a_place_that_fits_outlives_one_look_in_vain_however_slowly_the_pictures_come(every):
     """The search may find that two places fit alike, again and again. It ends all the same: else a thing in another's place stays for ever."""
     w = placed_once(oracle(World()), shift(-0.10, -0.15))
     asked = []
@@ -849,4 +849,4 @@ def test_a_place_that_fits_outlives_more_looks_in_vain_when_the_pictures_are_slo
     w.every = every
     while w.states.placed_once():
         w.step()
-    assert len(asked) == looks_ and w.step()[BOX] in ("unsure", "gone")
+    assert len(asked) == 2 and w.step()[BOX] in ("unsure", "gone")

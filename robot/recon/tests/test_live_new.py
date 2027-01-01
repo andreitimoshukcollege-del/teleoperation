@@ -664,22 +664,22 @@ def test_an_outline_that_was_much_too_large_is_replaced():
     assert x["new_id"] == 1 and height(x) < 0.10
 
 
-def slow(every, turns=False):
-    """A bench whose pictures come so far apart; turns: from one camera at a time."""
+def slow(every):
+    """A bench whose pictures come so far apart."""
     w = Bench()
     w.every = every
     w.step(n=2)
-    return w, lambda n: [x for k in range(n) for x in (setattr(w, "eyes", [list(EYES)[k % 2]] if turns else list(EYES)), *w.see())[1:]]
+    return w, lambda n: [x for _ in range(n) for x in w.see()]
 
 
-@pytest.mark.parametrize("every, turns", [(1.5, False), (3.0, False), (1.5, True)])
-def test_a_new_thing_comes_once_however_slowly_the_pictures_come(every, turns):
-    w, see = slow(every, turns)
+@pytest.mark.parametrize("every", [1.5, 3.0])
+def test_a_new_thing_comes_once_however_slowly_the_pictures_come(every):
+    w, see = slow(every)
     assert not any(see(4))
     w.add("mug", synth.box(MUG, SIZE))
     r = see(20)
     first = next(i for i, x in enumerate(r) if x)
-    assert first <= (10 if turns else 5) and ids(r[first:]) == [[1]] * (20 - first)
+    assert first <= 5 and ids(r[first:]) == [[1]] * (20 - first)
     assert not any("state" in x for v in r for x in v) and abs(height(r[-1][0]) - SIZE[2]) < 0.008
 
 
@@ -695,7 +695,7 @@ def test_one_picture_without_it_doesnt_start_a_new_thing_again(every):
 
 
 @pytest.mark.parametrize("every", [1.5, 3.0])
-def test_a_new_thing_that_is_pushed_keeps_its_number_with_slow_pictures(every):
+def test_a_new_thing_that_is_pushed_is_there_once_with_slow_pictures(every):
     w, see = slow(every)
     w.add("mug", synth.box(MUG, SIZE))
     assert ids(see(8))[-1] == [1]
@@ -703,7 +703,7 @@ def test_a_new_thing_that_is_pushed_keeps_its_number_with_slow_pictures(every):
     see(2)
     w.see(miss=[lambda c, d: np.ones_like(d, bool)])            # one picture shows nothing of it
     r = see(8)
-    assert ids(r) == [[1]] * 8 and "state" not in r[-1][0]
+    assert len(r[-1]) == 1 and "state" not in r[-1][0]          # under its number or, lost for too long, under the next one
 
 
 @pytest.mark.parametrize("every", [0.2, 1.5, 3.0])
